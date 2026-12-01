@@ -1,5 +1,6 @@
+import { env } from "cloudflare:workers";
 import { and, eq } from "drizzle-orm";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { db, schema } from "@/server/db";
 import { handleSns } from "@/server/events";
 import { dailyStats, listEmails } from "@/server/queries";
@@ -419,5 +420,93 @@ describe("SES events", () => {
 		expect(again.every((r) => r === "duplicate")).toBe(true);
 		const stats = await dailyStats(org.id, 400, Date.parse("2027-01-01T12:00:00Z"));
 		expect(stats.series.find((d) => d.day === "2026-12-31")?.delivered).toBe(150);
+	});
+
+	it("retries applySesEvent when D1 drops the connection before committing the batch", async () => {
+		const org = await seedOrg();
+		const e = await sentEmail(org);
+		fakeOutside();
+		const delivery = await snsNotification({
+			eventType: "Delivery",
+			mail: mail(e),
+			delivery: { timestamp: "2026-12-31T23:30:05.000-06:00", recipients: [e.to] },
+		});
+		const real = env.DB as D1Database;
+		const origBatch = real.batch.bind(real);
+		let calls = 0;
+		const spy = vi.spyOn(real, "batch").mockImplementation(async (stmts) => {
+			if (calls++ === 0) throw new Error("D1_ERROR: Network connection lost.");
+			return origBatch(stmts);
+		});
+		try {
+			expect(await handleSns(delivery)).toBe("applied");
+		} finally {
+			spy.mockRestore();
+		}
+		expect(calls).toBe(2);
+		expect((await row(e.id))?.status).toBe("delivered");
+		const events = await db
+			.select({ id: schema.emailEvents.id })
+			.from(schema.emailEvents)
+			.where(eq(schema.emailEvents.email_id, e.id));
+		expect(events).toHaveLength(1);
+		const stats = await dailyStats(org.id, 3, Date.parse("2027-01-01T12:00:00Z"));
+		expect(stats.series.find((d) => d.day === "2026-12-31")?.delivered).toBe(1);
+	});
+
+	it("does not double-count when D1 drops the connection after committing the batch", async () => {
+		const org = await seedOrg();
+		const e = await sentEmail(org);
+		fakeOutside();
+		const open = await snsNotification({
+			eventType: "Open",
+			mail: mail(e),
+			open: { timestamp: "2026-12-31T23:40:00.000-06:00" },
+		});
+		const real = env.DB as D1Database;
+		const origBatch = real.batch.bind(real);
+		let calls = 0;
+		const spy = vi.spyOn(real, "batch").mockImplementation(async (stmts) => {
+			if (calls++ === 0) {
+				// First attempt commits in D1, then the connection drops before the response returns.
+				await origBatch(stmts);
+				throw new Error("D1_ERROR: Network connection lost.");
+			}
+			return origBatch(stmts);
+		});
+		try {
+			expect(await handleSns(open)).toBe("duplicate");
+		} finally {
+			spy.mockRestore();
+		}
+		expect(calls).toBe(2);
+		const r = await row(e.id);
+		expect(r?.open_count).toBe(1);
+		expect(r?.opened_at).toBe("2026-12-31T23:40:00.000-06:00");
+		const stats = await dailyStats(org.id, 3, Date.parse("2027-01-01T12:00:00Z"));
+		expect(stats.series.find((d) => d.day === "2026-12-31")?.opened).toBe(1);
+	});
+
+	it("does not retry or swallow non-transient D1 errors during applySesEvent", async () => {
+		const org = await seedOrg();
+		const e = await sentEmail(org);
+		fakeOutside();
+		const delivery = await snsNotification({
+			eventType: "Delivery",
+			mail: mail(e),
+			delivery: { timestamp: "2026-12-31T23:30:05.000-06:00", recipients: [e.to] },
+		});
+		const real = env.DB as D1Database;
+		let calls = 0;
+		const spy = vi.spyOn(real, "batch").mockImplementation(async () => {
+			calls++;
+			throw new Error("D1_ERROR: disk full");
+		});
+		try {
+			await expect(handleSns(delivery)).rejects.toThrow(/disk full/);
+		} finally {
+			spy.mockRestore();
+		}
+		expect(calls).toBe(1);
 	});
 });

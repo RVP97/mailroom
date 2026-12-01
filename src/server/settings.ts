@@ -1,5 +1,6 @@
 import { eq } from "drizzle-orm";
 import { db, schema } from "./db";
+import { retrying } from "./db/retry";
 import { iso } from "./time";
 
 /** The deployment's settings (app_settings), read through a short in-memory cache. */
@@ -51,10 +52,12 @@ export async function getSetting(key: SettingKey): Promise<string | null> {
 
 export async function setSetting(key: SettingKey, value: string) {
 	const row = { key, value, updated_at: iso() };
-	await db
-		.insert(schema.appSettings)
-		.values(row)
-		.onConflictDoUpdate({ target: schema.appSettings.key, set: row });
+	await retrying(() =>
+		db
+			.insert(schema.appSettings)
+			.values(row)
+			.onConflictDoUpdate({ target: schema.appSettings.key, set: row }),
+	);
 	cache.set(key, { value, until: Date.now() + TTL_MS });
 }
 
