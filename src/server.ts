@@ -324,6 +324,13 @@ export default withSentry(sentryOptions, {
 			const moved = await redirectToLastUsed(request);
 			if (moved) return secured(moved);
 		}
+		// Reject malformed `/_serverFn/*` requests with 400 before TanStack Start passes them to
+		// Seroval (which throws and logs a 500 on plain JSON like `{}`).
+		if (url.pathname === "/_serverFn" || url.pathname.startsWith("/_serverFn/")) {
+			const { validateServerFnRequest } = await import("./server/server-fn-guard");
+			const bad = await validateServerFnRequest(request, url);
+			if (bad) return secured(bad);
+		}
 		// The first paint's links carry the organization this address names (src/router.tsx).
 		return secured(await requestHandle.run(handle, () => handler.fetch(request)));
 	},
