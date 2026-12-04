@@ -195,11 +195,13 @@ export async function callerAccount(aws: AwsConfig): Promise<string> {
 	return account;
 }
 
-/** Creates (or finds: CreateTopic is idempotent) the topic; its ARN. */
+/** Creates (or finds: CreateTopic is idempotent) the topic with SHA-256 signatures; its ARN. */
 export async function createTopic(aws: AwsConfig, name: string): Promise<string> {
 	const xml = await queryCall(aws, "sns", {
 		Action: "CreateTopic",
 		Name: name,
+		"Attributes.entry.1.key": "SignatureVersion",
+		"Attributes.entry.1.value": "2",
 		Version: "2010-03-31",
 	});
 	const topicArn = tag(xml, "TopicArn");
