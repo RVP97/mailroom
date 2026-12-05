@@ -777,7 +777,7 @@ describe("inbound rules and replies", () => {
 		expect(copy).toMatchObject({
 			from: `"Ana Guest via Mailroom" <${to}>`,
 			to: ["desk@staff.test", "manager@staff.test"],
-			reply_to: ["Ana Guest <ana@guest.test>"],
+			reply_to: ["Ana Guest <ana@guest.test>", to],
 			subject: "Booking question",
 			source: "system",
 		});
@@ -788,6 +788,37 @@ describe("inbound rules and replies", () => {
 
 		const view = await api(token, "GET", `/emails/receiving/${row?.id}`);
 		expect(view.body).toMatchObject({ in_reply_to_email_id: sentId });
+
+		// The desk answers the copy with reply-all: it reaches the address, and is not forwarded
+		// back to the desk.
+		const back = `inbound/${uid()}`;
+		fakeAws({
+			objects: new Map([
+				[
+					back,
+					MESSAGE(to, "Re: Booking question").replace(
+						"From: Ana Guest <ana@guest.test>",
+						"From: Desk <desk@staff.test>",
+					),
+				],
+			]),
+		});
+		const n = received({ to: [to], key: back });
+		n.mail.source = "desk@staff.test";
+		n.mail.commonHeaders.from = ["Desk <desk@staff.test>"];
+		n.mail.commonHeaders.subject = "Re: Booking question";
+		expect(await handleSns(await snsNotification(n))).toBe("applied");
+		const reply = await db
+			.select()
+			.from(schema.receivedEmails)
+			.where(eq(schema.receivedEmails.organization_id, org.id))
+			.then((rows) => rows.find((r) => r.id !== row?.id));
+		expect(reply?.actions ?? []).toEqual([]);
+		const copies = await db
+			.select()
+			.from(schema.emails)
+			.where(eq(schema.emails.organization_id, org.id));
+		expect(copies).toHaveLength(2);
 	});
 
 	it("drops what a drop rule takes: nothing kept, nothing sent to webhooks", async () => {
