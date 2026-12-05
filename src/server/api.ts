@@ -132,6 +132,7 @@ import {
 	getForm,
 	listForms,
 	type SignupForm,
+	signUpWith,
 	updateForm,
 } from "./signup-forms";
 import { addSuppression, removeSuppression } from "./suppressions";
@@ -1080,6 +1081,40 @@ const formRoutes: [string, RegExp, Handler][] = [
 			const x = await getForm(await broadcastBrands(auth, url), p.id as string);
 			const { brand: _b, ...rest } = (await body<Record<string, unknown>>(req)) ?? {};
 			return json(await formWithSnippet(await updateForm(x.organization_id, x.id, rest)));
+		},
+	],
+	[
+		// A sign-up from a site's own server (its form posts there first, with its own bot check):
+		// the same confirmation email, without Turnstile and the per-IP limit, which a server
+		// forwarding everyone's sign-ups from one address would hit. A sending key may do it: it
+		// can already email anyone.
+		"POST",
+		/^\/signup-forms\/(?<id>[^/]+)\/signups$/,
+		async (req, auth, p) => {
+			const brands = auth.brandId ? [auth.brandId] : await brandIds(auth.organizationId);
+			const x = await getForm(brands, p.id as string);
+			// A key kept to one domain signs up only to forms that send from it.
+			if (auth.domainId) {
+				const d = await domainOf(auth, auth.domainId);
+				const from = (/<([^>]+)>/.exec(x.from)?.[1] ?? x.from).trim().toLowerCase();
+				if (!from.endsWith(`@${d.name.toLowerCase()}`)) throw notFound("Sign-up form");
+			}
+			const v = z
+				.object({
+					email: z.string().max(320),
+					name: z.string().max(200).nullish(),
+					utm_source: z.string().max(100).nullish(),
+				})
+				.parse((await body(req)) ?? {});
+			const r = await signUpWith(
+				x.id,
+				{ email: v.email, name: v.name, source: v.utm_source },
+				{ ip: null, origin: null },
+				Date.now(),
+				true,
+			);
+			if (!r.ok) throw new ApiError(r.status, "signup_failed", r.message);
+			return json({ object: "signup", form_id: x.id, status: "check_inbox" }, 202);
 		},
 	],
 	[
