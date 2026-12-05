@@ -234,6 +234,11 @@ const ENDPOINTS: [group: string, Endpoint[]][] = [
 			],
 			["PATCH", "/signup-forms/:id", "Change a form, or turn it off (enabled: false)."],
 			["DELETE", "/signup-forms/:id", "Delete a form (contacts it added stay)."],
+			[
+				"POST",
+				"/signup-forms/:id/signups",
+				"Sign someone up from your own server: email, name, utm_source. Sends the confirmation email, without Turnstile or the per-IP limit.",
+			],
 		],
 	],
 	[

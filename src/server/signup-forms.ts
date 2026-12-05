@@ -443,6 +443,9 @@ export async function signUpWith(
 	v: { email: string; name?: string | null; turnstile?: string | null; source?: string | null },
 	from: { ip: string | null; origin: string | null },
 	now = Date.now(),
+	/** A caller with the brand's API key (POST /api/signup-forms/:id/signups): its own site
+	 * already kept bots out, and every sign-up it forwards comes from its one server address. */
+	trusted = false,
 ): Promise<{ ok: boolean; message: string; status: number }> {
 	const f = await liveForm(formId);
 	if (!f) return { ok: false, message: "Sign-ups are closed for now.", status: 410 };
@@ -462,12 +465,13 @@ export async function signUpWith(
 		}),
 		f,
 		now,
+		trusted,
 	);
 	const out = (await r.json()) as { ok: boolean; message: string };
 	return { ...out, status: r.status };
 }
 
-async function signUp(request: Request, f: SignupForm, now: number) {
+async function signUp(request: Request, f: SignupForm, now: number, trusted = false) {
 	const wantsJson =
 		(request.headers.get("accept") ?? "").includes("application/json") ||
 		(request.headers.get("content-type") ?? "").includes("application/json");
@@ -484,12 +488,16 @@ async function signUp(request: Request, f: SignupForm, now: number) {
 	const done = () => answer(true, "Check your inbox to confirm.");
 	const ip = request.headers.get("cf-connecting-ip");
 	const limiter = (env as unknown as Record<string, Limiter | undefined>).SIGNUP_LIMIT;
-	if (limiter && !(await limiter.limit({ key: ip ?? "unknown" })).success)
+	// A trusted caller is limited per API key instead (src/server/rate-limit.ts).
+	if (!trusted && limiter && !(await limiter.limit({ key: ip ?? "unknown" })).success)
 		return answer(false, "Too many sign-ups from here; try again in a minute.", 429);
 	const body = await readBody(request);
 	// Bots fill the hidden field: they're told it worked, and nothing happens.
 	if (body.website) return done();
-	if (!(await verifyTurnstile(f.organization_id, body["cf-turnstile-response"] ?? "", ip)))
+	if (
+		!trusted &&
+		!(await verifyTurnstile(f.organization_id, body["cf-turnstile-response"] ?? "", ip))
+	)
 		return answer(false, "The check that you're not a bot didn't pass; try again.", 403);
 	const email = (body.email ?? "").trim().toLowerCase();
 	if (email.length > 254 || !EMAIL.test(email))

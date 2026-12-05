@@ -1045,7 +1045,10 @@ own styles and signs people up without leaving the page), or share its hosted pa
 address (on one of the brand's verified domains), and only the click in it makes them a contact, in
 the form's segment and opted into its topic. A hidden field and a limit of 5 sign-ups a minute per IP
 keep bots out. The API has the same at `/api/signup-forms`; a site can also POST JSON to the form's
-URL (CORS is open).
+URL (CORS is open). A site whose own server takes the address first (and keeps bots out itself)
+posts it to `POST /api/signup-forms/<id>/signups` with the brand's API key, a sending key is
+enough: the same confirmation email, without Turnstile and the per-IP limit, which would count
+every visitor's sign-up against the server's one address.
 
 With `CLOUDFLARE_ACCOUNT_ID` set and an API token that also has Account › Turnstile: Edit, Mailroom
 adds Cloudflare Turnstile by itself: the first form a brand creates makes one widget for that brand
