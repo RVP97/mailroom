@@ -292,6 +292,12 @@ export async function applySesEvent(
 	if (status) set.status = advanceStatus(status);
 	// SES's id for an email whose send we never heard back from (it went after all).
 	if (e.mail?.messageId) set.message_id = sql`COALESCE(${em.message_id}, ${e.mail.messageId})`;
+	// SES's mailbox simulator answers with made-up bounces and complaints: those tests stay out of
+	// the counters, so the sending-limit alerts show what real recipients did.
+	const simulated = JSON.stringify(email.to ?? "")
+		.toLowerCase()
+		.includes("@simulator.amazonses.com");
+	const count: typeof bump = (...a) => (simulated ? [] : bump(...a));
 	// The event row goes first in the batch: a duplicate id rolls back the whole transaction, so
 	// counters and email state stay atomic and a transient D1 error can safely retry.
 	const queries: Parameters<typeof batch>[0] = [
@@ -308,11 +314,14 @@ export async function applySesEvent(
 	switch (kind) {
 		case "Send":
 			set.sent_at = sql`COALESCE(${em.sent_at}, ${at})`;
-			queries.push(...bump(org, day, from, "sent"));
+			queries.push(...count(org, day, from, "sent"));
 			break;
 		case "Delivery":
 			queries.push(
-				...bump(org, day, from, "delivered", { emailId: email.id, column: "delivered_at" }),
+				...count(org, day, from, "delivered", {
+					emailId: email.id,
+					column: "delivered_at",
+				}),
 			);
 			set.delivered_at = sql`COALESCE(${em.delivered_at}, ${at})`;
 			// The shared mailbox-check cache is everyone's: only the deployment's own SES account
@@ -335,7 +344,7 @@ export async function applySesEvent(
 			}
 			break;
 		case "DeliveryDelay":
-			queries.push(...bump(org, day, from, "delayed"));
+			queries.push(...count(org, day, from, "delayed"));
 			break;
 		case "Bounce": {
 			const hard = e.bounce?.bounceType === "Permanent";
@@ -344,7 +353,7 @@ export async function applySesEvent(
 			set.error =
 				((data.bounce as { message?: string }).message || null)?.slice(0, 500) ?? null;
 			queries.push(
-				...bump(
+				...count(
 					org,
 					day,
 					from,
@@ -375,7 +384,7 @@ export async function applySesEvent(
 		}
 		case "Complaint":
 			set.complained_at = sql`COALESCE(${em.complained_at}, ${at})`;
-			queries.push(...bump(org, day, from, "complained"));
+			queries.push(...count(org, day, from, "complained"));
 			for (const r of e.complaint?.complainedRecipients ?? [])
 				if (r.emailAddress)
 					queries.push(
@@ -394,14 +403,14 @@ export async function applySesEvent(
 			break;
 		case "Open":
 			queries.push(
-				...bump(org, day, from, "opened", { emailId: email.id, column: "opened_at" }),
+				...count(org, day, from, "opened", { emailId: email.id, column: "opened_at" }),
 			);
 			set.opened_at = sql`COALESCE(${em.opened_at}, ${at})`;
 			set.open_count = sql`${em.open_count} + 1`;
 			break;
 		case "Click":
 			queries.push(
-				...bump(org, day, from, "clicked", { emailId: email.id, column: "clicked_at" }),
+				...count(org, day, from, "clicked", { emailId: email.id, column: "clicked_at" }),
 			);
 			set.clicked_at = sql`COALESCE(${em.clicked_at}, ${at})`;
 			set.click_count = sql`${em.click_count} + 1`;
@@ -409,7 +418,7 @@ export async function applySesEvent(
 		case "Reject":
 		case "RenderingFailure":
 			set.error = String((data.failed as { reason?: string }).reason ?? kind).slice(0, 500);
-			queries.push(...bump(org, day, from, "failed"));
+			queries.push(...count(org, day, from, "failed"));
 			break;
 	}
 	// By mailbox provider (Gmail, Outlook…), from the event's first recipient.
