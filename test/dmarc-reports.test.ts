@@ -1,7 +1,15 @@
+import { env } from "cloudflare:workers";
+import { eq } from "drizzle-orm";
 import { gzipSync, strToU8, zipSync } from "fflate";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { db, schema } from "@/server/db";
 import { sendsReportsHere, withReportsAddress } from "@/server/dmarc-address";
-import { dmarcSummary, reportsInEmail, storeReport } from "@/server/dmarc-reports";
+import {
+	dmarcSummary,
+	parseAggregateReport,
+	reportsInEmail,
+	storeReport,
+} from "@/server/dmarc-reports";
 import { seedOrg, uid } from "./helpers";
 
 type Row = { ip: string; count: number; dkim: string; spf: string; signer: string; from?: string };
@@ -118,5 +126,148 @@ describe("DMARC reports", () => {
 		).toBe(true);
 		expect(sendsReportsHere("v=DMARC1; p=none; rua=mailto:rua@dmarc.brevo.com")).toBe(false);
 		expect(sendsReportsHere(null)).toBe(false);
+	});
+
+	it("retries storeReport when D1 throws a transient internal error before committing", async () => {
+		const { domain } = await seedOrg();
+		const now = Date.parse("2026-10-30T12:00:00Z");
+		const begin = Math.floor(now / 1000) - 86_400;
+		const report = parseAggregateReport(
+			reportXml(
+				domain,
+				`retry-before-${uid()}`,
+				[{ ip: "54.240.0.1", count: 12, dkim: "pass", spf: "pass", signer: domain }],
+				begin,
+			),
+		);
+		if (!report) throw new Error("expected report");
+
+		const real = env.DB as D1Database;
+		const origBatch = real.batch.bind(real);
+		let calls = 0;
+		const spy = vi.spyOn(real, "batch").mockImplementation(async (stmts) => {
+			if (calls++ === 0)
+				throw new Error(
+					"D1_ERROR: internal error; reference = e_fPYqxG_5c04ebe2642547eb99af564ff298ac28",
+				);
+			return origBatch(stmts);
+		});
+		try {
+			expect(await storeReport(report, now)).toBe(true);
+		} finally {
+			spy.mockRestore();
+		}
+		expect(calls).toBe(2);
+		const s = await dmarcSummary(domain, 30, now);
+		expect(s.messages).toBe(12);
+	});
+
+	it("does not duplicate rows when D1 drops the connection after committing the batch", async () => {
+		const { domain } = await seedOrg();
+		const now = Date.parse("2026-10-30T12:00:00Z");
+		const begin = Math.floor(now / 1000) - 86_400;
+		const report = parseAggregateReport(
+			reportXml(
+				domain,
+				`retry-after-${uid()}`,
+				[{ ip: "54.240.0.2", count: 15, dkim: "pass", spf: "pass", signer: domain }],
+				begin,
+			),
+		);
+		if (!report) throw new Error("expected report");
+
+		const real = env.DB as D1Database;
+		const origBatch = real.batch.bind(real);
+		let calls = 0;
+		const spy = vi.spyOn(real, "batch").mockImplementation(async (stmts) => {
+			if (calls++ === 0) {
+				await origBatch(stmts);
+				throw new Error(
+					"D1_ERROR: internal error; reference = e_fPYqxG_5c04ebe2642547eb99af564ff298ac28",
+				);
+			}
+			return origBatch(stmts);
+		});
+		try {
+			expect(await storeReport(report, now)).toBe(false);
+		} finally {
+			spy.mockRestore();
+		}
+		expect(calls).toBe(2);
+		const s = await dmarcSummary(domain, 30, now);
+		expect(s.messages).toBe(15);
+	});
+
+	it("does not retry non-transient errors and leaves no orphaned report blocking redelivery", async () => {
+		const { domain } = await seedOrg();
+		const now = Date.parse("2026-10-30T12:00:00Z");
+		const begin = Math.floor(now / 1000) - 86_400;
+		const reportId = `perm-fail-${uid()}`;
+		const report = parseAggregateReport(
+			reportXml(
+				domain,
+				reportId,
+				[{ ip: "54.240.0.3", count: 9, dkim: "pass", spf: "pass", signer: domain }],
+				begin,
+			),
+		);
+		if (!report) throw new Error("expected report");
+
+		const real = env.DB as D1Database;
+		let calls = 0;
+		const spy = vi.spyOn(real, "batch").mockImplementation(async () => {
+			calls++;
+			throw new Error("D1_ERROR: disk full");
+		});
+		try {
+			await expect(storeReport(report, now)).rejects.toThrow(/disk full/);
+		} finally {
+			spy.mockRestore();
+		}
+		expect(calls).toBe(1);
+		const orphaned = await db
+			.select({ id: schema.dmarcReports.id })
+			.from(schema.dmarcReports)
+			.where(eq(schema.dmarcReports.report_id, reportId));
+		expect(orphaned).toHaveLength(0);
+		// Provider redelivery later succeeds cleanly because no orphan row was left behind.
+		expect(await storeReport(report, now)).toBe(true);
+		expect((await dmarcSummary(domain, 30, now)).messages).toBe(9);
+	});
+
+	it("retries transient errors across multi-batch reports without duplicating rows", async () => {
+		const { domain } = await seedOrg();
+		const now = Date.parse("2026-10-30T12:00:00Z");
+		const begin = Math.floor(now / 1000) - 86_400;
+		// 460 rows -> 52 inserts -> 2 D1 batches (1 header + 49 inserts, then 3 inserts).
+		const rows: Row[] = Array.from({ length: 460 }, (_, i) => ({
+			ip: `198.51.${Math.floor(i / 256)}.${i % 256}`,
+			count: 1,
+			dkim: "pass",
+			spf: "pass",
+			signer: domain,
+		}));
+		const report = parseAggregateReport(reportXml(domain, `multi-batch-${uid()}`, rows, begin));
+		if (!report) throw new Error("expected report");
+
+		const real = env.DB as D1Database;
+		const origBatch = real.batch.bind(real);
+		let calls = 0;
+		const spy = vi.spyOn(real, "batch").mockImplementation(async (stmts) => {
+			calls++;
+			if (calls === 2) {
+				// Second batch commits, then drops the connection before responding.
+				await origBatch(stmts);
+				throw new Error("D1_ERROR: internal error; reference = e_test_multi");
+			}
+			return origBatch(stmts);
+		});
+		try {
+			expect(await storeReport(report, now)).toBe(true);
+		} finally {
+			spy.mockRestore();
+		}
+		expect(calls).toBe(2);
+		expect((await dmarcSummary(domain, 30, now)).messages).toBe(460);
 	});
 });

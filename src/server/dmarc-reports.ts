@@ -3,6 +3,7 @@ import { XMLParser } from "fast-xml-parser";
 import { Gunzip, strFromU8, unzipSync } from "fflate";
 import PostalMime from "postal-mime";
 import { db, schema } from "./db";
+import { retrying } from "./db/retry";
 import { dmarcReportsAddress } from "./dmarc-address";
 
 /**
@@ -160,6 +161,19 @@ export async function reportsInEmail(raw: ArrayBuffer | Uint8Array | string) {
 
 /** D1 binds at most 100 values per statement: 10 columns a row, so 9 rows at a time. */
 const ROWS_PER_INSERT = 9;
+const BATCH_STATEMENTS = 50;
+
+function isDuplicateReport(error: unknown): boolean {
+	for (let e = error, depth = 0; e && depth < 5; e = (e as { cause?: unknown }).cause, depth++)
+		if (
+			e instanceof Error &&
+			/UNIQUE constraint failed: dmarc_reports\.reporter, dmarc_reports\.report_id/i.test(
+				e.message,
+			)
+		)
+			return true;
+	return false;
+}
 
 /**
  * Keeps a report when it's about a domain Mailroom sends from. The same report sent twice (a
@@ -176,21 +190,16 @@ export async function storeReport(r: AggregateReport, now = Date.now()): Promise
 	const rows = r.rows.filter((x) => ours.has(x.header_from) || ours.has(r.domain));
 	if (!rows.length) return false;
 	const id = crypto.randomUUID();
-	const inserted = await db
-		.insert(schema.dmarcReports)
-		.values({
-			id,
-			reporter: r.reporter,
-			report_id: r.report_id,
-			domain: r.domain,
-			policy: r.policy,
-			begin_at: r.begin_at,
-			end_at: r.end_at,
-			received_at: new Date(now).toISOString(),
-		})
-		.onConflictDoNothing()
-		.returning({ id: schema.dmarcReports.id });
-	if (!inserted.length) return false;
+	const reportInsert = db.insert(schema.dmarcReports).values({
+		id,
+		reporter: r.reporter,
+		report_id: r.report_id,
+		domain: r.domain,
+		policy: r.policy,
+		begin_at: r.begin_at,
+		end_at: r.end_at,
+		received_at: new Date(now).toISOString(),
+	});
 	const inserts = [];
 	for (let i = 0; i < rows.length; i += ROWS_PER_INSERT)
 		inserts.push(
@@ -202,9 +211,58 @@ export async function storeReport(r: AggregateReport, now = Date.now()): Promise
 						.map((x) => ({ ...x, report_id: id, begin_at: r.begin_at })),
 				),
 		);
-	for (let i = 0; i < inserts.length; i += 50) {
-		const chunk = inserts.slice(i, i + 50);
-		await db.batch(chunk as [(typeof chunk)[0], ...typeof chunk]);
+	// Report header goes first in the D1 batch: a duplicate (reporter, report_id) rolls back the
+	// whole batch, so a transient D1 error can retry atomically without leaving an empty report row.
+	const firstChunk = inserts.slice(0, BATCH_STATEMENTS - 1);
+	const remaining = inserts.slice(BATCH_STATEMENTS - 1);
+	try {
+		await retrying(() => db.batch([reportInsert, ...firstChunk]));
+	} catch (error) {
+		if (!isDuplicateReport(error)) throw error;
+		if (!remaining.length) return false;
+		// A drop-after-commit on the first batch of a >441-row report collides with our own row:
+		// keep going to store the remaining chunks instead of leaving the report half-saved.
+		const existing = await db
+			.select({ id: schema.dmarcReports.id })
+			.from(schema.dmarcReports)
+			.where(
+				and(
+					eq(schema.dmarcReports.reporter, r.reporter),
+					eq(schema.dmarcReports.report_id, r.report_id),
+				),
+			)
+			.get();
+		if (existing?.id !== id) return false;
+	}
+	if (remaining.length) {
+		let insertedRows = Math.min(rows.length, firstChunk.length * ROWS_PER_INSERT);
+		try {
+			for (let i = 0; i < remaining.length; i += BATCH_STATEMENTS) {
+				const chunk = remaining.slice(i, i + BATCH_STATEMENTS);
+				const chunkRows = Math.min(
+					rows.length - insertedRows,
+					chunk.length * ROWS_PER_INSERT,
+				);
+				let attempt = 0;
+				await retrying(async () => {
+					if (attempt++ > 0) {
+						const [countRow] = await db
+							.select({ n: sql<number>`COUNT(*)` })
+							.from(schema.dmarcRows)
+							.where(eq(schema.dmarcRows.report_id, id));
+						if (Number(countRow?.n ?? 0) >= insertedRows + chunkRows) return;
+					}
+					await db.batch(chunk as [(typeof chunk)[0], ...typeof chunk]);
+				});
+				insertedRows += chunkRows;
+			}
+		} catch (error) {
+			// Best-effort cleanup so a failed multi-batch report doesn't block provider redelivery.
+			await retrying(() =>
+				db.delete(schema.dmarcReports).where(eq(schema.dmarcReports.id, id)),
+			).catch(() => {});
+			throw error;
+		}
 	}
 	return true;
 }
