@@ -257,26 +257,42 @@ function mailroomChat(c) {
 	function initial(s) {
 		return ((s || "?").trim()[0] || "?").toUpperCase();
 	}
-	/** Text with its links made clickable (http and https only), safely. */
-	function linkify(text) {
+	/**
+	 * Text with its light Markdown shown, safely (DOM nodes, never HTML): **bold**, *italic*,
+	 * [label](url), bare http(s) links, and "- " at a line's start as "• ". The same rules as
+	 * replyParts in src/lib/reply-markdown.ts (no lookbehind: old Safari can't parse it).
+	 */
+	function linkify(raw) {
+		var text = raw.replace(/^(\s*)-\s+/gm, "$1• ");
 		var frag = document.createDocumentFragment();
-		var re = /\b(https?:\/\/[^\s<>"']+[^\s<>"'.,;:!?)\]])/g;
+		var re =
+			/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|\*\*([^*\n]+)\*\*|(^|[^\w*])\*([^*\s][^*\n]*)\*(?![\w*])|(https?:\/\/[^\s<>"']+[^\s<>"'.,;:!?)\]])/gm;
 		var last = 0;
 		var m;
-		while ((m = re.exec(text))) {
-			if (m.index > last)
-				frag.appendChild(document.createTextNode(text.slice(last, m.index)));
+		function plain(s) {
+			if (s) frag.appendChild(document.createTextNode(s));
+		}
+		function link(label, href) {
 			frag.appendChild(
 				h("a", {
-					href: m[1],
+					href: href,
 					target: "_blank",
 					rel: "noopener noreferrer nofollow",
-					text: m[1],
+					text: label,
 				}),
 			);
-			last = m.index + m[1].length;
 		}
-		if (last < text.length) frag.appendChild(document.createTextNode(text.slice(last)));
+		while ((m = re.exec(text))) {
+			plain(text.slice(last, m.index));
+			if (m[1] && m[2]) link(m[1], m[2]);
+			else if (m[3]) frag.appendChild(h("strong", { text: m[3] }));
+			else if (m[5]) {
+				plain(m[4]);
+				frag.appendChild(h("em", { text: m[5] }));
+			} else if (m[6]) link(m[6], m[6]);
+			last = m.index + m[0].length;
+		}
+		plain(text.slice(last));
 		return frag;
 	}
 	/** Black or white, whichever reads better on the accent. */

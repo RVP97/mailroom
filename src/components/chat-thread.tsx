@@ -42,6 +42,7 @@ import {
 } from "@/functions/inboxes";
 import { errorMessage } from "@/lib/errors";
 import { formatAgo, formatDateTime } from "@/lib/format";
+import { replyParts } from "@/lib/reply-markdown";
 import { Ph, useSketching } from "@/lib/sketch";
 import { ORG_PARAM, tabHandle } from "@/lib/tab-org";
 import { cn } from "@/lib/utils";
@@ -96,27 +97,37 @@ const dayLabel = (iso: string) => {
 const timeOf = (iso: string) =>
 	new Date(iso).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 
-const URL_RE = /(https?:\/\/[^\s<>"']+[^\s<>"'.,;:!?)\]])/g;
+/** A line's text with its light Markdown (bold, italics, links, "- " lists) shown, safely. */
 function Linked({ text }: { text: string }) {
-	const parts = text.split(URL_RE);
 	return (
 		<>
-			{parts.map((p, i) =>
-				i % 2 ? (
-					<a
-						// biome-ignore lint/suspicious/noArrayIndexKey: the parts of one fixed string
-						key={i}
-						href={p}
-						target="_blank"
-						rel="noreferrer noopener"
-						className="underline underline-offset-2"
-					>
-						{p}
-					</a>
-				) : (
-					p
-				),
-			)}
+			{replyParts(text).map((p, i) => {
+				// The parts of one fixed string: their order is their identity.
+				const key = i;
+				if (p.kind === "bold")
+					return (
+						<strong
+							key={key}
+							className="font-semibold"
+						>
+							{p.text}
+						</strong>
+					);
+				if (p.kind === "italic") return <em key={key}>{p.text}</em>;
+				if (p.kind === "link")
+					return (
+						<a
+							key={key}
+							href={p.href}
+							target="_blank"
+							rel="noreferrer noopener"
+							className="underline underline-offset-2"
+						>
+							{p.text}
+						</a>
+					);
+				return p.text;
+			})}
 		</>
 	);
 }
