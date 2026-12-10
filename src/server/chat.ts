@@ -8,6 +8,7 @@ import {
 	refuseContent,
 	typesFor,
 } from "@/lib/chat-files";
+import { replyMarkdownBlocks } from "@/lib/reply-markdown";
 import { bareAddress } from "./aws/mime";
 import { sha256Hex } from "./aws/sigv4";
 import { orgOf } from "./brands";
@@ -2276,6 +2277,7 @@ function emailLayout(o: {
 	const rows = o.lines
 		.map((l) => {
 			const body = l.text || (l.files ? w.sentFiles(l.files) : "");
+			const formatted = l.text ? replyMarkdownBlocks(l.text) : undefined;
 			const more =
 				l.text && l.files
 					? `<div style="font-size:12px;color:#6b7280;margin-top:6px">+ ${escapeHtml(w.files(l.files))}</div>`
@@ -2285,7 +2287,7 @@ function emailLayout(o: {
 				: "";
 			return `<tr><td style="padding:${b ? "6px 0" : "10px 0;border-top:1px solid #eceef1"}">
 <div style="font-size:12px;color:#6b7280;margin-bottom:4px"><strong style="color:#111827">${escapeHtml(l.who)}</strong> · ${escapeHtml(timeOf(l.at, lang))}</div>
-<div style="font-size:15px;line-height:1.55;color:#111827;white-space:pre-wrap;${bubble}">${escapeHtml(body)}${more}</div>
+<div style="font-size:15px;line-height:1.55;color:#111827;${formatted ? "" : "white-space:pre-wrap;"}${bubble}">${formatted ?? escapeHtml(body)}${more}</div>
 </td></tr>`;
 		})
 		.join("");

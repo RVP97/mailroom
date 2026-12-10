@@ -518,6 +518,26 @@ describe("website chat: sending a draft twice", () => {
 		expect(lines.filter((l) => l.author === "person")).toHaveLength(1);
 	});
 
+	it("emails the visitor a reply's Markdown as formatting, escaped", async () => {
+		const { org, widget } = await setUp();
+		const t0 = Date.parse("2025-03-05T11:00:00Z");
+		vi.setSystemTime(t0);
+		const chat = await start(widget.public_key, "Hi", { email: "ana@guest.test" });
+		vi.setSystemTime(t0 + 60_000);
+		const text =
+			"I'd add **Accounting**:\n\n- **Taxes:** monthly <drafts>\n- [Plans](https://x.test/p)";
+		await sendReply(person(org.id), chat.conversation.id, { text }, noEmail);
+		vi.useRealTimers();
+		const { s, sent } = sender();
+		expect(await emailVisitors(t0 + 10 * 60_000, s)).toBe(1);
+		const html = sent[0]?.html ?? "";
+		expect(html).toContain("<strong>Accounting</strong>");
+		expect(html).toContain("<li><strong>Taxes:</strong> monthly &lt;drafts&gt;</li>");
+		expect(html).toContain('<a href="https://x.test/p"');
+		expect(html).not.toContain("**");
+		expect(sent[0]?.text).toContain("**Accounting**");
+	});
+
 	it("emails the visitor in the chat's language, with the brand's color", async () => {
 		const { org, widget, inbox } = await setUp();
 		await saveChatWidget(

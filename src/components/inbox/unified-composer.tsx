@@ -58,6 +58,7 @@ import { errorMessage } from "@/lib/errors";
 import { formatDateTime } from "@/lib/format";
 import { useMe } from "@/lib/me";
 import { allows } from "@/lib/permissions";
+import { markdownToEmailHtml } from "@/lib/reply-markdown";
 import { fillVariables } from "@/lib/reply-variables";
 import { cn } from "@/lib/utils";
 
@@ -83,38 +84,6 @@ const shortDate = new Intl.DateTimeFormat(undefined, {
 	hour: "numeric",
 	minute: "2-digit",
 });
-
-/** Convert lightweight reply markdown (**bold**, *italic*, [label](url), bullet lists) to clean HTML. */
-function markdownToEmailHtml(raw: string): string | undefined {
-	if (!/(\*\*[^*]+\*\*|\*[^*]+\*|\[[^\]]+\]\(https?:\/\/[^)]+\)|^-\s)/m.test(raw))
-		return undefined;
-	const esc = (s: string) =>
-		s
-			.replace(/&/g, "&amp;")
-			.replace(/</g, "&lt;")
-			.replace(/>/g, "&gt;")
-			.replace(/"/g, "&quot;");
-	const inline = (line: string) =>
-		esc(line)
-			.replace(
-				/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
-				'<a href="$2" style="color:#2563eb">$1</a>',
-			)
-			.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-			.replace(/\*([^*]+)\*/g, "<em>$1</em>");
-	const blocks = raw.split(/\n{2,}/);
-	const htmlBlocks = blocks.map((block) => {
-		const lines = block.split("\n");
-		if (lines.every((l) => /^-\s+/.test(l.trim()))) {
-			const items = lines
-				.map((l) => `<li>${inline(l.trim().replace(/^-\s+/, ""))}</li>`)
-				.join("");
-			return `<ul style="margin:0 0 12px;padding-left:20px">${items}</ul>`;
-		}
-		return `<p style="margin:0 0 12px">${lines.map(inline).join("<br>")}</p>`;
-	});
-	return `<div style="font-family:-apple-system,Segoe UI,Helvetica,Arial,sans-serif;font-size:15px;line-height:1.55;color:#18181b">${htmlBlocks.join("")}</div>`;
-}
 
 /** Triggers at caret: @mention in note, /saved-reply or #help-article in reply. */
 function triggerAt(text: string, caret: number, mode: "reply" | "note") {
