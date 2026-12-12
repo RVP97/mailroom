@@ -21,10 +21,15 @@ const confirmPost = (token: string) =>
 		body: new URLSearchParams({ t: token }),
 	});
 
-const vars = env as unknown as { CLOUDFLARE_ACCOUNT_ID?: string; CLOUDFLARE_API_TOKEN?: string };
+const vars = env as unknown as {
+	CLOUDFLARE_ACCOUNT_ID?: string;
+	CLOUDFLARE_API_TOKEN?: string;
+	SIGNUP_LIMIT?: { limit(o: { key: string }): Promise<{ success: boolean }> };
+};
 afterEach(() => {
 	vars.CLOUDFLARE_ACCOUNT_ID = undefined;
 	vars.CLOUDFLARE_API_TOKEN = undefined;
+	vars.SIGNUP_LIMIT = undefined;
 });
 
 const post = (id: string, fields: Record<string, string>, json = false) =>
@@ -232,6 +237,85 @@ describe("sign-up forms", () => {
 				)
 			).status,
 		).toBe(403);
+	});
+});
+
+describe("sign-ups from a site's server", () => {
+	it("sends the confirmation past Turnstile and the per-IP limit, only for its own brand's forms", async () => {
+		fakeOutside({
+			extra: async (url, init) => {
+				if (url.host === "api.cloudflare.com") {
+					const body = init?.body ? JSON.parse(String(init.body)) : null;
+					return Response.json({
+						success: true,
+						result: { sitekey: "0x4AAA-site", secret: "0x4AAA-secret", ...body },
+					});
+				}
+				if (url.host === "challenges.cloudflare.com")
+					return Response.json({ success: false });
+				return undefined;
+			},
+		});
+		vars.CLOUDFLARE_ACCOUNT_ID = "acct1";
+		vars.CLOUDFLARE_API_TOKEN = "token";
+		const org = await seedOrg();
+		const form = await createForm(org.id, {
+			name: "Footer",
+			from: `hola@${org.domain}`,
+			website: "https://hotel.test",
+		});
+		const { token } = await createKey({
+			organizationId: org.id,
+			name: "site",
+			permission: "sending",
+		});
+		const signup = (id: string, email: string, key = token) =>
+			handleApi(
+				new Request(`https://mailroom.test/api/signup-forms/${id}/signups`, {
+					method: "POST",
+					headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
+					body: JSON.stringify({ email, utm_source: "hotel-footer" }),
+				}),
+			);
+		// The public form wants Turnstile; the key's caller doesn't.
+		expect((await post(form.id, { email: `x-${uid()}@cliente.test` }, true)).status).toBe(403);
+		// The per-IP limit is spent: the public form refuses, the key's caller still goes through.
+		vars.SIGNUP_LIMIT = { limit: async () => ({ success: false }) };
+		expect((await post(form.id, { email: `y-${uid()}@cliente.test` }, true)).status).toBe(429);
+		const emails = Array.from({ length: 6 }, () => `s-${uid()}@cliente.test`);
+		for (const e of emails) expect((await signup(form.id, e)).status).toBe(202);
+		for (const e of emails) expect(await confirmationsTo(org.id, e)).toHaveLength(1);
+		expect((await signup(form.id, "nope")).status).toBe(400);
+		// Another brand's key can't sign anyone up to this form.
+		const other = await seedOrg();
+		const { token: theirs } = await createKey({
+			organizationId: other.id,
+			name: "x",
+			permission: "full",
+		});
+		expect((await signup(form.id, `t-${uid()}@cliente.test`, theirs)).status).toBe(404);
+		// A key kept to another domain doesn't reach a form that sends from this one.
+		const elsewhere = await db
+			.insert(schema.domains)
+			.values({
+				id: `dom_${uid()}`,
+				organization_id: org.id,
+				name: `otro-${uid()}.test`,
+				dkim_tokens: [],
+				region: "us-east-1",
+				created_at: new Date().toISOString(),
+			})
+			.returning()
+			.get();
+		const { token: narrow } = await createKey({
+			organizationId: org.id,
+			name: "narrow",
+			permission: "sending",
+			domainId: elsewhere.id,
+		});
+		expect((await signup(form.id, `v-${uid()}@cliente.test`, narrow)).status).toBe(404);
+		// Without a key, nothing.
+		expect((await signup(form.id, `u-${uid()}@cliente.test`, "mr_bad")).status).toBe(401);
 	});
 });
 
