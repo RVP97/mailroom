@@ -2,6 +2,32 @@
 
 All notable changes to Mailroom are documented here.
 
+## [3.1.0] - 2026-12-12
+
+Mailroom 3.1 is a reliability and polish release: server-side sign-ups, Markdown in chat replies, a phone-friendly inbox, and a round of fixes for D1, SES and SNS found in production. No new migrations or bindings: update and deploy as usual.
+
+### Added
+- **Sign-ups from a site's own server**: `POST /api/signup-forms/:id/signups` with the brand's API key (a sending key is enough) sends the same double opt-in confirmation, without Turnstile or the per-IP limit that a server forwarding everyone's sign-ups would hit. Keys scoped to a domain reach only forms that send from it. (#4, thanks @fortunto2)
+- **Markdown in chat replies**: **bold**, *italic*, links and "- " lists show formatted in the chat widget, the dashboard thread and the emails visitors get, built as text nodes, never HTML.
+- **Bulk contact imports**: `POST /api/contacts/import`, batched `mailroom import` in the CLI (500 per request), and bundle imports up to 5,000 rows.
+- **Polls and surveys in more languages** (en, es, fr, de, pt, ru, uk), with a save-to-property option and actions per poll option.
+- **Local development without AWS**: `AWS_MOCK=1` fakes SES, SNS, STS, IAM, S3 and Cost Explorer and simulates delivery events (local URLs only; see `.dev.vars.example`).
+
+### Changed
+- **Forwarded copies keep the thread**: a forward rule's copy has Reply-To set to the sender and the address it came to, so reply-all reaches Mailroom and the team's answer lands in the conversation; that reply isn't forwarded back to its writer, and still stops at the forward rule. (#6, thanks @fortunto2)
+- **SES mailbox-simulator sends stay out of the stats**: test sends to `@simulator.amazonses.com` (the dashboard's smoke test among them) no longer move the daily, per-domain or per-provider bounce and complaint numbers. (#5, thanks @fortunto2)
+- **Phone-friendly inbox and builders**: the conversation view, chat, builders, marketing pages and settings fit small screens (100dvh layout, a slide-over details sheet, compact composer, wrapped long links).
+- **Security**: new SNS topics are created with SHA-256 signatures (SignatureVersion 2).
+- Contact and conversation ids that aren't UUIDs (`ct_…`, `conv_…`) are accepted by polls, surveys, ratings and the chat.
+- CI runs Biome on every push and pull request; dead code removed.
+
+### Fixed
+- Transient D1 errors are retried in SES event handling, DMARC reports (atomically), timezone learning and other background writes.
+- Queries over many contacts, companies or webhooks stay under D1's 100-parameter limit (live segments past 33 matches failed).
+- SES: a 20 s timeout on raw sends, retries for timed-out reads, and transient retries logged as warnings.
+- A page whose load failed and was retried no longer crashes while its data reloads.
+- Malformed `/_serverFn` requests get a 400 instead of an error.
+
 ## [3.0.0] - 2026-11-25
 
 Mailroom 3.0 completes the open-source customer communication suite with omnichannel messaging, AI Agent 2.0 knowledge & HTTP tools, a built-in Status Page with live outage banners, a B2B Customer Support Portal, live visitor breadcrumbs, and automated domain warm-up ramps.
