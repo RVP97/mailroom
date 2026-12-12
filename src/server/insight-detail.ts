@@ -284,8 +284,6 @@ export async function insightDetail(
 	};
 }
 
-export type InsightDetail = Awaited<ReturnType<typeof insightDetail>>;
-
 /** What the page's title says: a template's name, a tag, a provider. */
 export async function subjectTitle(scope: Scope, s: Subject) {
 	if (s.kind === "tag") return { title: `${s.name}: ${s.value}`, alias: null, exists: true };

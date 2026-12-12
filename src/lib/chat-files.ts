@@ -4,16 +4,7 @@
  * sandboxed (images and PDFs shown, the rest downloaded).
  */
 
-export {
-	hasDoctype,
-	imageSize,
-	isProgram,
-	MAX_IMAGE_PIXELS,
-	refuseContent,
-	ZIP_LIMITS,
-	zipDirectory,
-	zipRefusal,
-} from "./file-safety";
+export { hasDoctype, imageSize, refuseContent, zipDirectory } from "./file-safety";
 
 /** The kinds a chat can take (its file_kinds), each with its types. */
 export const FILE_KINDS = {

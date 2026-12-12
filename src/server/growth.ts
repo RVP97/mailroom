@@ -160,5 +160,3 @@ export async function growth(brand: string, o: { days?: number } = {}, now = Dat
 		details: details.map((d) => ({ detail: d.detail as string, joined: Number(d.joined) })),
 	};
 }
-
-export type Growth = Awaited<ReturnType<typeof growth>>;

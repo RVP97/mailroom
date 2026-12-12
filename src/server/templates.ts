@@ -403,4 +403,4 @@ export async function applyTemplate(
 	};
 }
 
-export { fill, htmlToText, previewValues, usedKeys } from "../lib/template-fill";
+export { fill, htmlToText } from "../lib/template-fill";

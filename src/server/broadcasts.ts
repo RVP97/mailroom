@@ -13,7 +13,6 @@ import {
 	topicOf,
 } from "./contacts";
 import { batch, db, schema } from "./db";
-import type { BroadcastStatus } from "./db/schema";
 import { timezone } from "./env";
 import { ApiError, notFound, validation } from "./errors";
 import { domainFor, orgContext } from "./org";
@@ -1015,6 +1014,3 @@ export async function audienceSize(
 	}
 	return n;
 }
-
-export const isLive = (s: BroadcastStatus) =>
-	s === "sending" || s === "scheduled" || s === "testing";

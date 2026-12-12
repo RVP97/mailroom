@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Ph } from "@/lib/sketch";
 import { cn } from "@/lib/utils";
 
-export { CopyButton, CopyText } from "@/components/copy";
+export { CopyText } from "@/components/copy";
 
 /**
  * The column every page sits in. Narrower pages (a className like max-w-4xl) keep the same left
@@ -132,33 +132,6 @@ export function TableCard({ children, className }: { children: ReactNode; classN
 			)}
 		>
 			{children}
-		</div>
-	);
-}
-
-/** Label and value rows, Stripe-style. */
-export function DetailList({ children, className }: { children: ReactNode; className?: string }) {
-	return <dl className={cn("grid gap-0 text-sm", className)}>{children}</dl>;
-}
-
-export function Detail({
-	label,
-	children,
-	className,
-}: {
-	label: ReactNode;
-	children: ReactNode;
-	className?: string;
-}) {
-	return (
-		<div
-			className={cn(
-				"grid grid-cols-[minmax(0,8.5rem)_minmax(0,1fr)] items-baseline gap-3 py-1.5",
-				className,
-			)}
-		>
-			<dt className="truncate text-muted-foreground">{label}</dt>
-			<dd className="min-w-0 break-words">{children}</dd>
 		</div>
 	);
 }

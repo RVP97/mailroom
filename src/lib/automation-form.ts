@@ -22,9 +22,6 @@ export type StepType =
 export type Check = "segment" | "property" | "opened" | "clicked";
 export type ConversationAction = "tag" | "priority" | "assign" | "resolve";
 
-/** The steps with a "no" path of their own. */
-export const BRANCHING = new Set<StepType>(["condition", "wait_event", "split"]);
-
 export type Step = {
 	key: string;
 	type: StepType;
@@ -400,12 +397,6 @@ export const toFields = (f: Form) => ({
  * i, [i, j] those of the one at j in them, and so on.
  */
 export type ListPath = number[];
-
-export function listAt(steps: Step[], at: ListPath): Step[] {
-	let list = steps;
-	for (const i of at) list = list[i]?.no ?? [];
-	return list;
-}
 
 function withList(steps: Step[], at: ListPath, fn: (list: Step[]) => Step[]): Step[] {
 	if (!at.length) return fn(steps);

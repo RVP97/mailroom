@@ -475,5 +475,3 @@ export async function inboxReport(actor: InboxActor, o: ReportInput = {}) {
 		capped: [started, resolvedRows, replies, inbound].some((r) => r.length >= CAP),
 	};
 }
-
-export type InboxReport = Awaited<ReturnType<typeof inboxReport>>;

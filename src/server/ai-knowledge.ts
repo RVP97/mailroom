@@ -14,8 +14,6 @@ import { iso } from "./time";
  *    customer/order/billing state before replying.
  */
 
-export type KnowledgeSourceKind = "url" | "sitemap" | "markdown";
-
 const sourceInput = z.object({
 	kind: z.enum(["url", "sitemap", "markdown"]),
 	title: z.string().trim().min(1).max(160),

@@ -2,7 +2,6 @@ import { and, eq } from "drizzle-orm";
 import {
 	Access,
 	NO_ACCESS,
-	OWNER_ROLE,
 	PERMISSION_LABEL,
 	type Permission,
 	parsePermissions,
@@ -100,5 +99,3 @@ export function assertCovers(actor: Access, target: Access, doing: string) {
 				.join(", ")}${missing.length > 3 ? "…" : ""}). Ask an owner.`,
 		);
 }
-
-export const isOwnerRole = (role: string) => role === OWNER_ROLE;

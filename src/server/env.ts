@@ -103,9 +103,6 @@ export const awsConfigured = () =>
 
 /** Tests swap AWS's fetch for their own. */
 let fetcher: typeof fetch | undefined;
-export const setAwsFetcher = (f: typeof fetch | undefined) => {
-	fetcher = f;
-};
 let mockFetcher: typeof fetch | undefined;
 export const awsFetcher = () => {
 	if (fetcher || !awsMocked()) return fetcher;

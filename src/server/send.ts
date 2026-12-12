@@ -110,7 +110,6 @@ export const sendSchema = z
 	})
 	.refine((v) => v.html !== undefined || v.text !== undefined, "html or text is required");
 
-export type SendInput = z.input<typeof sendSchema>;
 type Parsed = z.output<typeof sendSchema>;
 
 export function parseSend(body: unknown, where = ""): Parsed {

@@ -191,21 +191,6 @@ export const DEFAULT_THEME: Theme = {
 	size: 16,
 };
 
-/** Placeholders the editor offers for text (filled per contact when it goes). */
-export const MERGE_TAGS = [
-	{ label: "First name", tag: "{{{FIRST_NAME|there}}}" },
-	{ label: "Last name", tag: "{{{LAST_NAME}}}" },
-	{ label: "Email", tag: "{{{EMAIL}}}" },
-] as const;
-
-/** Links Mailroom fills in broadcasts, offered for buttons and links. */
-export const LINK_TAGS = [
-	{ label: "Web version", tag: "{{{WEB_VERSION_URL}}}" },
-	{ label: "Referral link", tag: "{{{REFERRAL_URL}}}" },
-	{ label: "Referral page", tag: "{{{REFERRAL_PAGE_URL}}}" },
-	{ label: "Unsubscribe", tag: "{{{UNSUBSCRIBE_URL}}}" },
-] as const;
-
 const HEX = /^#[0-9a-f]{6}$/i;
 const color = (v: unknown, d: string) => {
 	if (typeof v !== "string") return d;

@@ -10,12 +10,8 @@ import { ApiError } from "@/server/errors";
 import {
 	attachmentsView,
 	getReceived,
-	inboundAddresses,
-	listReceived,
 	parsedMessage,
 	receivedView,
-	receivingStatus,
-	setInboundAddress,
 	setUpReceiving,
 } from "@/server/inbound";
 import {
@@ -37,61 +33,6 @@ import { call } from "./call";
 
 const textOnly = (html: string) =>
 	html.replace(/>([^<]+)</g, (_, t: string) => `>${maskDigits(t)}<`);
-
-export const listReceivedFn = createServerFn({ method: "GET" })
-	.middleware([orgMiddleware])
-	.validator(
-		z.object({
-			search: z.string().max(200).nullish(),
-			brand: z.string().nullish(),
-			after: z.string().nullish(),
-		}),
-	)
-	.handler(async ({ data, context }) => {
-		const { scope, brands } = await viewScope(context.organizationId, data.brand);
-		const own = typeof scope === "string" ? scope : context.organizationId;
-		const [page, addresses] = await Promise.all([
-			listReceived(scope, {
-				search: data.search,
-				masked: context.masked,
-				after: data.after,
-				limit: 50,
-			}),
-			inboundAddresses(own),
-		]);
-		const address = addresses.own ?? addresses.fallback;
-		const dots = context.masked;
-		return {
-			has_more: page.has_more,
-			data: page.data.map((r) => ({
-				id: r.id,
-				brand_id: r.organization_id,
-				from: r.from,
-				to: r.to,
-				subject: dots ? maskDigits(r.subject) : r.subject,
-				attachments: r.attachments?.length ?? 0,
-				spam: r.spam === "FAIL",
-				created_at: r.created_at,
-			})),
-			brands,
-			/** The brand's Mailroom address (the organization's own, without a brand picked). */
-			address,
-			/** Its own address and the default one, and where it can pick one. */
-			addresses,
-			/** The brand they're for. */
-			addressBrand: own,
-		};
-	});
-
-/** A brand's own inbound address on one of its receiving domains, or null for the default. */
-export const setInboundAddressFn = createServerFn({ method: "POST" })
-	.middleware([can("inbox:rules")])
-	.validator(z.object({ brand: z.string(), address: z.string().max(254).nullable() }))
-	.handler(({ data, context }) =>
-		call(async () =>
-			setInboundAddress(await brandIn(context.organizationId, data.brand), data.address),
-		),
-	);
 
 export const getReceivedFn = createServerFn({ method: "GET" })
 	.middleware([orgMiddleware])
@@ -193,10 +134,6 @@ export const replyReceivedFn = createServerFn({ method: "POST" })
 			return { id: r?.id ?? null };
 		}),
 	);
-
-export const receivingStatusFn = createServerFn({ method: "GET" })
-	.middleware([adminMiddleware])
-	.handler(() => receivingStatus());
 
 export const setUpReceivingFn = createServerFn({ method: "POST" })
 	.middleware([adminMiddleware])

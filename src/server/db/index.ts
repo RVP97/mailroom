@@ -6,7 +6,6 @@ import * as schema from "./schema";
 const d1 = withRetry(() => env.DB as D1Database);
 
 export const db = drizzle(d1, { schema });
-export type Db = typeof db;
 export { schema };
 
 type Statement = { toSQL(): { sql: string; params: unknown[] } } | D1PreparedStatement;

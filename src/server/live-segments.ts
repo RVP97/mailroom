@@ -1,6 +1,6 @@
 import { and, eq, inArray, isNotNull, type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
-import { batch, db, raw, schema } from "./db";
+import { batch, db, schema } from "./db";
 import { validation } from "./errors";
 import { iso } from "./time";
 
@@ -525,17 +525,6 @@ export async function segmentOptions(brand: string) {
 		),
 	};
 }
-
-/** Used by tests: raw count of a segment's members. */
-export const memberCount = async (segmentId: string) =>
-	Number(
-		(
-			await raw(
-				"SELECT COUNT(*) AS n FROM contact_segments WHERE segment_id = ?1",
-				segmentId,
-			).first<{ n: number }>()
-		)?.n ?? 0,
-	);
 
 /** What a rule says, in a few words (lists, the assistant). */
 export function describeCondition(c: SegmentCondition): string {

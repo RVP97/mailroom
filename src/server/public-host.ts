@@ -27,8 +27,6 @@ const scope = new AsyncLocalStorage<PublicScope>();
 
 export const inPublicScope = <T>(s: PublicScope, fn: () => T) => scope.run(s, fn);
 
-export const currentPublicScope = () => scope.getStore();
-
 /** Where reader-facing links go: the host this request came in on, else Mailroom's address. */
 export const publicUrl = () => scope.getStore()?.base ?? baseUrl();
 

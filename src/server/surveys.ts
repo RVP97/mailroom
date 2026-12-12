@@ -432,18 +432,6 @@ export const responseView = (s: Survey, r: SurveyResponse) => ({
 	updated_at: r.updated_at,
 });
 
-/** A contact's answers (their page in the dashboard). */
-export async function contactResponses(brand: string, contactId: string) {
-	const rows = await db
-		.select({ r: sr, s: sv })
-		.from(sr)
-		.innerJoin(sv, eq(sv.id, sr.survey_id))
-		.where(and(eq(sr.organization_id, brand), eq(sr.contact_id, contactId)))
-		.orderBy(desc(sr.updated_at))
-		.limit(20);
-	return rows.map(({ r, s }) => ({ ...responseView(s, r), survey: s.name, kind: s.kind }));
-}
-
 // ── Links ────────────────────────────────────────────────────────────────────
 
 /** The start of a contact's survey links ({{{SURVEY_URL}}}): /s/c/<contact>/<signature>. */

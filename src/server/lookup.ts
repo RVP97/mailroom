@@ -135,5 +135,3 @@ export async function lookupRecipient(
 		})),
 	};
 }
-
-export type RecipientLookup = Awaited<ReturnType<typeof lookupRecipient>>;

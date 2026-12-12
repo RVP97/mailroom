@@ -14,7 +14,7 @@ import {
 } from "./contacts";
 import { db, raw, schema } from "./db";
 import { retrying } from "./db/retry";
-import type { AutomationStatus, AutomationStep, AutomationTrigger } from "./db/schema";
+import type { AutomationStep, AutomationTrigger } from "./db/schema";
 import { ApiError, notFound, validation } from "./errors";
 import { createEmails, parseSend } from "./send";
 import { getTemplate, variableValues } from "./templates";
@@ -540,10 +540,6 @@ export function sameShape(before: AutomationStep[], after: AutomationStep[]): bo
 		if (branches(s) && branches(t)) return sameShape(s.no ?? [], t.no ?? []);
 		return true;
 	});
-}
-
-export async function setAutomationStatus(brand: string, id: string, status: AutomationStatus) {
-	return updateAutomation(brand, id, { status });
 }
 
 export async function deleteAutomation(brand: string, id: string) {

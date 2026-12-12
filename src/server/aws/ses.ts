@@ -259,9 +259,6 @@ export const createConfigurationSet = (
 		...(o.tags?.length ? { Tags: o.tags } : {}),
 	});
 
-export const deleteConfigurationSet = (aws: AwsConfig, name: string) =>
-	sesCall(aws, "DELETE", `/v2/email/configuration-sets/${enc(name)}`);
-
 export const createSnsDestination = (aws: AwsConfig, configurationSet: string, topicArn: string) =>
 	sesCall(
 		aws,
@@ -306,9 +303,6 @@ export const createTenant = (aws: AwsConfig, name: string) =>
 
 export const getTenant = (aws: AwsConfig, name: string) =>
 	sesCall<{ Tenant?: Tenant }>(aws, "POST", "/v2/email/tenants/get", { TenantName: name });
-
-export const deleteTenant = (aws: AwsConfig, name: string) =>
-	sesCall(aws, "POST", "/v2/email/tenants/delete", { TenantName: name });
 
 export const associateWithTenant = (aws: AwsConfig, tenant: string, resourceArn: string) =>
 	sesCall(aws, "POST", "/v2/email/tenants/resources", {

@@ -95,9 +95,3 @@ export const IAM_POLICY = JSON.stringify(
 	null,
 	2,
 );
-
-/** The most an SMTP user can ever do (the permissions boundary of every one): send email. */
-export const SMTP_BOUNDARY_POLICY = JSON.stringify({
-	Version: "2012-10-17",
-	Statement: [{ Effect: "Allow", Action: "ses:SendRawEmail", Resource: "*" }],
-});

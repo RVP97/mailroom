@@ -110,7 +110,6 @@ import {
 	type LeafBlock,
 	type LogoShape,
 	layoutOf,
-	MERGE_TAGS,
 	mix,
 	newBlock,
 	onColor,

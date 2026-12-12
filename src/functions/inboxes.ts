@@ -6,7 +6,6 @@ import { brandIn, viewScope } from "@/server/brands";
 import {
 	addressOf,
 	bulkUpdateConversations,
-	claimConversation,
 	composeDefaults,
 	conversationFor,
 	deleteDraft,
@@ -287,24 +286,6 @@ async function contactOf(brandId: string, from: string, conversationId: string) 
 	const p = await personPanel(brandId, address, conversationId);
 	return { ...p, record: p.contact };
 }
-
-export const claimConversationFn = createServerFn({ method: "POST" })
-	.middleware([can("inbox:reply")])
-	.validator(
-		z.object({
-			id: z.string(),
-			release: z.boolean().optional(),
-			force: z.boolean().optional(),
-		}),
-	)
-	.handler(({ data, context }) =>
-		call(async () =>
-			claimConversation(await personOf(context), data.id, {
-				release: data.release,
-				force: data.force,
-			}),
-		),
-	);
 
 export const addNoteFn = createServerFn({ method: "POST" })
 	.middleware([can("inbox:reply")])

@@ -12,7 +12,7 @@ import {
 	UserMinus,
 	UserRound,
 } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { useState } from "react";
 import { DateTimePicker } from "@/components/date-picker";
 import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
@@ -767,9 +767,4 @@ export function Stars({ rating, className }: { rating: number; className?: strin
 			))}
 		</span>
 	);
-}
-
-/** A row of controls that wraps. */
-export function TriageBar({ children }: { children: ReactNode }) {
-	return <div className="flex flex-wrap items-center gap-2">{children}</div>;
 }

@@ -140,28 +140,6 @@ export async function revenueOf(
 	return money(rows);
 }
 
-/** Revenue for many broadcasts or automations at once (their lists). */
-export async function revenueByCredit(kind: "broadcast" | "automation", ids: string[]) {
-	const out = new Map<string, Money[]>();
-	if (!ids.length) return out;
-	const rows = await db
-		.select({
-			id: e.credit_id,
-			currency: e.currency,
-			total: sql<number>`sum(${e.value})`,
-			n: sql<number>`count(*)`,
-		})
-		.from(e)
-		.where(and(eq(e.credit_type, kind), inArray(e.credit_id, ids.slice(0, 90))))
-		.groupBy(e.credit_id, e.currency);
-	for (const r of rows) {
-		const list = out.get(r.id as string) ?? [];
-		list.push(...money([r]));
-		out.set(r.id as string, list);
-	}
-	return out;
-}
-
 /**
  * The Revenue page: what came in over `days` (each currency apart), how much of it email and
  * chat earned, per kind of credit, the top broadcasts, automations and campaigns, day by day, and
