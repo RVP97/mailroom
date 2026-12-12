@@ -196,15 +196,15 @@ export async function rulesFor(m: Incoming) {
 			matches(rule, { to: x, from: m.from, subject: m.subject }),
 		);
 		if (!to) continue;
-		// The person a rule forwards to, answering the copy (reply-all keeps this address): not sent back to them.
-		if (
+		// The person a rule forwards to, answering the copy (reply-all keeps this address): not sent
+		// back to them. The rule still stops here, so the reply doesn't fall through to a later rule
+		// (a drop) the forward rule would have kept it from.
+		const fromTarget =
 			rule.action === "forward" &&
 			(rule.forward_to ?? []).some(
 				(a) => a.toLowerCase() === bareAddress(m.from).toLowerCase(),
-			)
-		)
-			continue;
-		out.push({ rule, to });
+			);
+		if (!fromTarget) out.push({ rule, to });
 		if (!rule.continue) break;
 	}
 	return out;

@@ -789,6 +789,15 @@ describe("inbound rules and replies", () => {
 		const view = await api(token, "GET", `/emails/receiving/${row?.id}`);
 		expect(view.body).toMatchObject({ in_reply_to_email_id: sentId });
 
+		// A later rule the forward rule stops before: the desk's reply must stop there too, not
+		// fall through to it.
+		const drop = await api(token, "POST", "/inbound-rules", {
+			name: "Staff chatter",
+			match_from: "staff.test",
+			action: "drop",
+		});
+		expect(drop.status).toBe(201);
+
 		// The desk answers the copy with reply-all: it reaches the address, and is not forwarded
 		// back to the desk.
 		const back = `inbound/${uid()}`;
@@ -813,6 +822,7 @@ describe("inbound rules and replies", () => {
 			.from(schema.receivedEmails)
 			.where(eq(schema.receivedEmails.organization_id, org.id))
 			.then((rows) => rows.find((r) => r.id !== row?.id));
+		expect(reply).toBeDefined();
 		expect(reply?.actions ?? []).toEqual([]);
 		const copies = await db
 			.select()
