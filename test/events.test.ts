@@ -136,6 +136,12 @@ describe("SES events", () => {
 		// Only the real recipient counts.
 		expect(dec31?.sent).toBe(1);
 		expect(dec31?.bounced).toBe(1);
+		// The by-provider counters (where a reputation problem sits) too.
+		const providers = await db
+			.select()
+			.from(schema.providerStats)
+			.where(eq(schema.providerStats.organization_id, org.id));
+		expect(providers.reduce((n, p) => n + (p.bounced ?? 0), 0)).toBe(1);
 	});
 
 	it("suppresses hard bounces and complaints, not soft bounces, and later sends skip them", async () => {

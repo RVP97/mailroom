@@ -423,7 +423,7 @@ export async function applySesEvent(
 	}
 	// By mailbox provider (Gmail, Outlook…), from the event's first recipient.
 	const counter = providerCounter(kind, validationBlock, softBounce);
-	if (counter) {
+	if (counter && !simulated) {
 		const to =
 			firstRecipient(e) ?? e.mail?.destination?.[0] ?? (email.to as string[])[0] ?? null;
 		const once =
