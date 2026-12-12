@@ -1,4 +1,4 @@
-# Typecheck and tests on every push and pull request. It only checks; the app deploys
+# Lint, typecheck and tests on every push and pull request. It only checks; the app deploys
 # through Workers Builds and the website through pages.yml.
 name: CI
 
@@ -24,5 +24,6 @@ jobs:
         with:
           node-version: 22
       - run: bun install --frozen-lockfile
+      - run: bun run lint
       - run: bun run typecheck
       - run: bun run test

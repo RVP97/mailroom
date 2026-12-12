@@ -8,7 +8,7 @@ MCP server in `src/server/mcp`. Biome formats with tabs, line width 100.
   `vitest.config.ts`; tests in `test/`, AWS and Google calls go to fake fetches).
 - Run the app from `.claude/launch.json` (port 3000, or the next free one).
 - Finished work goes to `main`. Workers Builds deploys it with `bun run deploy`, which applies D1
-  migrations before `wrangler deploy`. GitHub Actions runs typecheck and tests on every push.
+  migrations before `wrangler deploy`. GitHub Actions runs lint, typecheck and tests on every push.
 
 ## Verify before pushing
 
