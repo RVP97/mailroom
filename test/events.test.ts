@@ -109,6 +109,41 @@ describe("SES events", () => {
 		expect(stats.series.find((d) => d.day === "2027-01-01")?.delivered).toBe(0);
 	});
 
+	it("keeps SES mailbox-simulator recipients out of the counters, but still updates the email", async () => {
+		const org = await seedOrg();
+		const sim = await sentEmail(org, "bounce@simulator.amazonses.com");
+		const real = await sentEmail(org);
+		fakeOutside();
+		const at = "2026-12-31T23:30:05.000-06:00";
+		for (const e of [sim, real]) {
+			await handleSns(await snsNotification({ eventType: "Send", mail: mail(e) }));
+			await handleSns(
+				await snsNotification({
+					eventType: "Bounce",
+					mail: mail(e),
+					bounce: {
+						bounceType: "Permanent",
+						bounceSubType: "General",
+						timestamp: at,
+						bouncedRecipients: [{ emailAddress: e.to }],
+					},
+				}),
+			);
+		}
+		expect((await row(sim.id))?.status).toBe("bounced");
+		const stats = await dailyStats(org.id, 3, Date.parse("2027-01-01T12:00:00Z"));
+		const dec31 = stats.series.find((d) => d.day === "2026-12-31");
+		// Only the real recipient counts.
+		expect(dec31?.sent).toBe(1);
+		expect(dec31?.bounced).toBe(1);
+		// The by-provider counters (where a reputation problem sits) too.
+		const providers = await db
+			.select()
+			.from(schema.providerStats)
+			.where(eq(schema.providerStats.organization_id, org.id));
+		expect(providers.reduce((n, p) => n + (p.bounced ?? 0), 0)).toBe(1);
+	});
+
 	it("suppresses hard bounces and complaints, not soft bounces, and later sends skip them", async () => {
 		const org = await seedOrg();
 		const hard = await sentEmail(org);
