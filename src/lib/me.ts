@@ -3,6 +3,7 @@ import { createIsomorphicFn } from "@tanstack/react-start";
 import { getCookie } from "@tanstack/react-start/server";
 import { createContext, useContext } from "react";
 import { getMe } from "@/functions/session";
+import { writeCookie } from "@/lib/cookie";
 import { isNetworkError } from "@/lib/network-error";
 import { identify } from "@/lib/sentry";
 import { forgetRows } from "@/lib/sketch";
@@ -22,7 +23,7 @@ export async function loadMe(): Promise<Me> {
 	identify(cached.user);
 	try {
 		localStorage.setItem(SHAPE_KEY, JSON.stringify(cached));
-		document.cookie = `${FRAME_COOKIE}=${encodeURIComponent(frameOf(cached))}; Path=/; Max-Age=31536000; SameSite=Lax; Secure`;
+		writeCookie(FRAME_COOKIE, frameOf(cached), 31536000);
 	} catch {}
 	return cached;
 }
@@ -94,7 +95,7 @@ export function rememberedMe(): Me | null {
 export function forgetRememberedMe() {
 	try {
 		localStorage.removeItem(SHAPE_KEY);
-		document.cookie = `${FRAME_COOKIE}=; Path=/; Max-Age=0`;
+		writeCookie(FRAME_COOKIE, "", 0);
 		forgetRows();
 		// What pages showed, kept for their skeletons, isn't left behind for the next person.
 		for (const k of Object.keys(localStorage))

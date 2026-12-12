@@ -73,7 +73,7 @@ export function Choice<T extends string>({
 		if (!el || !r) return;
 		// Every segment is as wide as the others. When the longest label doesn't fit in one row,
 		// the segments go in two rows (or one under the other), never spilling out of their pill.
-		const fit = () => {
+		const measure = () => {
 			const widest = Math.max(
 				0,
 				...[...r.children].map((c) => (c as HTMLElement).offsetWidth),
@@ -82,8 +82,8 @@ export function Choice<T extends string>({
 			const tries = [n, ...(n >= 4 ? [Math.ceil(n / 2)] : []), 1];
 			setCols(tries.find((c) => (room - 2 * (c - 1)) / c >= widest) ?? 1);
 		};
-		fit();
-		const ro = new ResizeObserver(fit);
+		measure();
+		const ro = new ResizeObserver(measure);
 		ro.observe(el);
 		return () => ro.disconnect();
 	}, [n, labels]);

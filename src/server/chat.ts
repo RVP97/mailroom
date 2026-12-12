@@ -1416,7 +1416,7 @@ function linkHosts(list: string[]) {
 		...new Set(
 			list.map((x) => {
 				const h = originHost(x);
-				if (!h || !h.includes(".") || /^[\d.]+$/.test(h) || h.includes(":"))
+				if (!h?.includes(".") || /^[\d.]+$/.test(h) || h.includes(":"))
 					throw validation(`file_links.hosts: "${x}" isn't a website address`);
 				return h;
 			}),

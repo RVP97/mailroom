@@ -95,7 +95,9 @@ describe("help center", () => {
 		expect(b.results[0]?.id).toBe(parking.id);
 		// Drafts are nobody's answer yet.
 		expect((await searchArticles(org.id, "pet policy dogs")).results).toHaveLength(0);
-		const search = await (await get(`/help/${center.slug}?q=${encodeURIComponent("airport shuttle schedule")}`)).text();
+		const search = await (
+			await get(`/help/${center.slug}?q=${encodeURIComponent("airport shuttle schedule")}`)
+		).text();
 		expect(search).toContain("Nothing for");
 		await searchArticles(org.id, "Airport shuttle schedule, please?", { gap: "chat" });
 		const gaps = await helpGaps([org.id]);

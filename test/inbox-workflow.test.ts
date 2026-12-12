@@ -620,7 +620,11 @@ describe("support and marketing together", () => {
 		});
 		const fake = fakeAws();
 		const to = [support.address];
-		for (const from of ["Ana <ana@guest.test>", "Luis <luis@guest.test>", "Zoe <zoe@else.test>"])
+		for (const from of [
+			"Ana <ana@guest.test>",
+			"Luis <luis@guest.test>",
+			"Zoe <zoe@else.test>",
+		])
 			await arrive(fake, mail({ to, from, id: `s-${uid()}@guest.test` }), to);
 		const rows = await db
 			.select()
@@ -711,7 +715,11 @@ describe("support and marketing together", () => {
 		const off = await make();
 		await sendBroadcast(org.id, off.id, null, now);
 		await runBroadcasts(now, off.id);
-		expect(await sentTo(off.id)).toEqual(["ana@guest.test", "eva@guest.test", "luis@guest.test"]);
+		expect(await sentTo(off.id)).toEqual([
+			"ana@guest.test",
+			"eva@guest.test",
+			"luis@guest.test",
+		]);
 
 		await setMarketingRules(org.id, { quiet_mode: true });
 		const quiet = await make();
@@ -731,9 +739,7 @@ describe("support and marketing together", () => {
 			capped: true,
 			cap: { count: 2, days: 7, sent: 2 },
 		});
-		await expect(
-			setMarketingRules(org.id, { cap: { count: 0, days: 7 } }),
-		).rejects.toThrow();
+		await expect(setMarketingRules(org.id, { cap: { count: 0, days: 7 } })).rejects.toThrow();
 
 		// From the conversation: Zoe becomes a contact and joins the segment.
 		const r = await actForPerson(org.id, "Zoe@Else.test", {

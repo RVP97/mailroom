@@ -681,7 +681,7 @@ async function articlePage(
 	if (!/<html[\s>]/i.test(doc))
 		doc = `<!doctype html><html><head></head><body>${doc}</body></html>`;
 	if (!/<head[^>]*>/i.test(doc)) doc = doc.replace(/<html[^>]*>/i, (x) => `${x}<head></head>`);
-	if (!/<body[^>]*>/i.test(doc)) doc = doc.replace(/<\/head>/i, "</head><body>") + "</body>";
+	if (!/<body[^>]*>/i.test(doc)) doc = `${doc.replace(/<\/head>/i, "</head><body>")}</body>`;
 	return doc
 		.replace(/<title>[\s\S]*?<\/title>/i, "")
 		.replace(/<head[^>]*>/i, (x) => `${x}${head}`)

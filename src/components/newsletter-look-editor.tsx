@@ -247,7 +247,6 @@ export function LookEditor({
 					>
 						{look.links.map((l, i) => (
 							<div
-								// biome-ignore lint/suspicious/noArrayIndexKey: rows have no id of their own
 								key={i}
 								className="flex gap-1.5"
 							>

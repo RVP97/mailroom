@@ -2,6 +2,7 @@ import { useMatch, useRouter } from "@tanstack/react-router";
 import { createIsomorphicFn } from "@tanstack/react-start";
 import { getCookie } from "@tanstack/react-start/server";
 import { createContext, type ReactNode, useContext, useEffect, useState } from "react";
+import { writeCookie } from "@/lib/cookie";
 import { cn } from "@/lib/utils";
 
 /**
@@ -217,13 +218,13 @@ export function useRememberRows(key: string, n: number | undefined) {
 		rows[key] = n;
 		const keys = Object.keys(rows);
 		for (const old of keys.slice(0, Math.max(0, keys.length - MAX_LISTS))) delete rows[old];
-		document.cookie = `${ROWS_COOKIE}=${encodeURIComponent(JSON.stringify(rows))}; Path=/; Max-Age=31536000; SameSite=Lax; Secure`;
+		writeCookie(ROWS_COOKIE, JSON.stringify(rows), 31536000);
 	}, [key, n, sketching]);
 }
 
 /** Forgets the lists' lengths (signing out). */
 export function forgetRows() {
-	document.cookie = `${ROWS_COOKIE}=; Path=/; Max-Age=0`;
+	writeCookie(ROWS_COOKIE, "", 0);
 }
 
 const listed = new Map<string, unknown>();
