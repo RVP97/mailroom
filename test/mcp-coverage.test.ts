@@ -445,6 +445,24 @@ describe("MCP coverage", () => {
 		expect((await call("delete_saved_reply", { id: saved.id })).deleted).toBe(true);
 	});
 
+	it("warns when a template writes a contact property without contact.", async () => {
+		fakeOutside();
+		const org = await seedOrg();
+		const owner = await seedUser(org.id, "owner");
+		const { call } = await connect(owner.userId, owner.email);
+		expect((await call("save_property", { key: "email_greeting" })).failed).toBeUndefined();
+		const bare = await call("save_template", {
+			name: "Letter",
+			html: "<p>{{{email_greeting|Dear Professor}}}</p>",
+		});
+		expect(bare.warnings).toEqual([expect.stringContaining("{{{contact.email_greeting}}}")]);
+		const right = await call("save_template", {
+			template: bare.id,
+			html: "<p>{{{contact.email_greeting|Dear Professor}}}</p>",
+		});
+		expect(right.warnings).toBeUndefined();
+	});
+
 	it("starts broadcasts and templates from a ready-made design", async () => {
 		fakeOutside();
 		const org = await seedOrg();

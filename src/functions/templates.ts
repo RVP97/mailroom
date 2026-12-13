@@ -9,6 +9,7 @@ import {
 	getTemplate,
 	listTemplates,
 	publishTemplate,
+	templateProperties,
 	templateView,
 	updateTemplate,
 } from "@/server/templates";
@@ -43,6 +44,11 @@ export const getTemplateFn = createServerFn({ method: "GET" })
 	.handler(({ data, context }) =>
 		call(async () => templateView(await getTemplate(context.organizationId, data.id))),
 	);
+
+/** The contact properties a template can use ({{{contact.<key>}}}), with their fallbacks. */
+export const templatePropertiesFn = createServerFn({ method: "GET" })
+	.middleware([orgMiddleware])
+	.handler(({ context }) => call(() => templateProperties(context.organizationId)));
 
 const fields = z.object({
 	name: z.string(),

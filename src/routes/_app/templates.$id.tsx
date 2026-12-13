@@ -62,25 +62,33 @@ import {
 	getTemplateFn,
 	saveTemplateFn,
 	sendTemplateTestFn,
+	templatePropertiesFn,
 } from "@/functions/templates";
 import { kitTheme } from "@/lib/brand-kit";
-import { type EmailDoc, renderEmail } from "@/lib/email-doc";
+import { type EmailDoc, parseDoc, renderEmail } from "@/lib/email-doc";
 import { errorMessage } from "@/lib/errors";
 import { formatDateTime, formatRelative } from "@/lib/format";
 import { useMe } from "@/lib/me";
 import { contactGroups, labelOf } from "@/lib/merge-tags";
 import { allows } from "@/lib/permissions";
 import { ago, listedRow, Ph, Sketch, usePage } from "@/lib/sketch";
-import { fill, previewValues, usedKeys } from "@/lib/template-fill";
+import {
+	contactKeyMixups,
+	fill,
+	previewValues,
+	toContactKeys,
+	usedKeys,
+} from "@/lib/template-fill";
 import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/_app/templates/$id")({
 	loader: async ({ params }) => {
-		const [template, look] = await Promise.all([
+		const [template, look, properties] = await Promise.all([
 			getTemplateFn({ data: { id: params.id } }),
 			emailLookFn(),
+			templatePropertiesFn(),
 		]);
-		return { template, look };
+		return { template, look, properties };
 	},
 	head: ({ loaderData }) => ({
 		meta: [{ title: `${loaderData?.template.name ?? "Template"} · Mailroom` }],
@@ -93,10 +101,12 @@ type Template = Awaited<ReturnType<typeof getTemplateFn>>;
 
 function TemplateSketch() {
 	const { params } = usePage(Route);
-	const row = listedRow<{ name: string; alias: string | null; subject: string | null }>(
-		"templates",
-		params.id,
-	);
+	const row = listedRow<{
+		name: string;
+		alias: string | null;
+		subject: string | null;
+		variables: number;
+	}>("templates", params.id);
 	return (
 		<Sketch
 			data={{
@@ -114,11 +124,17 @@ function TemplateSketch() {
 					html: "<p>…</p>",
 					text: null,
 					design: null,
-					variables: [],
+					// As many rows as the list says it has, so the editor below doesn't move.
+					variables: Array.from({ length: row?.variables ?? 0 }, () => ({
+						key: "",
+						type: "string" as const,
+						fallback_value: null,
+					})),
 					created_at: ago(60 * 24),
 					updated_at: ago(60),
 				} satisfies Template,
 				look: { logo: null, logoBackground: null, name: "", kit: null },
+				properties: [],
 			}}
 		>
 			<TemplatePage />
@@ -210,29 +226,63 @@ function TemplatePage() {
 	const set = <K extends keyof Form>(k: K, v: Form[K]) => setForm((f) => ({ ...f, [k]: v }));
 
 	const declared = new Set(form.variables.map((v) => v.key.trim()).filter(Boolean));
-	const undeclared = usedKeys(form.subject, html, form.text).filter(
-		(k) => !declared.has(k) && !RESERVED.has(k) && !OWN.has(k) && !k.startsWith("contact."),
+	// Contact properties written without contact. (declared or not): offered a fix, not a
+	// declaration, since a template variable is the same for every contact.
+	const mixups = contactKeyMixups(
+		[form.subject, html, form.text, ...form.variables.map((v) => `{{{${v.key.trim()}}}}`)],
+		data.properties.map((p) => p.key),
 	);
+	const undeclared = usedKeys(form.subject, html, form.text).filter(
+		(k) =>
+			!declared.has(k) &&
+			!RESERVED.has(k) &&
+			!OWN.has(k) &&
+			!k.startsWith("contact.") &&
+			!mixups.includes(k),
+	);
+	const useContactKeys = (keys: string[]) =>
+		setForm((f) => {
+			const design = f.design
+				? parseDoc(JSON.parse(toContactKeys(JSON.stringify(f.design), keys)))
+				: null;
+			return {
+				...f,
+				subject: toContactKeys(f.subject, keys),
+				html: toContactKeys(f.html, keys),
+				text: toContactKeys(f.text, keys),
+				design: f.design ? (design ?? f.design) : null,
+				variables: f.variables.filter((v) => !keys.includes(v.key.trim())),
+			};
+		});
 	const values = useMemo(
 		() => ({
 			FIRST_NAME: "Ana",
 			LAST_NAME: "García",
 			EMAIL: me.user.email,
 			UNSUBSCRIBE_URL: "#unsubscribe",
+			// Each contact property as its fallback; without one, the tag's own fallback shows.
+			...Object.fromEntries(
+				data.properties
+					.filter((p) => p.fallback_value !== null)
+					.map((p) => [`contact.${p.key}`, p.fallback_value]),
+			),
 			...previewValues(toFields(form).variables),
 		}),
-		[form, me.user.email],
+		[form, me.user.email, data.properties],
 	);
 	const preview = fill(html, values);
 	const groups = useMemo(
 		() =>
-			contactGroups([], {
-				label: "This template's",
-				items: form.variables
-					.filter((v) => v.key.trim())
-					.map((v) => ({ key: v.key.trim(), label: labelOf(v.key.trim()) })),
-			}),
-		[form.variables],
+			contactGroups(
+				data.properties.map((p) => p.key),
+				{
+					label: "This template's",
+					items: form.variables
+						.filter((v) => v.key.trim())
+						.map((v) => ({ key: v.key.trim(), label: labelOf(v.key.trim()) })),
+				},
+			),
+		[form.variables, data.properties],
 	);
 	const previewSubject = fill(form.subject, values);
 
@@ -509,6 +559,8 @@ function TemplatePage() {
 					<Variables
 						variables={form.variables}
 						undeclared={undeclared}
+						mixups={mixups}
+						onUseContact={useContactKeys}
 						onChange={(v) => set("variables", v)}
 					/>
 
@@ -588,10 +640,14 @@ function TemplatePage() {
 function Variables({
 	variables,
 	undeclared,
+	mixups,
+	onUseContact,
 	onChange,
 }: {
 	variables: Variable[];
 	undeclared: string[];
+	mixups: string[];
+	onUseContact: (keys: string[]) => void;
 	onChange: (v: Variable[]) => void;
 }) {
 	const update = (i: number, change: Partial<Variable>) =>
@@ -694,9 +750,37 @@ function Variables({
 					))}
 				</p>
 			)}
+			{mixups.length > 0 && (
+				<div className="flex flex-col gap-2 rounded-lg bg-warning/10 p-3 text-sm sm:flex-row sm:items-center sm:justify-between">
+					<p className="min-w-0">
+						{mixups.map((k, i) => (
+							<span key={k}>
+								{i > 0 && ", "}
+								<span className="font-mono text-[13px] break-all">{k}</span>
+							</span>
+						))}{" "}
+						{mixups.length === 1 ? "is a contact property" : "are contact properties"},
+						but written this way {mixups.length === 1 ? "it's" : "they're"} the same for
+						every contact. Write{" "}
+						<span className="font-mono text-[13px] break-all">
+							{`{{{contact.${mixups[0]}}}}`}
+						</span>{" "}
+						to use each contact's own.
+					</p>
+					<Button
+						size="sm"
+						variant="outline"
+						className="shrink-0"
+						onClick={() => onUseContact(mixups)}
+					>
+						Use the contact's
+					</Button>
+				</div>
+			)}
 			<p className="text-xs text-muted-foreground">
-				FIRST_NAME, LAST_NAME, EMAIL and UNSUBSCRIBE_URL are filled by Mailroom (from the
-				contact in broadcasts); give a fallback inline:{" "}
+				FIRST_NAME, LAST_NAME, EMAIL, UNSUBSCRIBE_URL and contact properties (
+				<span className="font-mono">{"{{{contact.city}}}"}</span>) are filled by Mailroom
+				from the contact in broadcasts; give a fallback inline:{" "}
 				<span className="font-mono">{"{{{FIRST_NAME|there}}}"}</span>.
 			</p>
 		</Card>

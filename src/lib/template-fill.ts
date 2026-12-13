@@ -39,6 +39,29 @@ export function fillOnly(
 	});
 }
 
+/**
+ * Contact properties written without `contact.` ({{{city}}} where the contact's is
+ * {{{contact.city}}}): as written they're template variables, filled once per send, so every
+ * contact would get the same value or the fallback.
+ */
+export function contactKeyMixups(
+	sources: (string | null | undefined)[],
+	propertyKeys: Iterable<string>,
+) {
+	const properties = new Set(propertyKeys);
+	return usedKeys(...sources).filter((k) => properties.has(k));
+}
+
+/** Rewrites {{{key|fallback}}} to {{{contact.key|fallback}}} for these keys. */
+export function toContactKeys(source: string, keys: string[]) {
+	const wanted = new Set(keys);
+	return source.replace(PLACEHOLDER, (whole, key: string, inline?: string) =>
+		wanted.has(key)
+			? `{{{contact.${key}${inline === undefined ? "" : `|${inline.trim()}`}}}}`
+			: whole,
+	);
+}
+
 /** The keys a piece of content uses. */
 export function usedKeys(...sources: (string | null | undefined)[]) {
 	const keys = new Set<string>();

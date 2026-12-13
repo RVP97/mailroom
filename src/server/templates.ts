@@ -1,7 +1,7 @@
 import { and, desc, eq, or } from "drizzle-orm";
 import { z } from "zod";
 import { type EmailDoc, parseDoc, renderEmail } from "../lib/email-doc";
-import { fill, fillOnly, htmlToText } from "../lib/template-fill";
+import { contactKeyMixups, fill, fillOnly, htmlToText } from "../lib/template-fill";
 import { bareAddress } from "./aws/mime";
 import { db, schema } from "./db";
 import type { TemplateContent, TemplateVariable } from "./db/schema";
@@ -154,9 +154,9 @@ const tt = schema.templates;
 
 /**
  * A design with a template's own variables filled in (as its HTML is when a broadcast is made
- * from it); values go in as JSON text so the design stays whole.
+ * from it); values go in as JSON text so the design stays whole, and other placeholders stay for
+ * each contact (see fillOnly).
  */
-/** A design with the given values in; other placeholders stay for later (see fillOnly). */
 export function designFilled(design: EmailDoc, values: Record<string, unknown>) {
 	const json = fillOnly(
 		JSON.stringify(design),
@@ -285,6 +285,37 @@ export async function deleteTemplate(organizationId: string, ref: string) {
 	const t = await getTemplate(organizationId, ref);
 	await db.delete(tt).where(eq(tt.id, t.id));
 	return t;
+}
+
+// ── Contact properties ────────────────────────────────────────────────────────
+
+/** The contact properties of the organization's brands (a template belongs to all of them). */
+export async function templateProperties(organizationId: string) {
+	const { brandIds } = await import("./brands");
+	const { listProperties } = await import("./contacts");
+	const lists = await Promise.all((await brandIds(organizationId)).map(listProperties));
+	const byKey = new Map<string, { key: string; fallback_value: string | null }>();
+	for (const p of lists.flat())
+		if (!byKey.has(p.key)) byKey.set(p.key, { key: p.key, fallback_value: p.fallback_value });
+	return [...byKey.values()];
+}
+
+/**
+ * Contact properties a template writes without `contact.`: as written each is a template
+ * variable, the same for every contact (see contactKeyMixups).
+ */
+export async function contactMixupWarnings(
+	organizationId: string,
+	c: Pick<TemplateContent, "subject" | "html" | "text" | "design">,
+) {
+	const keys = contactKeyMixups(
+		[c.subject, c.html, c.text, c.design ? JSON.stringify(c.design) : null],
+		(await templateProperties(organizationId)).map((p) => p.key),
+	);
+	return keys.map(
+		(k) =>
+			`{{{${k}}}} is a template variable, the same for every contact; the contact's ${k} property is {{{contact.${k}}}} (a fallback goes inline: {{{contact.${k}|…}}}).`,
+	);
 }
 
 // ── Rendering (fill and htmlToText: src/lib/template-fill.ts) ─────────────────

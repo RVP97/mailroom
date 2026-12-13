@@ -108,6 +108,7 @@ import { starterFor, starterList } from "../starter-designs";
 import { addSuppression, removeSuppression } from "../suppressions";
 import {
 	applyTemplate,
+	contactMixupWarnings,
 	createTemplate,
 	deleteTemplate,
 	getTemplate,
@@ -1451,7 +1452,7 @@ export const TOOLS: Tool[] = [
 		name: "save_template",
 		title: "Create or edit a template",
 		description:
-			"Creates a template, or with `template` changes one's draft. Use {{{KEY}}} in html, text and subject for variables, declared in `variables` (key, type string|number, optional fallback_value); FIRST_NAME, LAST_NAME, EMAIL and UNSUBSCRIBE_URL are filled by Mailroom in broadcasts. Sends use the published version: pass publish true (or call publish_template) after the person approves.",
+			"Creates a template, or with `template` changes one's draft. Use {{{KEY}}} in html, text and subject for variables, declared in `variables` (key, type string|number, optional fallback_value); FIRST_NAME, LAST_NAME, EMAIL and UNSUBSCRIBE_URL are filled by Mailroom in broadcasts, and each contact's properties as {{{contact.<key>|fallback}}} (list_properties; don't declare these). The result's warnings name properties written without contact. — fix them before publishing. Sends use the published version: pass publish true (or call publish_template) after the person approves.",
 		input: {
 			organization,
 			template: z.string().optional().describe("Id or alias of the template to edit"),
@@ -1513,7 +1514,8 @@ export const TOOLS: Tool[] = [
 				publish ? "template.published" : template ? "template.edited" : "template.created",
 				{ type: "template", id: t.id, name: t.name },
 			);
-			return templateView(t);
+			const warnings = await contactMixupWarnings(org.id, t.draft);
+			return { ...templateView(t), ...(warnings.length ? { warnings } : {}) };
 		},
 	},
 	{

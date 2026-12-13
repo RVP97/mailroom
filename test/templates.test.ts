@@ -1,6 +1,6 @@
 import { eq } from "drizzle-orm";
 import { describe, expect, it, vi } from "vitest";
-import { fillOnly } from "@/lib/template-fill";
+import { contactKeyMixups, fillOnly, toContactKeys } from "@/lib/template-fill";
 import { handleApi } from "@/server/api";
 import { createKey } from "@/server/api-keys";
 import { db, schema } from "@/server/db";
@@ -61,6 +61,17 @@ describe("templates", () => {
 				},
 			),
 		).toBe("Hi {{{contact.title|Dear Professor}}}, {{{FIRST_NAME|there}}}");
+	});
+
+	it("finds contact properties written without contact. and rewrites them", () => {
+		const html = "<p>{{{ email_greeting | Dear Professor }}} {{{city}}} {{{TERM}}}</p>";
+		expect(contactKeyMixups([html, null], ["email_greeting", "city", "plan"])).toEqual([
+			"email_greeting",
+			"city",
+		]);
+		expect(toContactKeys(html, ["email_greeting", "city"])).toBe(
+			"<p>{{{contact.email_greeting|Dear Professor}}} {{{contact.city}}} {{{TERM}}}</p>",
+		);
 	});
 
 	it("keeps contact placeholders and their fallbacks when a broadcast takes a template (#8)", async () => {
