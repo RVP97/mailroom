@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, gt, inArray, notExists, sql } from "drizzle-orm";
 import { z } from "zod";
 import { hasBlockConditions, parseDoc, renderEmail } from "../lib/email-doc";
-import { fill, htmlToText } from "../lib/template-fill";
+import { fill, fillOnly, htmlToText } from "../lib/template-fill";
 import { LOCAL, localSpan, validZone, zonedInstant } from "../lib/zoned";
 import { bareAddress } from "./aws/mime";
 import {
@@ -144,7 +144,8 @@ export async function listBroadcasts(brands: string[], o: { limit?: number } = {
 		.limit(Math.min(o.limit ?? 100, 200));
 }
 
-const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+/** As a broadcast escapes each contact value for its HTML (tests send the same way). */
+export const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 const preheader = (text: string) =>
 	`<div style="display:none;max-height:0;overflow:hidden;mso-hide:all" aria-hidden="true">${text.replace(/[<>&]/g, "")}${"&#847;&zwnj;&nbsp;".repeat(40)}</div>`;
@@ -170,14 +171,15 @@ async function fieldsOf(organizationId: string, brand: string, v: z.output<typeo
 		});
 		if (!t.published) throw validation(`template.id: ${t.name} isn't published yet`);
 		const p = t.published;
-		// The template's own variables now; the contact's ({{{FIRST_NAME}}}…) as each email goes.
+		// The template's own variables now; the contact's ({{{FIRST_NAME|there}}},
+		// {{{contact.x|fallback}}}…) stay whole, fallback and all, to fill as each email goes.
 		const values = variableValues(p.variables, v.template.variables);
 		out.template_id = t.id;
-		out.html = fill(p.html, values);
+		out.html = fillOnly(p.html, values);
 		out.design = p.design ? designFilled(p.design, values) : null;
 		if (out.design) out.html = renderEmail(out.design);
-		out.text = p.text ? fill(p.text, values) : p.text === "" ? "" : null;
-		if (p.subject) out.subject = fill(p.subject, values);
+		out.text = p.text ? fillOnly(p.text, values) : p.text === "" ? "" : null;
+		if (p.subject) out.subject = fillOnly(p.subject, values);
 		if (p.from) out.from = p.from;
 		if (p.reply_to) out.reply_to = p.reply_to;
 	}

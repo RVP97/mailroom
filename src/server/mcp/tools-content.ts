@@ -1,5 +1,4 @@
 import { z } from "zod";
-import { fill, htmlToText } from "../../lib/template-fill";
 import {
 	automationView,
 	cancelRun,
@@ -14,11 +13,9 @@ import {
 	getBroadcast,
 	resendBroadcast,
 } from "../broadcasts";
-import { kickDispatcher, rateGate } from "../dispatcher";
-import { baseUrl } from "../env";
 import { votersToSegment } from "../polls";
-import { brandForSend, createEmails, parseSend } from "../send";
-import { applyTemplate, duplicateTemplate, getTemplate, templateView } from "../templates";
+import { duplicateTemplate, getTemplate, templateView } from "../templates";
+import { sendBroadcastTest, sendTemplateTest } from "../test-sends";
 import { addressList, brandsOf, logged, orgAt, organization, type Tool } from "./kit";
 
 /** Broadcasts, templates and automations beyond create-edit-send. */
@@ -98,7 +95,7 @@ export const CONTENT_TOOLS: Tool[] = [
 		name: "send_broadcast_test",
 		title: "Send a test of a broadcast",
 		description:
-			"Sends the saved broadcast to test addresses (up to 50), subject prefixed [Test], with sample contact values.",
+			"Sends the saved broadcast to test addresses (up to 50), subject prefixed [Test]. Sent to one of the brand's contacts, it carries their names and properties; otherwise names are blank, so placeholders show their fallbacks.",
 		input: {
 			organization,
 			broadcast: z.string(),
@@ -109,34 +106,7 @@ export const CONTENT_TOOLS: Tool[] = [
 			const org = orgAt(ctx, a.organization, "broadcasts:edit");
 			const x = await getBroadcast(await brandsOf(org.id), a.broadcast as string);
 			const to = addressList(a.to);
-			const values = {
-				FIRST_NAME: "",
-				LAST_NAME: "",
-				EMAIL: to[0] ?? "",
-				WEB_VERSION_URL: `${baseUrl()}/view/${x.id}`,
-				REFERRAL_URL: "#referral-link",
-				REFERRAL_PAGE_URL: "#referral-page",
-				REFERRAL_COUNT: 0,
-				POLL_URL: `${baseUrl()}/poll/web/${x.id}`,
-				SURVEY_URL: `${baseUrl()}/s/web`,
-			};
-			const html = x.html ? fill(x.html, values) : undefined;
-			const input = parseSend({
-				brand: x.organization_id,
-				from: x.from,
-				to,
-				subject: `[Test] ${fill(x.subject, values)}`,
-				reply_to: x.reply_to ?? undefined,
-				html,
-				text: x.text ? fill(x.text, values) : html ? htmlToText(html) : undefined,
-			});
-			const [r] = await createEmails(await brandForSend(org.id, [input]), [input], {
-				source: "mcp",
-				kick: kickDispatcher,
-				gate: rateGate,
-			});
-			if (r?.error) throw r.error;
-			return { id: r?.id ?? null, to };
+			return { id: await sendBroadcastTest(org.id, x, to, "mcp"), to };
 		},
 	},
 	{
@@ -201,7 +171,7 @@ export const CONTENT_TOOLS: Tool[] = [
 		name: "send_template_test",
 		title: "Send a test of a template",
 		description:
-			"Sends the published template to test addresses with the variables given (missing ones use their fallbacks). from: needed when the template has none.",
+			"Sends the published template to test addresses with the variables given (missing ones use their fallbacks); sent to one of the brand's contacts, contact placeholders carry their values. from: needed when the template has none.",
 		input: {
 			organization,
 			template: z.string().describe("Its id or alias"),
@@ -213,20 +183,17 @@ export const CONTENT_TOOLS: Tool[] = [
 		run: async (a, ctx) => {
 			const org = orgAt(ctx, a.organization, "templates:edit");
 			await getTemplate(org.id, a.template as string);
-			const input = parseSend(
-				await applyTemplate(org.id, {
+			const id = await sendTemplateTest(
+				org.id,
+				{
+					template: a.template as string,
 					to: addressList(a.to),
-					...(typeof a.from === "string" && a.from.trim() ? { from: a.from.trim() } : {}),
-					template: { id: a.template, variables: a.variables ?? {} },
-				}),
+					from: typeof a.from === "string" ? a.from : undefined,
+					variables: a.variables as Record<string, string | number> | undefined,
+				},
+				"mcp",
 			);
-			const [r] = await createEmails(await brandForSend(org.id, [input]), [input], {
-				source: "mcp",
-				kick: kickDispatcher,
-				gate: rateGate,
-			});
-			if (r?.error) throw r.error;
-			return { id: r?.id ?? null };
+			return { id };
 		},
 	},
 

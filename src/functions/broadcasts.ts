@@ -1,7 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { maskDigits } from "@/lib/roles";
-import { fill, htmlToText } from "@/lib/template-fill";
 import { logActivity } from "@/server/activity";
 import { brandIn, viewScope } from "@/server/brands";
 import { broadcastReport } from "@/server/broadcast-report";
@@ -29,8 +28,6 @@ import {
 	segmentView,
 	topicView,
 } from "@/server/contacts";
-import { kickDispatcher, rateGate } from "@/server/dispatcher";
-import { baseUrl } from "@/server/env";
 import { getKit } from "@/server/library";
 import { can, orgMiddleware } from "@/server/middleware";
 import { listNewsletters, newsletterView, webUrl } from "@/server/newsletters";
@@ -38,9 +35,9 @@ import { orgContext } from "@/server/org";
 import { peopleNames } from "@/server/people";
 import { pollResults, votersToSegment } from "@/server/polls";
 import { approvalRequired, contentHash } from "@/server/reviews";
-import { brandForSend, createEmails, parseSend } from "@/server/send";
 import { brandLooks, logoBackgrounds } from "@/server/signup-forms";
 import { listTemplates, templateView } from "@/server/templates";
+import { sendBroadcastTest } from "@/server/test-sends";
 import { recordVersion, snapshotOf } from "@/server/versions";
 import { call } from "./call";
 
@@ -438,7 +435,7 @@ export const duplicateBroadcastFn = createServerFn({ method: "POST" })
 		}),
 	);
 
-/** The saved broadcast to a test address, with sample contact values. */
+/** The saved broadcast to a test address (a contact's own values when it is one). */
 export const sendBroadcastTestFn = createServerFn({ method: "POST" })
 	.middleware([can("broadcasts:edit")])
 	.validator(z.object({ id: z.string(), to: z.string() }))
@@ -449,35 +446,7 @@ export const sendBroadcastTestFn = createServerFn({ method: "POST" })
 				.split(/[,;\s]+/)
 				.map((a) => a.trim())
 				.filter(Boolean);
-			const values = {
-				FIRST_NAME: "",
-				LAST_NAME: "",
-				EMAIL: to[0] ?? "",
-				WEB_VERSION_URL: `${baseUrl()}/view/${x.id}`,
-				REFERRAL_URL: "#referral-link",
-				REFERRAL_PAGE_URL: "#referral-page",
-				REFERRAL_COUNT: 0,
-				POLL_URL: `${baseUrl()}/poll/web/${x.id}`,
-				SURVEY_URL: `${baseUrl()}/s/web`,
-			};
-			const html = x.html ? fill(x.html, values) : undefined;
-			const input = parseSend({
-				brand: x.organization_id,
-				from: x.from,
-				to,
-				subject: `[Test] ${fill(x.subject, values)}`,
-				reply_to: x.reply_to ?? undefined,
-				html,
-				text: x.text ? fill(x.text, values) : html ? htmlToText(html) : undefined,
-			});
-			const brand = await brandForSend(context.organizationId, [input]);
-			const [r] = await createEmails(brand, [input], {
-				source: "dashboard",
-				kick: kickDispatcher,
-				gate: rateGate,
-			});
-			if (r?.error) throw r.error;
-			return { id: r?.id ?? null };
+			return { id: await sendBroadcastTest(context.organizationId, x, to, "dashboard") };
 		}),
 	);
 

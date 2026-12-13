@@ -838,7 +838,8 @@ function SendTest({
 					<DialogHeader>
 						<DialogTitle>Send a test</DialogTitle>
 						<DialogDescription>
-							The published version, with each variable's fallback (or its name).
+							The published version, with each variable's fallback (or its name). Sent
+							to one of your contacts, contact values are theirs.
 							{template.has_unpublished_changes &&
 								" Publish first to test your changes."}
 						</DialogDescription>

@@ -1,11 +1,8 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { logActivity } from "@/server/activity";
-import { kickDispatcher, rateGate } from "@/server/dispatcher";
 import { can, orgMiddleware } from "@/server/middleware";
-import { brandForSend, createEmails, parseSend } from "@/server/send";
 import {
-	applyTemplate,
 	createTemplate,
 	deleteTemplate,
 	duplicateTemplate,
@@ -15,6 +12,7 @@ import {
 	templateView,
 	updateTemplate,
 } from "@/server/templates";
+import { sendTemplateTest } from "@/server/test-sends";
 import { recordVersion, snapshotOf } from "@/server/versions";
 import { call } from "./call";
 
@@ -157,7 +155,7 @@ export const deleteTemplateFn = createServerFn({ method: "POST" })
 		}),
 	);
 
-/** The published template, sent to someone (the person by default) with sample values. */
+/** The published template, sent to someone (the person by default); a contact gets their own values. */
 export const sendTemplateTestFn = createServerFn({ method: "POST" })
 	.middleware([can("templates:edit")])
 	.validator(
@@ -170,23 +168,15 @@ export const sendTemplateTestFn = createServerFn({ method: "POST" })
 	)
 	.handler(({ data, context }) =>
 		call(async () => {
-			const input = parseSend(
-				await applyTemplate(context.organizationId, {
-					to: data.to
-						.split(/[,;\s]+/)
-						.map((a) => a.trim())
-						.filter(Boolean),
-					...(data.from?.trim() ? { from: data.from.trim() } : {}),
-					template: { id: data.id, variables: data.variables },
-				}),
+			const to = data.to
+				.split(/[,;\s]+/)
+				.map((a) => a.trim())
+				.filter(Boolean);
+			const id = await sendTemplateTest(
+				context.organizationId,
+				{ template: data.id, to, from: data.from, variables: data.variables },
+				"dashboard",
 			);
-			const brand = await brandForSend(context.organizationId, [input]);
-			const [r] = await createEmails(brand, [input], {
-				source: "dashboard",
-				kick: kickDispatcher,
-				gate: rateGate,
-			});
-			if (r?.error) throw r.error;
-			return { id: r?.id ?? null };
+			return { id };
 		}),
 	);

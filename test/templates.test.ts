@@ -1,10 +1,12 @@
 import { eq } from "drizzle-orm";
 import { describe, expect, it, vi } from "vitest";
+import { fillOnly } from "@/lib/template-fill";
 import { handleApi } from "@/server/api";
 import { createKey } from "@/server/api-keys";
 import { db, schema } from "@/server/db";
 import { storedContent } from "@/server/send";
 import { fill, htmlToText } from "@/server/templates";
+import { sendBroadcastTest, sendTemplateTest } from "@/server/test-sends";
 import { fakeOutside, seedOrg } from "./helpers";
 
 vi.mock("cloudflare:workers", async (original) => ({
@@ -48,6 +50,97 @@ describe("templates", () => {
 		expect(htmlToText('<p>Hola <b>Ana</b></p><p><a href="https://x.test/a">Ver</a></p>')).toBe(
 			"Hola Ana\n\nVer (https://x.test/a)",
 		);
+	});
+
+	it("fills only the given keys, keeping the rest whole with their fallbacks", () => {
+		expect(
+			fillOnly(
+				"{{{GREETING|Hi}}} {{{contact.title|Dear Professor}}}, {{{FIRST_NAME|there}}}",
+				{
+					GREETING: "",
+				},
+			),
+		).toBe("Hi {{{contact.title|Dear Professor}}}, {{{FIRST_NAME|there}}}");
+	});
+
+	it("keeps contact placeholders and their fallbacks when a broadcast takes a template (#8)", async () => {
+		fakeOutside();
+		const org = await orgWithKey();
+		const made = await call(org.token, "POST", "/templates", {
+			name: "Letter",
+			from: `Uni <news@${org.domain}>`,
+			subject: "{{{TERM}}} for {{{FIRST_NAME|you}}}",
+			html: "<p>{{{contact.email_greeting|Dear Professor}}} {{{FIRST_NAME|there}}}, {{{TERM}}}</p>",
+			variables: [{ key: "TERM", type: "string", fallback_value: "Fall" }],
+		});
+		const { id } = (await made.json()) as { id: string };
+		expect((await call(org.token, "POST", `/templates/${id}/publish`)).status).toBe(200);
+		const b = await call(org.token, "POST", "/broadcasts", { template: { id } });
+		expect(b.status).toBe(201);
+		const { id: bid } = (await b.json()) as { id: string };
+		const draft = (await (await call(org.token, "GET", `/broadcasts/${bid}`)).json()) as {
+			html: string;
+			subject: string;
+		};
+		expect(draft.html).toBe(
+			"<p>{{{contact.email_greeting|Dear Professor}}} {{{FIRST_NAME|there}}}, Fall</p>",
+		);
+		expect(draft.subject).toBe("Fall for {{{FIRST_NAME|you}}}");
+	});
+
+	it("fills a test send with the contact's own values when it goes to one (#9)", async () => {
+		const aws = fakeOutside();
+		const org = await orgWithKey();
+		await call(org.token, "POST", "/contact-properties", {
+			key: "email_greeting",
+			type: "string",
+		});
+		await call(org.token, "POST", "/contacts", {
+			email: "prof@uni.test",
+			first_name: "Marie",
+			properties: { email_greeting: "Dear Dr." },
+		});
+		const html = "<p>{{{contact.email_greeting|Dear Professor}}} {{{FIRST_NAME|there}}}</p>";
+		const made = await call(org.token, "POST", "/templates", {
+			name: "Letter",
+			from: `Uni <news@${org.domain}>`,
+			subject: "Hi {{{FIRST_NAME|there}}}",
+			html,
+		});
+		const { id } = (await made.json()) as { id: string };
+		await call(org.token, "POST", `/templates/${id}/publish`);
+
+		const toContact = await sendTemplateTest(
+			org.id,
+			{ template: id, to: ["prof@uni.test"] },
+			"dashboard",
+		);
+		const toStranger = await sendTemplateTest(
+			org.id,
+			{ template: id, to: ["x@else.test"] },
+			"dashboard",
+		);
+		expect((await storedContent(toContact as string))?.content.html).toBe(
+			"<p>Dear Dr. Marie</p>",
+		);
+		expect((await storedContent(toStranger as string))?.content.html).toBe(
+			"<p>Dear Professor there</p>",
+		);
+
+		const b = await call(org.token, "POST", "/broadcasts", {
+			from: `Uni <news@${org.domain}>`,
+			subject: "Hi {{{FIRST_NAME|there}}}",
+			html,
+		});
+		const { id: bid } = (await b.json()) as { id: string };
+		const x = await db
+			.select()
+			.from(schema.broadcasts)
+			.where(eq(schema.broadcasts.id, bid))
+			.get();
+		const test = await sendBroadcastTest(org.id, x as never, ["prof@uni.test"], "dashboard");
+		expect((await storedContent(test as string))?.content.html).toBe("<p>Dear Dr. Marie</p>");
+		expect(rawOf(aws.sends.at(-1) as never)).toContain("Subject: [Test] Hi Marie");
 	});
 
 	it("creates, publishes and sends a template with variables, by id or alias", async () => {

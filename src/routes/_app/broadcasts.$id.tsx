@@ -1857,8 +1857,8 @@ function SendTest({
 					<DialogHeader>
 						<DialogTitle>Send a test</DialogTitle>
 						<DialogDescription>
-							The saved broadcast, with “[Test]” before its subject. Contact values
-							are left empty.
+							The saved broadcast, with “[Test]” before its subject. Sent to one of
+							your contacts, it carries their values; to anyone else, the fallbacks.
 						</DialogDescription>
 					</DialogHeader>
 					<DialogBody>

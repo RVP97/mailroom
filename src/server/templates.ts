@@ -1,7 +1,7 @@
 import { and, desc, eq, or } from "drizzle-orm";
 import { z } from "zod";
 import { type EmailDoc, parseDoc, renderEmail } from "../lib/email-doc";
-import { fill, htmlToText } from "../lib/template-fill";
+import { fill, fillOnly, htmlToText } from "../lib/template-fill";
 import { bareAddress } from "./aws/mime";
 import { db, schema } from "./db";
 import type { TemplateContent, TemplateVariable } from "./db/schema";
@@ -156,8 +156,9 @@ const tt = schema.templates;
  * A design with a template's own variables filled in (as its HTML is when a broadcast is made
  * from it); values go in as JSON text so the design stays whole.
  */
+/** A design with the given values in; other placeholders stay for later (see fillOnly). */
 export function designFilled(design: EmailDoc, values: Record<string, unknown>) {
-	const json = fill(
+	const json = fillOnly(
 		JSON.stringify(design),
 		Object.fromEntries(
 			Object.entries(values).map(([k, v]) => [

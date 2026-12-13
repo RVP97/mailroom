@@ -22,6 +22,23 @@ export function fill(source: string, values: Record<string, string | number | nu
 	});
 }
 
+/**
+ * Fills only the placeholders `values` names, leaving every other one whole, inline fallback and
+ * all: a template copied into a broadcast keeps {{{contact.x|fallback}}} and {{{FIRST_NAME|there}}}
+ * for each contact as it goes, instead of their fallbacks baked in.
+ */
+export function fillOnly(
+	source: string,
+	values: Record<string, string | number | null | undefined>,
+) {
+	return source.replace(PLACEHOLDER, (whole, key: string, inline?: string) => {
+		if (!(key in values)) return whole;
+		const v = values[key];
+		if (v !== undefined && v !== null && v !== "") return String(v);
+		return inline !== undefined ? inline.trim() : "";
+	});
+}
+
 /** The keys a piece of content uses. */
 export function usedKeys(...sources: (string | null | undefined)[]) {
 	const keys = new Set<string>();
