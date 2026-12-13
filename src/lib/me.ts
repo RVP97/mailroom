@@ -61,7 +61,8 @@ function frameOf(me: Me) {
 		pausedDomains: [],
 	};
 	const text = JSON.stringify(frame);
-	return text.length < 2500 ? text : JSON.stringify({ ...frame, brands: [] });
+	// Measured as sent (encoded), so the cookie stays well under browsers' 4 KB.
+	return encodeURIComponent(text).length < 3000 ? text : JSON.stringify({ ...frame, brands: [] });
 }
 
 /** The frame the server's first paint draws: the cookie's, in either place. */
@@ -74,7 +75,11 @@ export const frameMe = createIsomorphicFn()
 			return null;
 		}
 	})
-	.client((): Me | null => rememberedMe());
+	.client((): Me | null => {
+		// The same trimmed frame the cookie holds, so the browser's first render matches the server's.
+		const me = rememberedMe();
+		return me ? (JSON.parse(frameOf(me)) as Me) : null;
+	});
 
 const SHAPE_KEY = "mailroom:me";
 

@@ -14,6 +14,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { type EmailDoc, renderEmail, type Theme } from "@/lib/email-doc";
+import { useSketching } from "@/lib/sketch";
 import { htmlToText } from "@/lib/template-fill";
 
 type Fields = { design: EmailDoc | null; html: string; text: string };
@@ -48,6 +49,7 @@ export function EmailContent({
 	extra?: ReactNode;
 	footer?: ReactNode;
 }) {
+	const sketching = useSketching();
 	const [tab, setTab] = useState("content");
 	const [htmlMode, setHtmlMode] = useState(false);
 	const [replacing, setReplacing] = useState(false);
@@ -176,6 +178,8 @@ export function EmailContent({
 							spellCheck={false}
 							wrap="off"
 							value={html}
+							// A skeleton's stand-in HTML is drawn as a placeholder, not as text.
+							data-ph={sketching ? "" : undefined}
 							onChange={(e) => set("html", e.target.value)}
 							className={area}
 						/>

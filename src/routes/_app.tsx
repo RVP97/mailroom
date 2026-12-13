@@ -68,15 +68,7 @@ import { Kbd } from "@/components/ui/kbd";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { RepoLink, SecurityUpdateBanner, UpdateNotice } from "@/components/update-notice";
 import { authClient } from "@/lib/auth-client";
-import {
-	forgetMe,
-	forgetRememberedMe,
-	frameMe,
-	loadMe,
-	type Me,
-	MeStandIn,
-	rememberedMe,
-} from "@/lib/me";
+import { forgetMe, forgetRememberedMe, frameMe, loadMe, type Me, MeStandIn } from "@/lib/me";
 import { useEnteringPage } from "@/lib/pending";
 import { Ph, Sketch, SketchTarget } from "@/lib/sketch";
 import { useSwitchOrg } from "@/lib/switch-org";
@@ -614,7 +606,9 @@ function NoOrganization({ isAdmin, email }: { isAdmin: boolean; email: string })
  * the menu drawn as it was the last time (or a stand-in), and the page's own skeleton.
  */
 function AppPending() {
-	const me = useMemo(() => rememberedMe() ?? STAND_IN_ME, []);
+	// The cookie on the server, the browser's copy in it: both draw the same menu (no hydration
+	// mismatch).
+	const me = useMemo(() => frameMe() ?? STAND_IN_ME, []);
 	return (
 		<MeStandIn.Provider value={me}>
 			<Sketch>

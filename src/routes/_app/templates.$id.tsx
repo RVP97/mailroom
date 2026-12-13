@@ -71,7 +71,17 @@ import { formatDateTime, formatRelative } from "@/lib/format";
 import { useMe } from "@/lib/me";
 import { contactGroups, labelOf } from "@/lib/merge-tags";
 import { allows } from "@/lib/permissions";
-import { ago, listedRow, Ph, Sketch, usePage } from "@/lib/sketch";
+import {
+	ago,
+	keep,
+	listedRow,
+	Ph,
+	rememberedRows,
+	Sketch,
+	usePage,
+	useRememberRows,
+	useSketching,
+} from "@/lib/sketch";
 import {
 	contactKeyMixups,
 	fill,
@@ -98,9 +108,35 @@ export const Route = createFileRoute("/_app/templates/$id")({
 });
 
 type Template = Awaited<ReturnType<typeof getTemplateFn>>;
+type Data = {
+	template: Template;
+	look: Awaited<ReturnType<typeof emailLookFn>>;
+	properties: Awaited<ReturnType<typeof templatePropertiesFn>>;
+	/** The skeleton's stand-in for the contact-property warning: how many keys it names. */
+	mixupStandIns?: number;
+};
 
+/**
+ * The page's shape for the server's first paint, in the rows cookie: how many variables it has
+ * and how many contact properties its warning names (variables top out at 50).
+ */
+const shapeKey = (id: string) => `template:${id}`;
+const SHAPE_STEP = 100;
+
+/**
+ * What the page showed last time (kept in this browser); else the row the list showed, with the
+ * variables and warning the rows cookie remembers, so neither the editor nor the preview moves.
+ */
 function TemplateSketch() {
 	const { params } = usePage(Route);
+	const opened = listedRow<Data & { id: string }>("template-page", params.id);
+	if (opened)
+		return (
+			<Sketch data={opened}>
+				<TemplatePage />
+			</Sketch>
+		);
+	const shape = rememberedRows(shapeKey(params.id ?? ""), 0, 50 * SHAPE_STEP);
 	const row = listedRow<{
 		name: string;
 		alias: string | null;
@@ -109,33 +145,39 @@ function TemplateSketch() {
 	}>("templates", params.id);
 	return (
 		<Sketch
-			data={{
-				template: {
-					object: "template",
-					id: params.id ?? "",
-					name: row?.name ?? "Template",
-					alias: row?.alias ?? null,
-					status: "published",
-					has_unpublished_changes: false,
-					published_at: ago(60),
-					from: "Mailroom <hello@example.com>",
-					subject: row?.subject ?? "Welcome",
-					reply_to: null,
-					html: "<p>…</p>",
-					text: null,
-					design: null,
-					// As many rows as the list says it has, so the editor below doesn't move.
-					variables: Array.from({ length: row?.variables ?? 0 }, () => ({
-						key: "",
-						type: "string" as const,
-						fallback_value: null,
-					})),
-					created_at: ago(60 * 24),
-					updated_at: ago(60),
-				} satisfies Template,
-				look: { logo: null, logoBackground: null, name: "", kit: null },
-				properties: [],
-			}}
+			data={
+				{
+					template: {
+						object: "template",
+						id: params.id ?? "",
+						name: row?.name ?? "Template",
+						alias: row?.alias ?? null,
+						status: "published",
+						has_unpublished_changes: false,
+						published_at: ago(60),
+						from: "Mailroom <hello@example.com>",
+						subject: row?.subject ?? "Welcome",
+						reply_to: null,
+						html: "<p>…</p>",
+						text: null,
+						design: null,
+						// As many rows as the list says it has, so the editor below doesn't move.
+						variables: Array.from(
+							{ length: row?.variables ?? shape % SHAPE_STEP },
+							() => ({
+								key: "",
+								type: "string" as const,
+								fallback_value: null,
+							}),
+						),
+						created_at: ago(60 * 24),
+						updated_at: ago(60),
+					} satisfies Template,
+					look: { logo: null, logoBackground: null, name: "", kit: null },
+					properties: [],
+					mixupStandIns: Math.floor(shape / SHAPE_STEP),
+				} satisfies Data
+			}
 		>
 			<TemplatePage />
 		</Sketch>
@@ -203,8 +245,10 @@ const RESERVED = new Set(["FIRST_NAME", "LAST_NAME", "EMAIL", "UNSUBSCRIBE_URL"]
 const OWN = new Set(["MAILROOM_UNSUBSCRIBE_URL", "RESEND_UNSUBSCRIBE_URL"]);
 
 function TemplatePage() {
-	const { data } = usePage(Route);
+	const { data: loaded } = usePage(Route);
+	const data: Data = loaded;
 	const saved = data.template;
+	const sketching = useSketching();
 	const router = useRouter();
 	const me = useMe();
 	const canEdit = allows(me.active?.access, "templates:edit");
@@ -228,10 +272,41 @@ function TemplatePage() {
 	const declared = new Set(form.variables.map((v) => v.key.trim()).filter(Boolean));
 	// Contact properties written without contact. (declared or not): offered a fix, not a
 	// declaration, since a template variable is the same for every contact.
-	const mixups = contactKeyMixups(
-		[form.subject, html, form.text, ...form.variables.map((v) => `{{{${v.key.trim()}}}}`)],
-		data.properties.map((p) => p.key),
+	const mixups = data.mixupStandIns
+		? Array.from({ length: data.mixupStandIns }, (_, i) => `property_${i + 1}`)
+		: contactKeyMixups(
+				[
+					form.subject,
+					html,
+					form.text,
+					...form.variables.map((v) => `{{{${v.key.trim()}}}}`),
+				],
+				data.properties.map((p) => p.key),
+			);
+	// The next skeleton draws what this showed: the whole page in this browser (unless it's large),
+	// its variables and warning on the server's first paint.
+	const savedMixups = useMemo(
+		() =>
+			contactKeyMixups(
+				[
+					saved.subject,
+					saved.design ? renderEmail(saved.design as EmailDoc) : saved.html,
+					saved.text,
+					...saved.variables.map((v) => `{{{${v.key}}}}`),
+				],
+				data.properties.map((p) => p.key),
+			).length,
+		[saved, data.properties],
 	);
+	useRememberRows(
+		shapeKey(saved.id),
+		sketching ? undefined : saved.variables.length + SHAPE_STEP * savedMixups,
+	);
+	useEffect(() => {
+		if (sketching) return;
+		const page = { ...data, id: saved.id };
+		if (JSON.stringify(page).length < 60_000) keep("template-page", saved.id, page);
+	}, [data, saved.id, sketching]);
 	const undeclared = usedKeys(form.subject, html, form.text).filter(
 		(k) =>
 			!declared.has(k) &&
@@ -702,7 +777,10 @@ function Variables({
 								}
 							>
 								<SelectTrigger aria-label="Type">
-									<SelectValue />
+									{/* Spelled out: the server's first paint draws it too. */}
+									<SelectValue>
+										{v.type === "number" ? "Number" : "Text"}
+									</SelectValue>
 								</SelectTrigger>
 								<SelectContent>
 									<SelectItem value="string">Text</SelectItem>
@@ -756,15 +834,15 @@ function Variables({
 						{mixups.map((k, i) => (
 							<span key={k}>
 								{i > 0 && ", "}
-								<span className="font-mono text-[13px] break-all">{k}</span>
+								<Ph className="font-mono text-[13px] break-all">{k}</Ph>
 							</span>
 						))}{" "}
 						{mixups.length === 1 ? "is a contact property" : "are contact properties"},
 						but written this way {mixups.length === 1 ? "it's" : "they're"} the same for
 						every contact. Write{" "}
-						<span className="font-mono text-[13px] break-all">
+						<Ph className="font-mono text-[13px] break-all">
 							{`{{{contact.${mixups[0]}}}}`}
-						</span>{" "}
+						</Ph>{" "}
 						to use each contact's own.
 					</p>
 					<Button

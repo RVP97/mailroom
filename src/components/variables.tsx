@@ -290,7 +290,7 @@ export function TagField({
 				spellCheck
 				data-placeholder={placeholder}
 				data-empty={value ? undefined : ""}
-				className="tag-field min-w-0 flex-1 overflow-hidden px-2.5 leading-8 whitespace-nowrap outline-none [scrollbar-width:none]"
+				className="tag-field min-w-0 flex-1 self-stretch overflow-hidden px-2.5 leading-8 whitespace-nowrap outline-none [scrollbar-width:none]"
 				onInput={emit}
 				onKeyUp={keep}
 				onMouseUp={keep}
