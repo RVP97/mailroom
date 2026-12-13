@@ -103,7 +103,17 @@ import { useMe } from "@/lib/me";
 import { contactGroups, SAMPLE_VALUES, sampleFill, type VariableGroup } from "@/lib/merge-tags";
 import { emailThemeOf } from "@/lib/newsletter-look";
 import { allows } from "@/lib/permissions";
-import { ago, listedRow, Ph, Sketch, usePage } from "@/lib/sketch";
+import {
+	ago,
+	listedRow,
+	Ph,
+	rememberedRows,
+	Sketch,
+	sample,
+	usePage,
+	useRememberRows,
+	useSketching,
+} from "@/lib/sketch";
 import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/_app/broadcasts/$id")({
@@ -117,6 +127,9 @@ export const Route = createFileRoute("/_app/broadcasts/$id")({
 
 type Data = Awaited<ReturnType<typeof getBroadcastFn>>;
 type Broadcast = Data["broadcast"];
+
+/** How many published templates the editor offered last time (rows cookie). */
+const TEMPLATES_KEY = "broadcast:templates";
 
 function BroadcastSketch() {
 	const { params } = usePage(Route);
@@ -204,7 +217,12 @@ function BroadcastSketch() {
 					properties: [],
 					segments: [],
 					topics: [],
-					templates: [],
+					// Whether the editor offers "From a template" (it has templates) as last time.
+					templates: sample(rememberedRows(TEMPLATES_KEY, 0), (i) => ({
+						id: `template-${i}`,
+						name: "Template",
+						alias: null,
+					})),
 					domains: [],
 				} satisfies Data
 			}
@@ -279,6 +297,7 @@ const toFields = (f: Form) => ({
 function BroadcastPage() {
 	const { data } = usePage(Route);
 	const saved = data.broadcast;
+	useRememberRows(TEMPLATES_KEY, useSketching() ? undefined : data.templates.length);
 	const router = useRouter();
 	const me = useMe();
 	const canManage = allows(me.active?.access, "broadcasts:edit");

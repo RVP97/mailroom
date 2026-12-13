@@ -43,6 +43,7 @@ import {
 	sample,
 	usePage,
 	useRememberRows,
+	useSketching,
 } from "@/lib/sketch";
 import { cn } from "@/lib/utils";
 
@@ -811,6 +812,14 @@ function RateCard({
 	health?: { value: number; level: string; limits: { warning: number; danger: number } };
 }) {
 	const below = reference && value > 0 ? reference.value / value : null;
+	// The note under the chart shows only for some rates: the skeleton draws it when the page did
+	// last time (rows cookie), so the rows below don't move when the data comes.
+	const sketching = useSketching();
+	const noteKey = `overview:note:${title}`;
+	const note = sketching
+		? rememberedRows(noteKey, 0, 1) === 1
+		: !!reference && below !== null && below > 1.6;
+	useRememberRows(noteKey, sketching ? undefined : note ? 1 : 0);
 	return (
 		<Card className="gap-0 p-0">
 			<div className="flex items-start justify-between gap-3 px-5 pt-4">
@@ -867,10 +876,13 @@ function RateCard({
 					}
 				</PhBox>
 			</div>
-			{reference && below !== null && below > 1.6 && (
+			{reference && note && (
 				<p className="px-5 pt-1 text-xs text-faint">
 					{reference.label.replace("SES reviews at", "SES's review line is")}, about{" "}
-					<Ph>{below >= 10 ? Math.round(below) : below.toFixed(1)}×</Ph> this rate.
+					<Ph>
+						{below === null ? "5" : below >= 10 ? Math.round(below) : below.toFixed(1)}×
+					</Ph>{" "}
+					this rate.
 				</p>
 			)}
 			<ul className="mt-3 border-t border-border/70">
@@ -1058,7 +1070,8 @@ function NotDeliveredCard({
 										{STATUS_INFO[s.key]?.description}
 									</span>
 								</span>
-								<span className="text-sm font-medium tabular-nums">
+								{/* A set width: the description beside it wraps the same with any count. */}
+								<span className="w-14 shrink-0 text-right text-sm font-medium whitespace-nowrap tabular-nums">
 									<Ph>{formatNumber(n)}</Ph>
 								</span>
 								<span className="w-14 text-right text-sm text-faint tabular-nums">
