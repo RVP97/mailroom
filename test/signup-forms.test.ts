@@ -10,6 +10,7 @@ import {
 	createForm,
 	formEmbed,
 	handleSubscribe,
+	TRUSTED_PER_HOUR,
 	updateForm,
 } from "@/server/signup-forms";
 import { fakeOutside, seedOrg, uid } from "./helpers";
@@ -316,6 +317,60 @@ describe("sign-ups from a site's server", () => {
 		expect((await signup(form.id, `v-${uid()}@cliente.test`, narrow)).status).toBe(404);
 		// Without a key, nothing.
 		expect((await signup(form.id, `u-${uid()}@cliente.test`, "mr_bad")).status).toBe(401);
+	});
+
+	it("sends one confirmation per address a day, and caps the key's door per form an hour", async () => {
+		fakeOutside();
+		const org = await seedOrg();
+		const form = await createForm(org.id, { name: "Waitlist", from: `hola@${org.domain}` });
+		const { token } = await createKey({
+			organizationId: org.id,
+			name: "site",
+			permission: "sending",
+		});
+		const signup = (email: string) =>
+			handleApi(
+				new Request(`https://mailroom.test/api/signup-forms/${form.id}/signups`, {
+					method: "POST",
+					headers: {
+						authorization: `Bearer ${token}`,
+						"content-type": "application/json",
+					},
+					body: JSON.stringify({ email }),
+				}),
+			);
+		// A bot posting one stranger's address again: the same answer, no second email.
+		const victim = `victim-${uid()}@cliente.test`;
+		expect((await signup(victim)).status).toBe(202);
+		expect((await signup(victim)).status).toBe(202);
+		expect(await confirmationsTo(org.id, victim)).toHaveLength(1);
+		// The hour's cap: confirmations this form already sent (one above, the rest seeded).
+		const now = new Date().toISOString();
+		for (let i = 0; i < TRUSTED_PER_HOUR - 1; i++)
+			await db.insert(schema.emails).values({
+				id: `em_${uid()}`,
+				organization_id: org.id,
+				from: `hola@${org.domain}`,
+				to: [`seed-${i}-${uid()}@cliente.test`],
+				subject: "Confirm your subscription",
+				tags: [{ name: "signup_form", value: form.id }],
+				status: "sent" as const,
+				source: "system",
+				created_at: now,
+			});
+		const late = `late-${uid()}@cliente.test`;
+		expect((await signup(late)).status).toBe(429);
+		expect(await confirmationsTo(org.id, late)).toHaveLength(0);
+		// Another form of the brand has its own hour.
+		const other = await createForm(org.id, { name: "Footer", from: `hola@${org.domain}` });
+		const res = await handleApi(
+			new Request(`https://mailroom.test/api/signup-forms/${other.id}/signups`, {
+				method: "POST",
+				headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+				body: JSON.stringify({ email: late }),
+			}),
+		);
+		expect(res.status).toBe(202);
 	});
 });
 

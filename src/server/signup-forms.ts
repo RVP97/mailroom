@@ -505,6 +505,13 @@ async function signUp(request: Request, f: SignupForm, now: number, trusted = fa
 	const first = (body.first_name ?? body.name ?? "").trim().slice(0, 100);
 	const last = (body.last_name ?? "").trim().slice(0, 100);
 	if (await alreadySubscribed(f, email)) return done();
+	// Each sign-up emails whatever address it names. One confirmation per address and form a day:
+	// a repeat is told it worked and nothing is sent, so nobody can be flooded with them.
+	if ((await confirmationsSince(f, now - DAY_MS, email)) > 0) return done();
+	// A trusted caller skips Turnstile and the per-IP limit, so a leaked or runaway key would
+	// mail any list it holds: at most TRUSTED_PER_HOUR confirmations a form an hour through it.
+	if (trusted && (await confirmationsSince(f, now - HOUR_MS)) >= TRUSTED_PER_HOUR)
+		return answer(false, "Too many sign-ups to this form this hour; try again later.", 429);
 	const ref = CODE.test(body.ref ?? "") ? body.ref : "";
 	const detail = sourceDetail(body.utm_source, request);
 	const token = await confirmToken(
@@ -551,6 +558,30 @@ async function signUp(request: Request, f: SignupForm, now: number, trusted = fa
 		.set({ signups: sql`${t.signups} + 1` })
 		.where(eq(t.id, f.id));
 	return done();
+}
+
+const HOUR_MS = 3_600_000;
+const DAY_MS = 24 * HOUR_MS;
+/** Confirmations a form may send in an hour through its API door (POST /api/signup-forms/:id/signups). */
+export const TRUSTED_PER_HOUR = 60;
+
+/** Confirmation emails this form sent since `since`, to `email` alone when given. */
+async function confirmationsSince(f: SignupForm, since: number, email?: string) {
+	const e = schema.emails;
+	const row = await db
+		.select({ n: sql<number>`count(*)` })
+		.from(e)
+		.where(
+			and(
+				eq(e.organization_id, f.organization_id),
+				email ? eq(e.recipient, email) : undefined,
+				sql`${e.created_at} > ${iso(since)}`,
+				eq(e.source, "system"),
+				sql`EXISTS (SELECT 1 FROM json_each(${e.tags}) WHERE json_extract(value, '$.name') = 'signup_form' AND json_extract(value, '$.value') = ${f.id})`,
+			),
+		)
+		.get();
+	return row?.n ?? 0;
 }
 
 /** utm_source when the page had one, else the website the form was on (not Mailroom's own). */

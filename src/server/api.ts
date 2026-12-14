@@ -1087,7 +1087,8 @@ const formRoutes: [string, RegExp, Handler][] = [
 		// A sign-up from a site's own server (its form posts there first, with its own bot check):
 		// the same confirmation email, without Turnstile and the per-IP limit, which a server
 		// forwarding everyone's sign-ups from one address would hit. A sending key may do it: it
-		// can already email anyone.
+		// can already email anyone. Still capped: one confirmation per address a day, and
+		// TRUSTED_PER_HOUR a form an hour (signUp in signup-forms.ts).
 		"POST",
 		/^\/signup-forms\/(?<id>[^/]+)\/signups$/,
 		async (req, auth, p) => {
