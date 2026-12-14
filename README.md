@@ -549,6 +549,7 @@ Vars live in `wrangler.jsonc` (or `MAILROOM_WRANGLER_CONFIG`); secrets are set w
 | `BETTER_AUTH_URL` | (required) | The deployment's public address: sign-in links, passkeys, the SNS endpoint. |
 | `ADMIN_EMAILS` | (required) | Who may sign in without an invitation (comma separated). They run the deployment. |
 | `AWS_REGION` | `us-east-1` | The SES region. |
+| `SIGNUP_API_PER_HOUR` | `60` | Maximum API confirmations per form in a rolling hour. Use a positive integer. |
 | `MAX_SEND_RATE` | `14` | The SES account's maximum send rate (emails per second). |
 | `TIMEZONE` | `UTC` | The dashboard's and daily counters' days. |
 | `SYSTEM_FROM`, `SYSTEM_FROM_SES` | empty | The sender of Mailroom's own emails (see step 3.6). |
@@ -1047,8 +1048,14 @@ the form's segment and opted into its topic. A hidden field and a limit of 5 sig
 keep bots out. The API has the same at `/api/signup-forms`; a site can also POST JSON to the form's
 URL (CORS is open). A site whose own server takes the address first (and keeps bots out itself)
 posts it to `POST /api/signup-forms/<id>/signups` with the brand's API key, a sending key is
-enough: the same confirmation email, without Turnstile and the per-IP limit, which would count
-every visitor's sign-up against the server's one address.
+enough. Send `email` and optionally `name` and `utm_source`. The site can also pass the visitor's
+`turnstile` token for verification against the brand's widget and their `ip` (IPv4 or IPv6)
+for per-visitor rate limiting. Each field is optional. When omitted, the site handles that check.
+
+Each form sends at most one confirmation per address in 24 hours across all routes. A repeat
+gets the usual success response. Queued confirmations count immediately. Failed, canceled and
+suppressed emails don't count. The API also returns HTTP 429 after `SIGNUP_API_PER_HOUR`
+confirmations per form in the preceding hour (default 60). Public sign-ups don't use that quota.
 
 With `CLOUDFLARE_ACCOUNT_ID` set and an API token that also has Account › Turnstile: Edit, Mailroom
 adds Cloudflare Turnstile by itself: the first form a brand creates makes one widget for that brand

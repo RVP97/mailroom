@@ -141,10 +141,15 @@ export async function brandWidget(brand: string) {
 	return row?.sitekey && row.secret ? row : null;
 }
 
-/** Whether a sign-up passed the brand's Turnstile (true when the brand has none). */
-export async function verifyTurnstile(brand: string, token: string, ip: string | null) {
+/** Public forms allow brands without a widget. A forwarded token requires a widget to verify it. */
+export async function verifyTurnstile(
+	brand: string,
+	token: string,
+	ip: string | null,
+	requireWidget = false,
+) {
 	const widget = await brandWidget(brand);
-	if (!widget) return true;
+	if (!widget) return !requireWidget;
 	if (!token) return false;
 	try {
 		const r = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", {

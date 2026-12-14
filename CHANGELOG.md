@@ -2,6 +2,11 @@
 
 All notable changes to Mailroom are documented here.
 
+## [Unreleased]
+
+### Changed
+- Sign-up forms limit confirmation emails to one per address per form every 24 hours. API sign-ups also have a separate hourly limit per form, configurable with `SIGNUP_API_PER_HOUR` (default 60). Sites can forward the visitor's Turnstile token and IP for verification and rate limiting. (#10 and #11, thanks @fortunto2)
+
 ## [3.1.0] - 2026-12-12
 
 Mailroom 3.1 is a reliability and polish release: server-side sign-ups, Markdown in chat replies, a phone-friendly inbox, and a round of fixes for D1, SES and SNS found in production. No new migrations or bindings: update and deploy as usual.

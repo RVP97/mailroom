@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { and, eq } from "drizzle-orm";
+import { and, count, eq } from "drizzle-orm";
 import { afterEach, describe, expect, it } from "vitest";
 import { handleApi } from "@/server/api";
 import { createKey } from "@/server/api-keys";
@@ -10,7 +10,7 @@ import {
 	createForm,
 	formEmbed,
 	handleSubscribe,
-	TRUSTED_PER_HOUR,
+	signUpWith,
 	updateForm,
 } from "@/server/signup-forms";
 import { fakeOutside, seedOrg, uid } from "./helpers";
@@ -25,12 +25,14 @@ const confirmPost = (token: string) =>
 const vars = env as unknown as {
 	CLOUDFLARE_ACCOUNT_ID?: string;
 	CLOUDFLARE_API_TOKEN?: string;
+	SIGNUP_API_PER_HOUR?: string;
 	SIGNUP_LIMIT?: { limit(o: { key: string }): Promise<{ success: boolean }> };
 };
 afterEach(() => {
 	vars.CLOUDFLARE_ACCOUNT_ID = undefined;
 	vars.CLOUDFLARE_API_TOKEN = undefined;
 	vars.SIGNUP_LIMIT = undefined;
+	vars.SIGNUP_API_PER_HOUR = undefined;
 });
 
 const post = (id: string, fields: Record<string, string>, json = false) =>
@@ -361,6 +363,8 @@ describe("sign-ups from a site's server", () => {
 					body: JSON.stringify(fields),
 				}),
 			);
+		expect((await signup({ email: "a@cliente.test", ip: "invalid" })).status).toBe(422);
+		expect((await signup({ email: "a@cliente.test", turnstile: "" })).status).toBe(422);
 		// A token passed on has to pass.
 		const bad = `bad-${uid()}@cliente.test`;
 		expect((await signup({ email: bad, turnstile: "forged" })).status).toBe(403);
@@ -384,7 +388,8 @@ describe("sign-ups from a site's server", () => {
 		expect((await signup({ email: `noip-${uid()}@cliente.test` })).status).toBe(202);
 	});
 
-	it("sends one confirmation per address a day, and caps the key's door per form an hour", async () => {
+	it("shares the daily limit across routes but counts only API confirmations per form and hour", async () => {
+		vars.SIGNUP_API_PER_HOUR = "1";
 		fakeOutside();
 		const org = await seedOrg();
 		const form = await createForm(org.id, { name: "Waitlist", from: `hola@${org.domain}` });
@@ -393,7 +398,7 @@ describe("sign-ups from a site's server", () => {
 			name: "site",
 			permission: "sending",
 		});
-		const signup = (email: string) =>
+		const signup = (email: string, turnstile?: string) =>
 			handleApi(
 				new Request(`https://mailroom.test/api/signup-forms/${form.id}/signups`, {
 					method: "POST",
@@ -401,31 +406,42 @@ describe("sign-ups from a site's server", () => {
 						authorization: `Bearer ${token}`,
 						"content-type": "application/json",
 					},
-					body: JSON.stringify({ email }),
+					body: JSON.stringify({ email, turnstile }),
 				}),
 			);
-		// A bot posting one stranger's address again: the same answer, no second email.
-		const victim = `victim-${uid()}@cliente.test`;
-		expect((await signup(victim)).status).toBe(202);
-		expect((await signup(victim)).status).toBe(202);
-		expect(await confirmationsTo(org.id, victim)).toHaveLength(1);
-		// The hour's cap: confirmations this form already sent (one above, the rest seeded).
-		const now = new Date().toISOString();
-		for (let i = 0; i < TRUSTED_PER_HOUR - 1; i++)
-			await db.insert(schema.emails).values({
-				id: `em_${uid()}`,
-				organization_id: org.id,
-				from: `hola@${org.domain}`,
-				to: [`seed-${i}-${uid()}@cliente.test`],
-				subject: "Confirm your subscription",
-				tags: [{ name: "signup_form", value: form.id }],
-				status: "sent" as const,
-				source: "system",
-				created_at: now,
-			});
+		// A forwarded token can't be verified on a brand with no widget.
+		expect((await signup("visitor@cliente.test", "token")).status).toBe(403);
+		const fromPublic = `public-${uid()}@cliente.test`;
+		expect((await post(form.id, { email: fromPublic }, true)).status).toBe(200);
+		expect((await signup(fromPublic.toUpperCase())).status).toBe(202);
+		expect(await confirmationsTo(org.id, fromPublic)).toHaveLength(1);
+		// The API quota is still available after the public confirmation.
+		const first = `first-${uid()}@cliente.test`;
+		expect((await signup(first)).status).toBe(202);
+		expect((await signup(first)).status).toBe(202);
+		expect((await post(form.id, { email: first }, true)).status).toBe(200);
+		expect(await confirmationsTo(org.id, first)).toHaveLength(1);
 		const late = `late-${uid()}@cliente.test`;
 		expect((await signup(late)).status).toBe(429);
 		expect(await confirmationsTo(org.id, late)).toHaveLength(0);
+		// A terminal failure frees both the hourly slot and the address.
+		await db
+			.update(schema.emails)
+			.set({ status: "failed" })
+			.where(eq(schema.emails.recipient, first));
+		expect((await signup(first)).status).toBe(202);
+		expect(await confirmationsTo(org.id, first)).toHaveLength(2);
+		const another = `public-${uid()}@cliente.test`;
+		expect((await post(form.id, { email: another }, true)).status).toBe(200);
+		expect(await confirmationsTo(org.id, another)).toHaveLength(1);
+		// Once the hour expires the address is still covered by the daily limit.
+		await db
+			.update(schema.emails)
+			.set({ created_at: new Date(Date.now() - 3_600_001).toISOString() })
+			.where(eq(schema.emails.recipient, first));
+		expect((await signup(first)).status).toBe(202);
+		expect(await confirmationsTo(org.id, first)).toHaveLength(2);
+		expect((await signup(`next-${uid()}@cliente.test`)).status).toBe(202);
 		// Another form of the brand has its own hour.
 		const other = await createForm(org.id, { name: "Footer", from: `hola@${org.domain}` });
 		const res = await handleApi(
@@ -436,6 +452,65 @@ describe("sign-ups from a site's server", () => {
 			}),
 		);
 		expect(res.status).toBe(202);
+	});
+
+	it("queues one confirmation when public and API requests arrive together", async () => {
+		const { org, form } = await setUp();
+		const bodyCount = async () =>
+			(await db.select({ n: count() }).from(schema.emailBodies).get())?.n ?? 0;
+		const before = await bodyCount();
+		const email = `same-${uid()}@cliente.test`;
+		const results = await Promise.all(
+			[true, false, true, false].map((trusted) =>
+				signUpWith(form.id, { email }, { ip: null, origin: null }, Date.now(), trusted),
+			),
+		);
+		expect(results.every((r) => r.ok)).toBe(true);
+		expect(await confirmationsTo(org.id, email)).toHaveLength(1);
+		const saved = await db
+			.select()
+			.from(schema.signupForms)
+			.where(eq(schema.signupForms.id, form.id))
+			.get();
+		expect(saved?.signups).toBe(1);
+		expect(await bodyCount()).toBe(before + 1);
+	});
+
+	it("reserves the last hourly slot for only one simultaneous API request", async () => {
+		vars.SIGNUP_API_PER_HOUR = "1";
+		const { org, form } = await setUp();
+		const emails = Array.from({ length: 4 }, () => `race-${uid()}@cliente.test`);
+		const results = await Promise.all(
+			emails.map((email) =>
+				signUpWith(form.id, { email }, { ip: null, origin: null }, Date.now(), true),
+			),
+		);
+		expect(results.map((r) => r.status).sort()).toEqual([200, 429, 429, 429]);
+		const rows = await db
+			.select()
+			.from(schema.emails)
+			.where(eq(schema.emails.organization_id, org.id));
+		expect(rows).toHaveLength(1);
+		expect(rows[0]?.recipient).toBe(emails[results.findIndex((r) => r.ok)]);
+	});
+
+	it("allows another confirmation after a failed send or 24 hours", async () => {
+		const { org, form } = await setUp();
+		const email = `retry-${uid()}@cliente.test`;
+		await post(form.id, { email });
+		expect(await confirmationsTo(org.id, email)).toHaveLength(1);
+		await db
+			.update(schema.emails)
+			.set({ status: "failed" })
+			.where(eq(schema.emails.recipient, email));
+		await post(form.id, { email });
+		expect(await confirmationsTo(org.id, email)).toHaveLength(2);
+		await db
+			.update(schema.emails)
+			.set({ created_at: new Date(Date.now() - 86_400_001).toISOString() })
+			.where(eq(schema.emails.recipient, email));
+		await post(form.id, { email });
+		expect(await confirmationsTo(org.id, email)).toHaveLength(3);
 	});
 });
 

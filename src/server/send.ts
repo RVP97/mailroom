@@ -1,4 +1,4 @@
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 import { refuseFile } from "../lib/file-safety";
 import { suppressedAmong, undeliverable } from "./address-checks";
@@ -439,8 +439,11 @@ export function recipientsOf(
 	return { to: keep(row.to), cc: keep(row.cc), bcc: keep(row.bcc) };
 }
 
+/** Evaluated in order after a single queued email is inserted, before the batch commits. */
+type QueueGuard = { rejectIf: SQL; error: Error };
+
 /** Records the emails (and bodies) in one batch. */
-async function record(prepared: Prepared[]) {
+async function record(prepared: Prepared[], guards: QueueGuard[] = []) {
 	const queries = [];
 	for (const p of prepared) {
 		const queued = p.row.status === "queued" || p.row.status === "scheduled";
@@ -478,7 +481,25 @@ async function record(prepared: Prepared[]) {
 		);
 	}
 	// One batch: one transaction (all or nothing) and one query against the per-request limit.
-	await batch(queries);
+	const start = queries.length;
+	if (guards.length) {
+		const [p] = prepared;
+		if (!p || prepared.length !== 1 || p.images.length)
+			throw new Error("Queue guards require a single email without inline images");
+		// D1 serializes batches. Discard a losing insert and its body (ON DELETE CASCADE)
+		// before either becomes visible to the dispatcher. The first matching guard wins.
+		const e = schema.emails;
+		for (const guard of guards)
+			queries.push(
+				db
+					.delete(e)
+					.where(and(eq(e.id, p.row.id), guard.rejectIf))
+					.returning({ id: e.id }),
+			);
+	}
+	const results = await batch(queries);
+	for (const [i, guard] of guards.entries())
+		if (results[start + i]?.results.length) throw guard.error;
 }
 
 /** Idempotency: the email already recorded under this key, if the request is the same. */
@@ -758,7 +779,7 @@ export async function brandForSend(organizationId: string, inputs: Parsed[]): Pr
 export async function createEmails(
 	organizationId: string,
 	inputs: Parsed[],
-	o: SendOptions & { kick?: () => Promise<void> } = {},
+	o: SendOptions & { kick?: () => Promise<void>; queueGuards?: QueueGuard[] } = {},
 ): Promise<SendResult[]> {
 	const now = o.now ?? Date.now();
 	const ctx = await orgContext(organizationId);
@@ -827,7 +848,7 @@ export async function createEmails(
 			};
 		});
 	try {
-		await record(prepared);
+		await record(prepared, o.queueGuards);
 	} catch (error) {
 		// Two requests with the same key at once: the other one recorded it.
 		if (o.idempotencyKey && /UNIQUE/.test(String(error)) && hash) {

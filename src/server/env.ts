@@ -10,6 +10,7 @@ export interface MailroomEnv {
 	TIMEZONE?: string;
 	ADMIN_EMAILS?: string;
 	MAX_SEND_RATE?: string;
+	SIGNUP_API_PER_HOUR?: string;
 	BODY_RETENTION_DAYS?: string;
 	LOG_RETENTION_DAYS?: string;
 	REQUEST_LOG_RETENTION_DAYS?: string;
@@ -153,4 +154,8 @@ export const inboundRetentionDays = () => days(cfg().INBOUND_RETENTION_DAYS, 30)
 /** Days contacts' app events are kept (src/server/contact-events.ts). */
 export const eventRetentionDays = () => days(cfg().EVENT_RETENTION_DAYS, 395);
 export const inboundDomain = () => cfg().INBOUND_DOMAIN?.trim().toLowerCase() || null;
+export function signupApiPerHour() {
+	const n = Number(cfg().SIGNUP_API_PER_HOUR);
+	return Number.isSafeInteger(n) && n > 0 ? n : 60;
+}
 export const maxSendRate = () => days(cfg().MAX_SEND_RATE, 14);

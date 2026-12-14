@@ -237,7 +237,7 @@ const ENDPOINTS: [group: string, Endpoint[]][] = [
 			[
 				"POST",
 				"/signup-forms/:id/signups",
-				"Sign someone up from your own server: email, name, utm_source. Sends the confirmation email, without Turnstile or the per-IP limit.",
+				"Send email and optionally name, utm_source, turnstile (visitor token) and ip (visitor IP for rate limiting). One confirmation per address per form every 24 hours. API limit defaults to 60 per form per hour (429).",
 			],
 		],
 	],

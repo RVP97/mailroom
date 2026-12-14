@@ -80,6 +80,8 @@
 		"SENTRY_DSN": "",
 		// Sign-up forms make their Turnstile widgets in this account (the API token needs Turnstile: Edit).
 		"CLOUDFLARE_ACCOUNT_ID": "",
+		// Maximum confirmation emails per form in a rolling hour from the sign-up API.
+		"SIGNUP_API_PER_HOUR": "60",
 		// The AWS account's maximum send rate (emails per second), from the SES console.
 		"MAX_SEND_RATE": "14",
 		// Days kept: email bodies (compressed), API request logs and everything else.

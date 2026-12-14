@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, notInArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
 	embedHtml,
@@ -12,6 +12,7 @@ import {
 } from "@/lib/signup-form-render";
 import { bareAddress } from "./aws/mime";
 import { db, schema } from "./db";
+import { signupApiPerHour } from "./env";
 import { notFound, validation } from "./errors";
 import { orgContext } from "./org";
 import { publicUrl, shownHere } from "./public-host";
@@ -499,7 +500,12 @@ async function signUp(request: Request, f: SignupForm, now: number, trusted = fa
 	// visitor's token: then that token has to pass, as on the public form.
 	if (
 		(!trusted || body["cf-turnstile-response"]) &&
-		!(await verifyTurnstile(f.organization_id, body["cf-turnstile-response"] ?? "", ip))
+		!(await verifyTurnstile(
+			f.organization_id,
+			body["cf-turnstile-response"] ?? "",
+			ip,
+			trusted,
+		))
 	)
 		return answer(false, "The check that you're not a bot didn't pass; try again.", 403);
 	const email = (body.email ?? "").trim().toLowerCase();
@@ -508,13 +514,19 @@ async function signUp(request: Request, f: SignupForm, now: number, trusted = fa
 	const first = (body.first_name ?? body.name ?? "").trim().slice(0, 100);
 	const last = (body.last_name ?? "").trim().slice(0, 100);
 	if (await alreadySubscribed(f, email)) return done();
-	// Each sign-up emails whatever address it names. One confirmation per address and form a day:
-	// a repeat is told it worked and nothing is sent, so nobody can be flooded with them.
-	if ((await confirmationsSince(f, now - DAY_MS, email)) > 0) return done();
-	// A trusted caller skips Turnstile and the per-IP limit, so a leaked or runaway key would
-	// mail any list it holds: at most TRUSTED_PER_HOUR confirmations a form an hour through it.
-	if (trusted && (await confirmationsSince(f, now - HOUR_MS)) >= TRUSTED_PER_HOUR)
-		return answer(false, "Too many sign-ups to this form this hour; try again later.", 429);
+	// The fast path avoids preparing an email for a repeat. The queue checks the same
+	// counts including its own insert, in case another request won the slot meanwhile.
+	const daily = confirmationsSince(f, now - 24 * HOUR_MS, email);
+	const hourly = trusted ? confirmationsSince(f, now - HOUR_MS) : null;
+	const limit = signupApiPerHour();
+	const full = () =>
+		answer(false, "Too many sign-ups to this form this hour. Try again later.", 429);
+	if ((await daily.get())?.n) return done();
+	if (hourly && ((await hourly.get())?.n ?? 0) >= limit) return full();
+	const duplicate = new Error("Confirmation already queued");
+	const overQuota = new Error("Hourly confirmation quota reached");
+	const queueGuards = [{ rejectIf: sql`(${daily}) > 1`, error: duplicate }];
+	if (hourly) queueGuards.push({ rejectIf: sql`(${hourly}) > ${limit}`, error: overQuota });
 	const ref = CODE.test(body.ref ?? "") ? body.ref : "";
 	const detail = sourceDetail(body.utm_source, request);
 	const token = await confirmToken(
@@ -546,13 +558,24 @@ async function signUp(request: Request, f: SignupForm, now: number, trusted = fa
 					subject: `Confirm your subscription to ${f.title}`,
 					html,
 					text,
-					tags: [{ name: "signup_form", value: f.id }],
+					tags: [
+						{ name: "signup_form", value: f.id },
+						...(trusted ? [{ name: "signup_api", value: f.id }] : []),
+					],
 				}),
 			],
-			{ source: "system", queue: true, kick: kickDispatcher, onlyDomainId: null },
+			{
+				source: "system",
+				queue: true,
+				kick: kickDispatcher,
+				onlyDomainId: null,
+				queueGuards,
+			},
 		);
 		if (r?.error) console.error("signup: confirmation not sent", f.id, r.error.message);
 	} catch (error) {
+		if (error === duplicate) return done();
+		if (error === overQuota) return full();
 		console.error("signup: confirmation not sent", f.id, error);
 		return answer(false, "We couldn't send the confirmation email; try again later.", 503);
 	}
@@ -564,14 +587,13 @@ async function signUp(request: Request, f: SignupForm, now: number, trusted = fa
 }
 
 const HOUR_MS = 3_600_000;
-const DAY_MS = 24 * HOUR_MS;
-/** Confirmations a form may send in an hour through its API door (POST /api/signup-forms/:id/signups). */
-export const TRUSTED_PER_HOUR = 60;
 
-/** Confirmation emails this form sent since `since`, to `email` alone when given. */
-async function confirmationsSince(f: SignupForm, since: number, email?: string) {
+/** Per address across all routes, or per form for the API alone. Count pending sends
+ * immediately, but allow a retry if the email never went out. */
+function confirmationsSince(f: SignupForm, since: number, email?: string) {
+	const tag = email ? "signup_form" : "signup_api";
 	const e = schema.emails;
-	const row = await db
+	return db
 		.select({ n: sql<number>`count(*)` })
 		.from(e)
 		.where(
@@ -580,11 +602,10 @@ async function confirmationsSince(f: SignupForm, since: number, email?: string) 
 				email ? eq(e.recipient, email) : undefined,
 				sql`${e.created_at} > ${iso(since)}`,
 				eq(e.source, "system"),
-				sql`EXISTS (SELECT 1 FROM json_each(${e.tags}) WHERE json_extract(value, '$.name') = 'signup_form' AND json_extract(value, '$.value') = ${f.id})`,
+				notInArray(e.status, ["failed", "canceled", "suppressed"]),
+				sql`EXISTS (SELECT 1 FROM json_each(${e.tags}) WHERE json_extract(value, '$.name') = ${tag} AND json_extract(value, '$.value') = ${f.id})`,
 			),
-		)
-		.get();
-	return row?.n ?? 0;
+		);
 }
 
 /** utm_source when the page had one, else the website the form was on (not Mailroom's own). */
