@@ -1087,7 +1087,8 @@ const formRoutes: [string, RegExp, Handler][] = [
 		// A sign-up from a site's own server (its form posts there first, with its own bot check):
 		// the same confirmation email, without Turnstile and the per-IP limit, which a server
 		// forwarding everyone's sign-ups from one address would hit. A sending key may do it: it
-		// can already email anyone. Still capped: one confirmation per address a day, and
+		// can already email anyone. A site that passes on the visitor's token and IP gets them
+		// checked as on the public form. Still capped: one confirmation per address a day, and
 		// TRUSTED_PER_HOUR a form an hour (signUp in signup-forms.ts).
 		"POST",
 		/^\/signup-forms\/(?<id>[^/]+)\/signups$/,
@@ -1105,12 +1106,16 @@ const formRoutes: [string, RegExp, Handler][] = [
 					email: z.string().max(320),
 					name: z.string().max(200).nullish(),
 					utm_source: z.string().max(100).nullish(),
+					// The visitor's own Turnstile token and IP, when the site passes them on: then
+					// the brand's widget and the per-IP limit apply as on the public form.
+					turnstile: z.string().max(2048).nullish(),
+					ip: z.string().max(64).nullish(),
 				})
 				.parse((await body(req)) ?? {});
 			const r = await signUpWith(
 				x.id,
-				{ email: v.email, name: v.name, source: v.utm_source },
-				{ ip: null, origin: null },
+				{ email: v.email, name: v.name, source: v.utm_source, turnstile: v.turnstile },
+				{ ip: v.ip ?? null, origin: null },
 				Date.now(),
 				true,
 			);

@@ -319,6 +319,71 @@ describe("sign-ups from a site's server", () => {
 		expect((await signup(form.id, `u-${uid()}@cliente.test`, "mr_bad")).status).toBe(401);
 	});
 
+	it("checks the visitor's token and IP when the site passes them on", async () => {
+		fakeOutside({
+			extra: async (url, init) => {
+				if (url.host === "api.cloudflare.com") {
+					const body = init?.body ? JSON.parse(String(init.body)) : null;
+					return Response.json({
+						success: true,
+						result: { sitekey: "0x4AAA-site", secret: "0x4AAA-secret", ...body },
+					});
+				}
+				if (url.host === "challenges.cloudflare.com") {
+					const sent = new URLSearchParams(String(init?.body ?? ""));
+					const good = sent.get("response") === "good";
+					return Response.json({ success: good, hostname: "hotel.test" });
+				}
+				return undefined;
+			},
+		});
+		vars.CLOUDFLARE_ACCOUNT_ID = "acct1";
+		vars.CLOUDFLARE_API_TOKEN = "token";
+		const org = await seedOrg();
+		const form = await createForm(org.id, {
+			name: "Footer",
+			from: `hola@${org.domain}`,
+			website: "https://hotel.test",
+		});
+		const { token } = await createKey({
+			organizationId: org.id,
+			name: "site",
+			permission: "sending",
+		});
+		const signup = (fields: Record<string, string>) =>
+			handleApi(
+				new Request(`https://mailroom.test/api/signup-forms/${form.id}/signups`, {
+					method: "POST",
+					headers: {
+						authorization: `Bearer ${token}`,
+						"content-type": "application/json",
+					},
+					body: JSON.stringify(fields),
+				}),
+			);
+		// A token passed on has to pass.
+		const bad = `bad-${uid()}@cliente.test`;
+		expect((await signup({ email: bad, turnstile: "forged" })).status).toBe(403);
+		expect(await confirmationsTo(org.id, bad)).toHaveLength(0);
+		expect(
+			(await signup({ email: `ok-${uid()}@cliente.test`, turnstile: "good" })).status,
+		).toBe(202);
+		// Without a token the site's own check stands, as before.
+		expect((await signup({ email: `plain-${uid()}@cliente.test` })).status).toBe(202);
+		// The visitor's IP passed on meets the per-IP limit; the site's own calls don't.
+		vars.SIGNUP_LIMIT = { limit: async () => ({ success: false }) };
+		expect(
+			(
+				await signup({
+					email: `ip-${uid()}@cliente.test`,
+					turnstile: "good",
+					ip: "198.51.100.9",
+				})
+			).status,
+		).toBe(429);
+		expect((await signup({ email: `noip-${uid()}@cliente.test` })).status).toBe(202);
+	});
+
 	it("sends one confirmation per address a day, and caps the key's door per form an hour", async () => {
 		fakeOutside();
 		const org = await seedOrg();

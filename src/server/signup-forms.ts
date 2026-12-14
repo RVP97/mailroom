@@ -488,14 +488,17 @@ async function signUp(request: Request, f: SignupForm, now: number, trusted = fa
 	const done = () => answer(true, "Check your inbox to confirm.");
 	const ip = request.headers.get("cf-connecting-ip");
 	const limiter = (env as unknown as Record<string, Limiter | undefined>).SIGNUP_LIMIT;
-	// A trusted caller is limited per API key instead (src/server/rate-limit.ts).
-	if (!trusted && limiter && !(await limiter.limit({ key: ip ?? "unknown" })).success)
+	// A trusted caller is limited per API key instead (src/server/rate-limit.ts), and per
+	// visitor too when it passes on the visitor's IP.
+	if ((!trusted || ip) && limiter && !(await limiter.limit({ key: ip ?? "unknown" })).success)
 		return answer(false, "Too many sign-ups from here; try again in a minute.", 429);
 	const body = await readBody(request);
 	// Bots fill the hidden field: they're told it worked, and nothing happens.
 	if (body.website) return done();
+	// A trusted caller's own bot check stands in for Turnstile, unless it passes on the
+	// visitor's token: then that token has to pass, as on the public form.
 	if (
-		!trusted &&
+		(!trusted || body["cf-turnstile-response"]) &&
 		!(await verifyTurnstile(f.organization_id, body["cf-turnstile-response"] ?? "", ip))
 	)
 		return answer(false, "The check that you're not a bot didn't pass; try again.", 403);
