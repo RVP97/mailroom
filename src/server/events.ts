@@ -486,7 +486,9 @@ export async function handleSns(
 					.get()) ?? null)
 			: null;
 	if ((!topic || m.TopicArn !== topic) && !own && !moving) return "invalid";
-	if (!(await verifySns(m, fetcher))) return "invalid";
+	const signed = await verifySns(m, fetcher);
+	if (signed === "unchecked") return "retry";
+	if (!signed) return "invalid";
 	if (m.Type === "SubscriptionConfirmation") {
 		const url = trustedSnsUrl(m.SubscribeURL);
 		if (!url) return "invalid";

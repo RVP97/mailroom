@@ -102,15 +102,28 @@ async function keyOf(url: URL, hash: "SHA-1" | "SHA-256", fetcher: typeof fetch)
 	return key;
 }
 
-/** Whether SNS signed this message (SignatureVersion 1: SHA-1, 2: SHA-256, both RSA). */
-export async function verifySns(m: SnsMessage, fetcher: typeof fetch = fetch): Promise<boolean> {
+/**
+ * Whether SNS signed this message (SignatureVersion 1: SHA-1, 2: SHA-256, both RSA).
+ * "unchecked" when its certificate couldn't be fetched (a timeout, an AWS blip): the caller
+ * answers 5xx so SNS delivers it again, since SNS counts any 4xx as delivered and drops it.
+ */
+export async function verifySns(
+	m: SnsMessage,
+	fetcher: typeof fetch = fetch,
+): Promise<boolean | "unchecked"> {
 	const url = trustedSnsUrl(m.SigningCertURL);
 	if (!url || !m.Signature) return false;
 	const hash =
 		m.SignatureVersion === "2" ? "SHA-256" : m.SignatureVersion === "1" ? "SHA-1" : null;
 	if (!hash) return false;
+	let key: CryptoKey;
 	try {
-		const key = await keyOf(url, hash, fetcher);
+		key = await keyOf(url, hash, fetcher);
+	} catch (error) {
+		console.warn("sns: certificate not fetched, asking SNS to retry", error);
+		return "unchecked";
+	}
+	try {
 		return await crypto.subtle.verify(
 			"RSASSA-PKCS1-v1_5",
 			key,

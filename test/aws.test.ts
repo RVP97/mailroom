@@ -189,4 +189,22 @@ describe("SNS signatures", () => {
 		).toBe(false);
 		expect(await verifySns({ ...m, Signature: btoa("nope") }, fetchCert)).toBe(false);
 	});
+
+	it("answers unchecked, not false, when the certificate can't be fetched", async () => {
+		const m = await signedSns({
+			Type: "Notification",
+			MessageId: "m-2",
+			TopicArn: TOPIC,
+			Message: '{"eventType":"Delivery"}',
+			Timestamp: "2026-12-31T23:30:00.000Z",
+		});
+		// Another certificate than the one the test above keeps.
+		m.SigningCertURL = "https://sns.us-east-2.amazonaws.com/SimpleNotificationService-down.pem";
+		const timeout = (async () => {
+			throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+		}) as unknown as typeof fetch;
+		const down = (async () => new Response("", { status: 503 })) as unknown as typeof fetch;
+		expect(await verifySns(m, timeout)).toBe("unchecked");
+		expect(await verifySns(m, down)).toBe("unchecked");
+	});
 });
