@@ -625,8 +625,17 @@ async function need(key: string, request: Request): Promise<VisitorChat> {
 
 /** The widget's code with its settings in front, for one public key. */
 async function widgetScript(key: string, url: URL) {
-	const w = await widgetByKey(key);
 	const preview = url.searchParams.get("preview") === "1";
+	const cache =
+		!preview && import.meta.env.PROD
+			? (globalThis as { caches?: { default?: Cache } }).caches?.default
+			: undefined;
+	const cacheKey = cache ? new Request(url.toString()) : null;
+	if (cache && cacheKey) {
+		const hit = await cache.match(cacheKey).catch(() => undefined);
+		if (hit) return hit;
+	}
+	const w = await widgetByKey(key);
 	// The dashboard's preview works while the chat is still off.
 	if (!w || (!w.widget.enabled && !preview))
 		return new Response(
@@ -643,7 +652,7 @@ async function widgetScript(key: string, url: URL) {
 	const config = await publicConfig(w);
 	const settings = JSON.stringify({ ...config, preview }).replace(/</g, "\\u003c");
 	const body = `/* Mailroom chat · ${baseUrl()} */\n(function(){\n${widgetSource}\nmailroomChat(${settings});\n})();\n`;
-	return new Response(body, {
+	const res = new Response(body, {
 		headers: {
 			"content-type": "text/javascript; charset=utf-8",
 			"cache-control": preview ? "no-store" : "public, max-age=300",
@@ -651,6 +660,8 @@ async function widgetScript(key: string, url: URL) {
 			"x-content-type-options": "nosniff",
 		},
 	});
+	if (cache && cacheKey) await cache.put(cacheKey, res.clone()).catch(() => {});
+	return res;
 }
 
 /** What the widget needs to draw itself (nothing secret). */

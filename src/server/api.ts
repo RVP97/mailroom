@@ -98,7 +98,6 @@ import { createRule, deleteRule, getRule, listRules, ruleView, updateRule } from
 import { adminRoutes, agentRoutes, forbiddenForAgents, keyActor } from "./inbox-api";
 import { authenticateInbox } from "./inboxes";
 import { lookupRecipient } from "./lookup";
-import { buildOpenApiSpec } from "./openapi";
 import {
 	addDomain,
 	dnsRecords,
@@ -2010,6 +2009,7 @@ export async function handleApi(req: Request): Promise<Response> {
 	const nested = /^\/(?:brands|organizations)\/([^/]+)(\/.+)$/.exec(requested);
 	const path = nested?.[2] ?? requested;
 	if (req.method === "GET" && path === "/openapi.json") {
+		const { buildOpenApiSpec } = await import("./openapi");
 		return Response.json(buildOpenApiSpec(url.origin), {
 			headers: {
 				"access-control-allow-origin": "*",

@@ -28,6 +28,10 @@ const SECURITY_HEADERS: Record<string, string> = {
 	"Strict-Transport-Security": "max-age=31536000; includeSubDomains",
 };
 
+/** Common vulnerability-scanner probes: answer 404 immediately before TanStack Start SSR. */
+const SCANNER_PATH =
+	/^\/(?:\.env(?:[./]|$)|\.git(?:\/|$)|\.svn(?:\/|$)|\.aws(?:\/|$)|\.vscode(?:\/|$)|\.hg(?:\/|$)|\.DS_Store$|wp-login\.php$|wp-admin(?:\/|$)|wp-includes(?:\/|$)|xmlrpc\.php$|actuator(?:\/|$)|telescope(?:\/|$)|server-status$|secrets\.json$|credentials\.json$|terraform\.tfstate$)/i;
+
 function secured(res: Response) {
 	if (res.status === 101) return res;
 	const out = new Response(res.body, res);
@@ -182,6 +186,18 @@ async function publicPage(request: Request, url: URL): Promise<Response | null> 
 export default withSentry(sentryOptions, {
 	async fetch(request: Request, env: Env, ctx: ExecutionContext) {
 		const url = new URL(request.url);
+		// Lightweight liveness probe for uptime monitors (no D1, no SSR).
+		if (url.pathname === "/health" && (request.method === "GET" || request.method === "HEAD"))
+			return secured(
+				new Response(request.method === "HEAD" ? null : "ok", {
+					headers: {
+						"content-type": "text/plain; charset=utf-8",
+						"cache-control": "no-store",
+					},
+				}),
+			);
+		if (SCANNER_PATH.test(url.pathname))
+			return secured(new Response("Not found", { status: 404 }));
 		// Opens and clicks (src/server/tracking.ts), here and on each domain's links.<domain>.
 		if (/^\/[co]\//.test(url.pathname)) {
 			const { handleTracking } = await import("./server/tracking");

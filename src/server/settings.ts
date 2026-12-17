@@ -35,7 +35,7 @@ export type SettingKey =
 	| "security_update_emailed";
 
 const cache = new Map<string, { value: string | null; until: number }>();
-const TTL_MS = 30_000;
+const TTL_MS = 300_000;
 
 export async function getSetting(key: SettingKey): Promise<string | null> {
 	const hit = cache.get(key);

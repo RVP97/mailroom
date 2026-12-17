@@ -631,12 +631,15 @@ export function FirstPaint() {
 	const location = useRouterState({ select: (s) => s.location });
 	const matches = router.matchRoutes(location);
 	if (!matches.some((m) => m.routeId === "/_app")) return null;
+	// Signed-out visitors and bots have no frame cookie (and no localStorage copy in the browser):
+	// start blank instead of server-rendering the dashboard shell and Overview skeleton.
+	const me = frameMe();
+	if (!me) return null;
 	const leaf = matches.at(-1);
 	const Page = leaf
 		? (router.routesById[leaf.routeId as keyof typeof router.routesById]?.options
 				.pendingComponent as ComponentType | undefined)
 		: undefined;
-	const me = frameMe() ?? STAND_IN_ME;
 	return (
 		<MeStandIn.Provider value={me}>
 			<Sketch>
