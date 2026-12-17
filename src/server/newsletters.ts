@@ -659,7 +659,15 @@ async function issuePage(x: Broadcast, n: Newsletter | null) {
 	const url = webUrl(x, n);
 	const image = firstImage(x);
 	const meta = `<title>${esc(subject)}${n ? ` · ${esc(n.name)}` : ""}</title><meta name="viewport" content="width=device-width,initial-scale=1">${description ? `<meta name="description" content="${esc(description)}">` : ""}<meta property="og:title" content="${esc(subject)}"><meta property="og:type" content="article"><meta property="og:site_name" content="${esc(d.name)}">${description ? `<meta property="og:description" content="${esc(description)}">` : ""}${image ? `<meta property="og:image" content="${esc(image)}"><meta name="twitter:card" content="summary_large_image">` : ""}<meta property="og:url" content="${esc(url)}"><link rel="canonical" href="${esc(url)}">${n?.public ? `<link rel="alternate" type="application/rss+xml" title="${esc(n.name)}" href="${esc(newsletterUrl(n.slug))}/feed.xml">` : ""}${x.web && n?.public ? "" : '<meta name="robots" content="noindex">'}${dressFonts(d)}<style>${dressCss(d)}
-.mrw-after{max-width:600px;margin:8px auto 56px;padding:0 12px}
+html,body{margin:0}body{background:var(--bg);color:var(--ink)}
+.mrw-article{max-width:680px;margin:28px auto 24px;padding:0 16px}
+.mrw-head{margin:0 0 20px}
+.mrw-head .mrw-kicker{font-size:13px;color:var(--mute);margin:0 0 8px}
+.mrw-head h1{margin:0;font-size:clamp(22px,3.2vw,30px);line-height:1.25;letter-spacing:-.02em;color:var(--ink)}
+.mrw-head .mrw-sub{margin:10px 0 0;font-size:15px;line-height:1.55;color:var(--soft)}
+.mrw-paper{background:#ffffff;color:#18181b;border:1px solid var(--line);box-shadow:var(--shadow);border-radius:var(--r-card);padding:28px 30px;overflow-x:auto}
+@media (max-width:520px){.mrw-article{margin:20px auto 16px}.mrw-paper{padding:20px 18px}}
+.mrw-after{max-width:680px;margin:8px auto 56px;padding:0 16px}
 .mrw-cta{background:var(--card);border:var(--bw) solid var(--line);box-shadow:var(--shadow);border-radius:var(--r-card);padding:28px 24px;text-align:center}
 .mrw-cta p{margin:0 0 16px;color:var(--soft);font-size:15px;line-height:1.55}
 .mrw-cta h2{margin:0 0 6px;font-size:20px;line-height:1.3;color:var(--ink)}
@@ -690,8 +698,11 @@ async function issuePage(x: Broadcast, n: Newsletter | null) {
 			? `<div class="mrw-cta"><h2>${esc(wordOf(d.look, "cta_title", d.name))}</h2><p>${esc(wordOf(d.look, "cta_text", d.name) || n?.description || `Subscribe to ${d.name} and each new issue comes to you.`)}</p><a class="mrw-btn" href="${esc(d.home)}#subscribe">${esc(wordOf(d.look, "subscribe", d.name))}</a></div>`
 			: "";
 	const after = cta || more ? `<div class="mrw mrw-after">${cta}${more}</div>` : "";
-	if (!/<html[\s>]/i.test(doc))
-		doc = `<!doctype html><html><head></head><body>${doc}</body></html>`;
+	const isFragment = !/<html[\s>]/i.test(doc);
+	if (isFragment) {
+		const head = `<header class="mrw mrw-head"><p class="mrw-kicker">${esc(dateOf(x.started_at))}</p><h1>${esc(subject)}</h1>${description ? `<p class="mrw-sub">${esc(description)}</p>` : ""}</header>`;
+		doc = `<!doctype html><html><head></head><body><main class="mrw mrw-article">${head}<article class="mrw-paper">${doc}</article></main></body></html>`;
+	}
 	if (!/<head[^>]*>/i.test(doc)) doc = doc.replace(/<html[^>]*>/i, (m) => `${m}<head></head>`);
 	doc = doc
 		.replace(/<title>[\s\S]*?<\/title>/i, "")

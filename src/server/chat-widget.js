@@ -2252,6 +2252,80 @@ function mailroomChat(c) {
 			viewport: window.innerWidth + "x" + window.innerHeight,
 		}).catch(() => {});
 	}
+	function makeReactsBar(u) {
+		var reactedKey = STORE + ":react:" + u.id;
+		return h(
+			"div",
+			{ style: "display:flex;flex-wrap:wrap;gap:6px;margin-top:10px" },
+			REACTION_EMOJIS.map((em) => {
+				var count = (u.reactions && u.reactions[em]) || 0;
+				var btn = h(
+					"button",
+					{
+						type: "button",
+						style: "display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:99px;border:1px solid var(--line);background:var(--panel);color:var(--text);font-size:12px;cursor:pointer",
+						onclick: (ev) => {
+							ev.stopPropagation();
+							try {
+								if (localStorage.getItem(reactedKey + ":" + em)) return;
+								localStorage.setItem(reactedKey + ":" + em, "1");
+							} catch (_) {}
+							u.reactions = u.reactions || {};
+							u.reactions[em] = (u.reactions[em] || 0) + 1;
+							btn.textContent = em + " " + u.reactions[em];
+							btn.style.borderColor = "var(--accent)";
+							api("POST", "/react", { id: u.id, emoji: em }).catch(() => {});
+						},
+					},
+					[count > 0 ? em + " " + count : em],
+				);
+				return btn;
+			}),
+		);
+	}
+	function renderNewsDetail(u) {
+		helpEl.textContent = "";
+		var dateStr = u.published_at
+			? new Date(u.published_at).toLocaleDateString(LANG === "es" ? "es" : undefined, {
+					day: "numeric",
+					month: "long",
+					year: "numeric",
+				})
+			: "";
+		var back = h(
+			"button",
+			{
+				type: "button",
+				style: "display:inline-flex;align-items:center;gap:4px;font-size:13px;font-weight:500;color:var(--accent);background:none;border:0;padding:0;cursor:pointer",
+				onclick: () => renderNewsList(),
+			},
+			["← " + T("Back")],
+		);
+		helpEl.appendChild(h("div", { class: "hh" }, [back]));
+		var bodyBox = h("div", {
+			style: "padding:14px 16px 20px;overflow-y:auto;flex:1;min-height:0",
+		});
+		if (dateStr)
+			bodyBox.appendChild(
+				h("div", {
+					style: "font-size:12px;color:var(--muted);margin-bottom:4px",
+					text: dateStr,
+				}),
+			);
+		bodyBox.appendChild(
+			h("div", {
+				style: "font-size:16px;font-weight:600;line-height:1.35;color:var(--text);margin-bottom:12px",
+				text: u.title,
+			}),
+		);
+		var content = h("div", {
+			style: "font-size:13.5px;line-height:1.55;color:var(--text);white-space:pre-wrap;overflow-wrap:anywhere",
+		});
+		content.appendChild(linkify(u.body || u.summary || ""));
+		bodyBox.appendChild(content);
+		bodyBox.appendChild(makeReactsBar(u));
+		helpEl.appendChild(bodyBox);
+	}
 	function renderNewsList() {
 		helpEl.textContent = "";
 		var listEl = h("div", { class: "hl" }, []);
@@ -2263,69 +2337,38 @@ function mailroomChat(c) {
 			return;
 		}
 		rows.forEach((u) => {
-			var reactedKey = STORE + ":react:" + u.id;
 			var dateStr = u.published_at
 				? new Date(u.published_at).toLocaleDateString(LANG === "es" ? "es" : undefined, {
 						month: "short",
 						day: "numeric",
 					})
 				: "";
-			var reactsBar = h(
+			var reactsBar = makeReactsBar(u);
+			var card = h(
 				"div",
-				{ style: "display:flex;flex-wrap:wrap;gap:6px;margin-top:8px" },
-				REACTION_EMOJIS.map((em) => {
-					var count = (u.reactions && u.reactions[em]) || 0;
-					var btn = h(
-						"button",
-						{
-							type: "button",
-							style: "display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:99px;border:1px solid var(--line);background:var(--panel);color:var(--text);font-size:12px;cursor:pointer",
-							onclick: (ev) => {
-								ev.stopPropagation();
-								try {
-									if (localStorage.getItem(reactedKey + ":" + em)) return;
-									localStorage.setItem(reactedKey + ":" + em, "1");
-								} catch (_) {}
-								u.reactions = u.reactions || {};
-								u.reactions[em] = (u.reactions[em] || 0) + 1;
-								btn.textContent = em + " " + u.reactions[em];
-								btn.style.borderColor = "var(--accent)";
-								api("POST", "/react", { id: u.id, emoji: em }).catch(() => {});
-							},
-						},
-						[count > 0 ? em + " " + count : em],
-					);
-					return btn;
-				}),
+				{
+					class: "hi",
+					style: "display:block;cursor:pointer",
+					onclick: () => renderNewsDetail(u),
+				},
+				[
+					dateStr
+						? h("div", { class: "hcat", style: "margin-bottom:2px", text: dateStr })
+						: null,
+					h("div", {
+						style: "font-weight:600;color:var(--text);margin-bottom:4px;line-height:1.35",
+						text: u.title,
+					}),
+					u.summary
+						? h("div", {
+								style: "font-size:12.5px;color:var(--muted);line-height:1.45",
+								text: u.summary,
+							})
+						: null,
+					reactsBar,
+				],
 			);
-			listEl.appendChild(
-				h(
-					"div",
-					{
-						class: "hi",
-						style: "display:block;cursor:default",
-					},
-					[
-						dateStr
-							? h("div", { class: "hcat", style: "margin-bottom:2px", text: dateStr })
-							: null,
-						h("a", {
-							href: u.url,
-							target: "_blank",
-							rel: "noopener noreferrer",
-							style: "display:block;font-weight:600;color:var(--text);text-decoration:none;margin-bottom:4px",
-							text: u.title,
-						}),
-						u.summary
-							? h("div", {
-									style: "font-size:12.5px;color:var(--muted);line-height:1.45",
-									text: u.summary,
-								})
-							: null,
-						reactsBar,
-					],
-				),
-			);
+			listEl.appendChild(card);
 		});
 	}
 	function renderHelpList(initialQ) {
