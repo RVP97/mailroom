@@ -165,6 +165,7 @@ import { TODAY_TOOLS } from "./tools-today";
 export interface McpContext {
 	userId: string;
 	email: string;
+	name?: string | null;
 	/** One of the deployment's admins (ADMIN_EMAILS). */
 	isAdmin: boolean;
 	organizations: Membership[];
@@ -2174,7 +2175,12 @@ export const TOOLS: Tool[] = [
 			const brandId = await brandOf(org.id, a.brand);
 			const inbox = await createInbox(brandId, a, { userId: ctx.userId });
 			await logInbox(
-				{ organizationId: org.id, type: "person", id: ctx.userId, name: ctx.email },
+				{
+					organizationId: org.id,
+					type: "person",
+					id: ctx.userId,
+					name: ctx.name || ctx.email,
+				},
 				{
 					brandId,
 					inboxId: inbox.id,

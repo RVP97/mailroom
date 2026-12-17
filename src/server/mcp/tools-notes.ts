@@ -29,7 +29,7 @@ function mayNote(org: Membership) {
 const authorOf = (ctx: McpContext) => ({
 	type: "person" as const,
 	id: ctx.userId,
-	name: ctx.email,
+	name: ctx.name?.trim() || ctx.email,
 });
 
 /** Notes and follow-ups on contacts (the contact page's Notes & follow-ups card). */

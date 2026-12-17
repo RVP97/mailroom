@@ -571,13 +571,13 @@ export const INBOX_TOOLS: InboxTool[] = [
 /** A person connected with OAuth, as an inbox actor in one of their organizations. */
 export async function personActor(
 	org: Membership,
-	person: { userId: string; email: string },
+	person: { userId: string; email: string; name?: string | null },
 ): Promise<InboxActor> {
 	return memberActor({
 		organizationId: org.id,
 		brands: await brandIds(org.id),
 		userId: person.userId,
-		name: person.email,
+		name: person.name?.trim() || person.email,
 		canReply: org.access.can("inbox:reply"),
 		masked: org.masked,
 	});

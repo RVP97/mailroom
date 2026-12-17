@@ -258,41 +258,99 @@ function mailroomChat(c) {
 		return ((s || "?").trim()[0] || "?").toUpperCase();
 	}
 	/**
-	 * Text with its light Markdown shown, safely (DOM nodes, never HTML): **bold**, *italic*,
-	 * [label](url), bare http(s) links, and "- " at a line's start as "• ". The same rules as
-	 * replyParts in src/lib/reply-markdown.ts (no lookbehind: old Safari can't parse it).
+	 * Text with its Markdown shown, safely (DOM nodes, never HTML): fenced ```code``` blocks,
+	 * ### headings, `inline code`, **bold**, *italic*, [label](url), bare http(s) links, and
+	 * "- " at a line's start as "• ". The same rules as replyParts in src/lib/reply-markdown.ts
+	 * (no lookbehind: old Safari can't parse it).
 	 */
 	function linkify(raw) {
-		var text = raw.replace(/^(\s*)-\s+/gm, "$1• ");
 		var frag = document.createDocumentFragment();
 		var re =
-			/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|\*\*([^*\n]+)\*\*|(^|[^\w*])\*([^*\s][^*\n]*)\*(?![\w*])|(https?:\/\/[^\s<>"']+[^\s<>"'.,;:!?)\]])/gm;
-		var last = 0;
-		var m;
-		function plain(s) {
-			if (s) frag.appendChild(document.createTextNode(s));
+			/`([^`\n]+)`|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|\*\*([^*\n]+)\*\*|(^|[^\w*])\*([^*\s][^*\n]*)\*(?![\w*])|(https?:\/\/[^\s<>"']+[^\s<>"'.,;:!?)\]])/gm;
+		function appendInline(target, text) {
+			var last = 0;
+			var m;
+			re.lastIndex = 0;
+			function plain(s) {
+				if (s) target.appendChild(document.createTextNode(s));
+			}
+			function link(label, href) {
+				target.appendChild(
+					h("a", {
+						href: href,
+						target: "_blank",
+						rel: "noopener noreferrer nofollow",
+						text: label,
+					}),
+				);
+			}
+			function appendBold(s) {
+				var codeRe = /`([^`\n]+)`/g;
+				var clast = 0;
+				var cm;
+				while ((cm = codeRe.exec(s))) {
+					if (cm.index > clast)
+						target.appendChild(h("strong", { text: s.slice(clast, cm.index) }));
+					target.appendChild(h("strong", {}, [h("code", { text: cm[1] })]));
+					clast = cm.index + cm[0].length;
+				}
+				if (clast < s.length) target.appendChild(h("strong", { text: s.slice(clast) }));
+			}
+			while ((m = re.exec(text))) {
+				plain(text.slice(last, m.index));
+				if (m[1]) target.appendChild(h("code", { text: m[1] }));
+				else if (m[2] && m[3]) link(m[2], m[3]);
+				else if (m[4]) appendBold(m[4]);
+				else if (m[6]) {
+					plain(m[5]);
+					target.appendChild(h("em", { text: m[6] }));
+				} else if (m[7]) link(m[7], m[7]);
+				last = m.index + m[0].length;
+			}
+			plain(text.slice(last));
 		}
-		function link(label, href) {
-			frag.appendChild(
-				h("a", {
-					href: href,
-					target: "_blank",
-					rel: "noopener noreferrer nofollow",
-					text: label,
-				}),
-			);
+		function appendSection(sec, trimLead, trimTrail) {
+			var s = sec;
+			if (trimLead) s = s.replace(/^\r?\n+/, "");
+			if (trimTrail) s = s.replace(/\r?\n+$/, "");
+			if (!s) return;
+			var lines = s.split("\n");
+			var buf = [];
+			var afterHeading = false;
+			function flush(stripTrail, stripLead) {
+				var chunk = buf.join("\n");
+				buf = [];
+				if (stripLead) chunk = chunk.replace(/^\r?\n+/, "");
+				if (stripTrail) chunk = chunk.replace(/\r?\n+$/, "");
+				if (!chunk) return;
+				appendInline(frag, chunk.replace(/^(\s*)-\s+/gm, "$1• "));
+			}
+			for (var i = 0; i < lines.length; i++) {
+				var hm = /^(#{1,4})\s+(.+?)\s*$/.exec(lines[i]);
+				if (hm) {
+					flush(true, afterHeading);
+					var hd = h("div", { class: "mh" });
+					appendInline(hd, hm[2]);
+					frag.appendChild(hd);
+					afterHeading = true;
+				} else {
+					buf.push(lines[i]);
+				}
+			}
+			flush(false, afterHeading);
 		}
-		while ((m = re.exec(text))) {
-			plain(text.slice(last, m.index));
-			if (m[1] && m[2]) link(m[1], m[2]);
-			else if (m[3]) frag.appendChild(h("strong", { text: m[3] }));
-			else if (m[5]) {
-				plain(m[4]);
-				frag.appendChild(h("em", { text: m[5] }));
-			} else if (m[6]) link(m[6], m[6]);
-			last = m.index + m[0].length;
+		var norm = raw.replace(/\r\n/g, "\n");
+		var fenceRe = /^```([a-zA-Z0-9_+-]*)[ \t]*\n([\s\S]*?)\n```[ \t]*(?:\n|$)/gm;
+		var flast = 0;
+		var fm;
+		var hasFence = false;
+		while ((fm = fenceRe.exec(norm))) {
+			hasFence = true;
+			if (fm.index > flast) appendSection(norm.slice(flast, fm.index), flast > 0, true);
+			frag.appendChild(h("pre", {}, [h("code", { text: fm[2] })]));
+			flast = fm.index + fm[0].length;
 		}
-		plain(text.slice(last));
+		if (flast < norm.length) appendSection(norm.slice(flast), hasFence, false);
 		return frag;
 	}
 	/** Black or white, whichever reads better on the accent. */
@@ -400,6 +458,13 @@ function mailroomChat(c) {
 			".name{font-size:12px;color:var(--muted);margin:0 0 2px 4px;font-weight:500}" +
 			".msg{padding:9px 13px;border-radius:18px;background:var(--soft);white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;max-width:100%}.msg.new{animation:pop .22s cubic-bezier(.2,.8,.2,1)}" +
 			".msg a{color:inherit;text-decoration:underline;text-underline-offset:2px}" +
+			".msg code{font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:.86em;padding:1px 5px;border-radius:5px;background:rgba(127,127,127,.16)}" +
+			".me .msg code{background:rgba(0,0,0,.18)}" +
+			".msg pre{margin:8px 0;padding:10px 12px;border-radius:10px;background:rgba(17,24,39,.06);overflow-x:auto;white-space:pre;word-break:normal;overflow-wrap:normal;font-size:12.5px;line-height:1.45;max-width:100%}" +
+			".root.dark .msg pre{background:rgba(0,0,0,.35)}" +
+			".me .msg pre{background:rgba(0,0,0,.2);color:inherit}" +
+			".msg pre code{background:none;padding:0;font-size:inherit;border-radius:0}" +
+			".msg .mh{font-weight:600;font-size:15px;line-height:1.35;margin:10px 0 4px}.msg .mh:first-child{margin-top:0}" +
 			".me .msg{background:var(--accent);color:var(--on-accent)}" +
 			".grp:not(.me) .msg:not(:last-of-type){border-bottom-left-radius:6px}.grp:not(.me) .msg+.msg,.grp:not(.me) .msg+.file,.grp:not(.me) .file+.msg{border-top-left-radius:6px}" +
 			".me .msg:not(:last-of-type){border-bottom-right-radius:6px}.me .msg+.msg,.me .msg+.file,.me .file+.msg{border-top-right-radius:6px}" +

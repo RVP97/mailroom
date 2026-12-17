@@ -1,8 +1,10 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { AccessError } from "../access";
+import { db, schema } from "../db";
 import { ApiError } from "../errors";
 import { authenticateInbox, type InboxActor, listInboxes } from "../inboxes";
 import { limitKey } from "../rate-limit";
@@ -157,11 +159,20 @@ export async function agentMcpFetch(request: Request): Promise<Response> {
 
 export async function mcpFetch(request: Request, props: McpGrantProps): Promise<Response> {
 	const { isAdminEmail } = await import("../env");
+	const [orgs, person] = await Promise.all([
+		memberships(props.userId),
+		db
+			.select({ name: schema.user.name })
+			.from(schema.user)
+			.where(eq(schema.user.id, props.userId))
+			.get(),
+	]);
 	const ctx: McpContext = {
 		userId: props.userId,
 		email: props.email,
+		name: person?.name?.trim() || null,
 		isAdmin: isAdminEmail(props.email),
-		organizations: await memberships(props.userId),
+		organizations: orgs,
 	};
 	const server = buildServer(ctx);
 	const transport = new WebStandardStreamableHTTPServerTransport({

@@ -42,7 +42,7 @@ import {
 } from "@/functions/inboxes";
 import { errorMessage } from "@/lib/errors";
 import { formatAgo, formatDateTime } from "@/lib/format";
-import { replyParts } from "@/lib/reply-markdown";
+import { inlineReplyParts, type ReplyPart, replyParts } from "@/lib/reply-markdown";
 import { Ph, useSketching } from "@/lib/sketch";
 import { ORG_PARAM, tabHandle } from "@/lib/tab-org";
 import { cn } from "@/lib/utils";
@@ -97,13 +97,26 @@ const dayLabel = (iso: string) => {
 const timeOf = (iso: string) =>
 	new Date(iso).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 
-/** A line's text with its light Markdown (bold, italics, links, "- " lists) shown, safely. */
-function Linked({ text }: { text: string }) {
+/** Render inline parts inside a paragraph or heading. */
+function LinkedParts({ parts, mine }: { parts: ReplyPart[]; mine: boolean }) {
 	return (
 		<>
-			{replyParts(text).map((p, i) => {
+			{parts.map((p, i) => {
 				// The parts of one fixed string: their order is their identity.
 				const key = i;
+				if (p.kind === "code")
+					return (
+						<code
+							key={key}
+							className={cn(
+								"rounded px-1 py-0.5 font-mono text-[0.86em]",
+								mine ? "bg-black/15" : "bg-foreground/10",
+								p.bold && "font-semibold",
+							)}
+						>
+							{p.text}
+						</code>
+					);
 				if (p.kind === "bold")
 					return (
 						<strong
@@ -126,9 +139,45 @@ function Linked({ text }: { text: string }) {
 							{p.text}
 						</a>
 					);
+				if (p.kind === "heading")
+					return (
+						<div
+							key={key}
+							className="mt-2.5 mb-1 first:mt-0 font-semibold text-[15px] leading-snug"
+						>
+							<LinkedParts
+								parts={inlineReplyParts(p.text)}
+								mine={mine}
+							/>
+						</div>
+					);
+				if (p.kind === "codeblock")
+					return (
+						<pre
+							key={key}
+							className={cn(
+								"my-2 overflow-x-auto rounded-lg px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre break-normal [overflow-wrap:normal]",
+								mine
+									? "bg-black/20 text-inherit"
+									: "border border-border/60 bg-background/80 text-foreground",
+							)}
+						>
+							<code>{p.text}</code>
+						</pre>
+					);
 				return p.text;
 			})}
 		</>
+	);
+}
+
+/** A line's text with its Markdown (code blocks, headings, inline code, bold, italics, links, bullets) shown, safely. */
+function Linked({ text, mine = false }: { text: string; mine?: boolean }) {
+	return (
+		<LinkedParts
+			parts={replyParts(text)}
+			mine={mine}
+		/>
 	);
 }
 
@@ -725,7 +774,10 @@ function Bubble({
 						)}
 					>
 						<Ph>
-							<Linked text={l.text} />
+							<Linked
+								text={l.text}
+								mine={mine}
+							/>
 						</Ph>
 					</div>
 				)}

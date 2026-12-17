@@ -2,6 +2,7 @@ import { and, asc, desc, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { refuseFile } from "../lib/file-safety";
 import { maskDigits, maskedSearch, maskHeaders } from "../lib/permissions";
+import { markdownToEmailHtml } from "../lib/reply-markdown";
 import { bareAddress } from "./aws/mime";
 import { db, schema } from "./db";
 import type { ReplyAttachment } from "./db/schema";
@@ -2101,6 +2102,7 @@ export async function sendReply(
 			text: `${text}${quoted}`,
 			html:
 				html ??
+				markdownToEmailHtml(text) ??
 				`<div style="font-family:-apple-system,Segoe UI,Helvetica,Arial,sans-serif;font-size:15px;line-height:1.5;white-space:pre-wrap">${escaped}</div>`,
 			...(sendAt ? { scheduled_at: iso(sendAt) } : {}),
 			...(parent
