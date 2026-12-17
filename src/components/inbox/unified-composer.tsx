@@ -448,6 +448,8 @@ export function UnifiedComposer({
 			const msg = text.trim();
 			clear();
 			onChatSendText(msg);
+			// Keep focus in the composer so rapid chat replies stay seamless on desktop & mobile.
+			requestAnimationFrame(() => box.current?.focus());
 			if (o.resolve) {
 				await updateConversationFn({ data: { id: c.id, status: "resolved" } }).catch(
 					() => {},
@@ -747,17 +749,18 @@ export function UnifiedComposer({
 					<textarea
 						ref={box}
 						aria-label={isNote ? "Internal note" : "Reply"}
-						rows={isChat ? 2 : 3}
+						rows={isChat ? 1 : 3}
+						enterKeyHint={isChat && !isNote ? "send" : undefined}
 						value={text}
 						placeholder={
 							isNote
 								? "Write an internal note… Type @ to mention a teammate."
 								: isChat
-									? "Write a reply… (/ saved replies, # help articles, Enter sends)"
+									? "Write a reply…"
 									: "Write a reply… (/ saved replies, # help articles, ⌘↵ sends)"
 						}
 						className={cn(
-							"field-sizing-content block min-h-[48px] max-h-48 w-full resize-none border-0 bg-transparent px-3 py-2 text-[16px] leading-relaxed text-foreground placeholder:text-faint outline-none focus:outline-none focus-visible:outline-none sm:min-h-[76px] sm:max-h-56 sm:px-3.5 sm:py-2.5 md:text-sm",
+							"field-sizing-content block min-h-[40px] max-h-40 w-full resize-none border-0 bg-transparent px-3 py-2 text-[16px] leading-relaxed text-foreground placeholder:text-faint outline-none focus:outline-none focus-visible:outline-none sm:min-h-[68px] sm:max-h-56 sm:px-3.5 sm:py-2.5 md:text-sm",
 							isNote &&
 								"placeholder:text-amber-800/60 dark:placeholder:text-amber-200/50",
 						)}
@@ -1131,8 +1134,12 @@ export function UnifiedComposer({
 								<Button
 									type="submit"
 									size="sm"
-									className="rounded-r-none"
+									className="pressable h-9 rounded-r-none px-3 sm:h-8"
 									disabled={busy !== null || !text.trim()}
+									onMouseDown={(e) => {
+										// Prevent textarea blur on tap/click so the phone keyboard stays open in live chat.
+										if (isChat) e.preventDefault();
+									}}
 								>
 									{busy === "send" ? (
 										<Spinner />
@@ -1148,7 +1155,7 @@ export function UnifiedComposer({
 										<Button
 											type="button"
 											size="sm"
-											className="rounded-l-none border-l border-primary-foreground/20 px-1.5"
+											className="pressable h-9 rounded-l-none border-l border-primary-foreground/20 px-2 sm:h-8 sm:px-1.5"
 											aria-label="More send options"
 											disabled={busy !== null || !text.trim()}
 										>

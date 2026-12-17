@@ -177,7 +177,7 @@ export const getConversationFn = createServerFn({ method: "GET" })
 			const actor = await personOf(context);
 			// An older link names a received email: its conversation.
 			let id = data.id;
-			const exists = await conversationFor(actor, id).catch(() => null);
+			let exists = await conversationFor(actor, id).catch(() => null);
 			if (!exists) {
 				const m = await db
 					.select({ c: schema.receivedEmails.conversation_id })
@@ -191,24 +191,43 @@ export const getConversationFn = createServerFn({ method: "GET" })
 					.get();
 				if (!m?.c) throw new Response("Conversation not found", { status: 404 });
 				id = m.c;
+				exists = await conversationFor(actor, id);
 			}
-			const conversation = await getConversation(actor, id, { html: true, markRead: true });
-			const [inbox, brands] = await Promise.all([
-				conversation.inbox_id
-					? db
-							.select()
-							.from(schema.inboxes)
-							.where(eq(schema.inboxes.id, conversation.inbox_id))
-							.get()
-					: null,
+			const meta = exists.c;
+			const isChatLike =
+				meta.channel === "chat" ||
+				meta.channel === "whatsapp" ||
+				meta.channel === "telegram";
+			const inboxPromise = meta.inbox_id
+				? db.select().from(schema.inboxes).where(eq(schema.inboxes.id, meta.inbox_id)).get()
+				: Promise.resolve(null);
+			const [
+				conversation,
+				inbox,
+				brands,
+				activity,
+				compose,
+				people,
+				saved,
+				contact,
+				articles,
+				aiRow,
+			] = await Promise.all([
+				getConversation(actor, id, { html: true, markRead: true, prefetched: exists }),
+				inboxPromise,
 				viewScope(context.organizationId).then((v) => v.brands),
-			]);
-			const [activity, compose, people, saved, contact, articles, aiRow] = await Promise.all([
-				inboxActivity({ conversationId: id, limit: 50 }),
-				composeDefaults(actor, id),
-				assignees(context.organizationId, inbox ?? null),
-				listSavedReplies(actor, { inbox: conversation.inbox_id }),
-				contactOf(conversation.brand_id, conversation.contact, id).then((c) =>
+				isChatLike ? Promise.resolve([]) : inboxActivity({ conversationId: id, limit: 50 }),
+				isChatLike
+					? Promise.resolve({
+							from: null,
+							to: meta.contact_address ? [meta.contact_address] : [],
+							subject: meta.subject ?? "",
+							fixed_from: false,
+						})
+					: composeDefaults(actor, id),
+				inboxPromise.then((ib) => assignees(context.organizationId, ib ?? null)),
+				listSavedReplies(actor, { inbox: meta.inbox_id }),
+				contactOf(meta.organization_id, meta.contact_address ?? "", id).then((c) =>
 					c && actor.masked
 						? {
 								...c,
@@ -226,8 +245,8 @@ export const getConversationFn = createServerFn({ method: "GET" })
 				import("@/server/help-center")
 					.then(async (hc) => {
 						const [center, rows] = await Promise.all([
-							hc.helpCenterOf(conversation.brand_id),
-							hc.listArticles([conversation.brand_id], { status: "published" }),
+							hc.helpCenterOf(meta.organization_id),
+							hc.listArticles([meta.organization_id], { status: "published" }),
 						]);
 						return rows.slice(0, 60).map((a) => {
 							const v = hc.articleView(a, center, false);

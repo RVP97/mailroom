@@ -247,7 +247,12 @@
 	}
 	/* Controls answer a tap at once (no double-tap-zoom wait), and a long press doesn't select a
 	   button's label (mobile-native). */
+	html {
+		-webkit-tap-highlight-color: transparent;
+		overscroll-behavior: none;
+	}
 	button,
+	a,
 	[role="button"],
 	[role="tab"],
 	[role="menuitem"],
@@ -260,12 +265,14 @@
 	[role="tab"] {
 		-webkit-user-select: none;
 		user-select: none;
+		-webkit-touch-callout: none;
 	}
 	html.dark {
 		color-scheme: dark;
 	}
 	body {
 		@apply bg-canvas text-sm text-foreground;
+		overscroll-behavior: none;
 		font-feature-settings: "cv11", "ss01", "ss03";
 		font-optical-sizing: auto;
 		-webkit-font-smoothing: antialiased;
@@ -1042,6 +1049,17 @@ html[data-org-depth] [data-app-frame] {
 @media (max-width: 600px) {
 	[data-sonner-toaster] [data-sonner-toast][data-styled="true"] {
 		width: calc(100% - var(--mobile-offset-left) * 2);
+	}
+}
+
+@keyframes chat-pop {
+	from {
+		opacity: 0;
+		transform: translateY(4px) scale(0.985);
+	}
+	to {
+		opacity: 1;
+		transform: none;
 	}
 }
 

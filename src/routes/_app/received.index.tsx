@@ -168,6 +168,52 @@ type Row = Awaited<ReturnType<typeof listConversationsFn>>["data"][number];
 const senderName = (from: string) =>
 	/^(.+?)\s*<[^>]+>$/.exec(from)?.[1]?.replace(/^"|"$/g, "") ?? from;
 
+/** In-memory LRU cache of opened/preloaded conversations so switching chats is instant (0 ms). */
+const CONV_CACHE_MAX = 25;
+const CONV_FRESH_MS = 2_000;
+const convCache = new Map<string, { data: ConversationData; at: number }>();
+const convInFlight = new Map<string, Promise<ConversationData>>();
+
+function cacheKey(orgId: string | undefined, id: string) {
+	return `${orgId ?? ""}:${id}`;
+}
+
+function getCachedConv(orgId: string | undefined, id: string) {
+	const key = cacheKey(orgId, id);
+	const hit = convCache.get(key);
+	if (!hit) return null;
+	// Refresh LRU position
+	convCache.delete(key);
+	convCache.set(key, hit);
+	return hit;
+}
+
+function setCachedConv(orgId: string | undefined, id: string, data: ConversationData) {
+	const key = cacheKey(orgId, id);
+	convCache.delete(key);
+	convCache.set(key, { data, at: Date.now() });
+	if (convCache.size > CONV_CACHE_MAX) {
+		const oldest = convCache.keys().next().value;
+		if (oldest) convCache.delete(oldest);
+	}
+}
+
+function fetchConvDeduped(orgId: string | undefined, id: string): Promise<ConversationData> {
+	const key = cacheKey(orgId, id);
+	const existing = convInFlight.get(key);
+	if (existing) return existing;
+	const p = getConversationFn({ data: { id } })
+		.then((data) => {
+			setCachedConv(orgId, id, data);
+			return data;
+		})
+		.finally(() => {
+			convInFlight.delete(key);
+		});
+	convInFlight.set(key, p);
+	return p;
+}
+
 function InboxSketch() {
 	return (
 		<Sketch
@@ -294,27 +340,63 @@ function InboxWorkspace() {
 	const [checked, setChecked] = useState<Set<string>>(() => new Set());
 	const [bulkBusy, setBulkBusy] = useState(false);
 
-	const loadConversation = useCallback(async (id: string, silent = false) => {
-		if (!id || id.startsWith("sketch-")) return;
-		if (!silent)
-			setActive((prev) => ({
-				id,
-				data: prev.id === id ? prev.data : null,
-				loading: true,
-				error: null,
-			}));
-		try {
-			const data = await getConversationFn({ data: { id } });
-			setActive((prev) =>
-				prev.id === id || !prev.id ? { id, data, loading: false, error: null } : prev,
-			);
-		} catch (error) {
-			const msg = await errorMessage(error);
-			setActive((prev) =>
-				prev.id === id ? { id, data: null, loading: false, error: msg } : prev,
-			);
-		}
-	}, []);
+	const orgId = me.active?.id;
+	const activeRef = useRef(active);
+	activeRef.current = active;
+
+	const preloadConversation = useCallback(
+		(id: string) => {
+			if (!id || id.startsWith("sketch-")) return;
+			if (typeof window !== "undefined" && window.innerWidth < 1024) {
+				void router.preloadRoute({ to: "/received/$id", params: { id } }).catch(() => {});
+				return;
+			}
+			const hit = getCachedConv(orgId, id);
+			if (hit && Date.now() - hit.at < CONV_FRESH_MS) return;
+			void fetchConvDeduped(orgId, id).catch(() => {});
+		},
+		[orgId, router],
+	);
+
+	const loadConversation = useCallback(
+		async (id: string, silent = false) => {
+			if (!id || id.startsWith("sketch-")) return;
+			const hit = getCachedConv(orgId, id);
+			if (hit && !silent) {
+				// Answer immediately from cache; silently refresh in background if stale.
+				setActive({ id, data: hit.data, loading: false, error: null });
+				if (Date.now() - hit.at < CONV_FRESH_MS) return;
+				try {
+					const fresh = await fetchConvDeduped(orgId, id);
+					setActive((prev) =>
+						prev.id === id ? { id, data: fresh, loading: false, error: null } : prev,
+					);
+				} catch {
+					// Keep cached conversation visible on background refresh failure.
+				}
+				return;
+			}
+			if (!silent)
+				setActive((prev) => ({
+					id,
+					data: prev.id === id ? prev.data : null,
+					loading: true,
+					error: null,
+				}));
+			try {
+				const data = await fetchConvDeduped(orgId, id);
+				setActive((prev) =>
+					prev.id === id || !prev.id ? { id, data, loading: false, error: null } : prev,
+				);
+			} catch (error) {
+				const msg = await errorMessage(error);
+				setActive((prev) =>
+					prev.id === id ? { id, data: null, loading: false, error: msg } : prev,
+				);
+			}
+		},
+		[orgId],
+	);
 
 	useEffect(() => {
 		if (sketching || !selectedId || selectedId.startsWith("sketch-")) return;
@@ -323,13 +405,26 @@ function InboxWorkspace() {
 		void loadConversation(selectedId);
 	}, [selectedId, sketching, loadConversation]);
 
+	// Debounce list refreshes triggered by live hub events so rapid chat bursts don't storm D1.
+	const invalidateTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+	useEffect(() => () => clearTimeout(invalidateTimer.current), []);
+
 	// Real-time org inbox hub: refreshes list + active thread and tracks teammate presence!
 	const { connected, viewers, setTyping } = useInboxLive({
 		enabled: !sketching,
 		viewing: selectedId && !selectedId.startsWith("sketch-") ? selectedId : null,
 		onChange: (ev) => {
-			void router.invalidate();
+			clearTimeout(invalidateTimer.current);
+			invalidateTimer.current = setTimeout(() => {
+				void router.invalidate();
+			}, 250);
 			if (selectedId && (!ev.conversation_id || ev.conversation_id === selectedId)) {
+				const curChannel = activeRef.current.data?.conversation.channel;
+				const isActiveChat =
+					curChannel === "chat" || curChannel === "whatsapp" || curChannel === "telegram";
+				// Live chat lines already stream straight into ChatThread over its WebSocket room;
+				// skip re-fetching all 12 conversation queries on every reply/message!
+				if (isActiveChat && (ev.kind === "reply" || ev.kind === "message")) return;
 				void loadConversation(selectedId, true);
 			}
 		},
@@ -1057,7 +1152,7 @@ function InboxWorkspace() {
 				)}
 
 				{/* Scrollable Conversation Rows */}
-				<div className="min-h-0 flex-1 overflow-y-auto">
+				<div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
 					<SketchWhile loading={loading && page.data.length > 0}>
 						{loading && page.data.length === 0 ? (
 							<RowsPending />
@@ -1094,7 +1189,7 @@ function InboxWorkspace() {
 										<li
 											key={r.id}
 											className={cn(
-												"group relative flex items-start gap-2.5 px-3 py-3 transition-colors",
+												"group relative flex items-start gap-2.5 px-3 py-3 transition-colors duration-100 active:bg-muted/80",
 												isSelected
 													? "lg:bg-brand/[0.07] lg:dark:bg-white/[0.06]"
 													: "hover:bg-muted/50",
@@ -1130,6 +1225,9 @@ function InboxWorkspace() {
 											<button
 												type="button"
 												onClick={() => selectRow(r.id)}
+												onPointerEnter={() => preloadConversation(r.id)}
+												onTouchStart={() => preloadConversation(r.id)}
+												onFocus={() => preloadConversation(r.id)}
 												className="min-w-0 flex-1 text-left outline-none"
 											>
 												<div className="flex items-center gap-1.5">

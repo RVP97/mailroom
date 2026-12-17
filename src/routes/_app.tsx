@@ -5,6 +5,7 @@ import {
 	Outlet,
 	redirect,
 	useLocation,
+	useMatch,
 	useRouter,
 	useRouterState,
 } from "@tanstack/react-router";
@@ -190,6 +191,7 @@ function AppLayout() {
 			])
 				void router.preloadRoute({ to: item.to as "/" }).catch(() => {});
 			for (const id of [
+				"/_app/received/$id",
 				"/_app/emails/$id",
 				"/_app/domains/$id",
 				"/_app/logs/$id",
@@ -227,6 +229,9 @@ function AppLayout() {
 /** The dashboard's frame: the menu, the bar on phones, and the page. */
 function Shell({ me, children }: { me: Me; children: ReactNode }) {
 	const switchOrg = useSwitchOrg();
+	// Standalone conversation view (/received/$id) owns its own mobile top bar with Back button,
+	// giving chats +48px of vertical space on phones when the software keyboard is open.
+	const inConversation = Boolean(useMatch({ from: "/_app/received/$id", shouldThrow: false }));
 	const nav = useMemo(
 		() => [
 			...WORKSPACE,
@@ -245,15 +250,18 @@ function Shell({ me, children }: { me: Me; children: ReactNode }) {
 			me={me}
 			onSwitchOrg={switchOrg}
 		>
-			<div className="min-h-svh bg-canvas">
+			<div className="min-h-dvh bg-canvas">
 				<aside className="fixed inset-y-0 left-0 hidden w-60 lg:flex">
 					<SidebarContent me={me} />
 				</aside>
-				<MobileBar me={me} />
+				{!inConversation && <MobileBar me={me} />}
 				<main className="lg:py-2 lg:pr-2 lg:pl-60">
 					<div
 						data-app-frame
-						className="relative min-h-[calc(100svh-3rem)] overflow-x-clip bg-background lg:min-h-[calc(100svh-1rem)] lg:rounded-xl lg:shadow-card"
+						className={cn(
+							"relative overflow-x-clip bg-background lg:min-h-[calc(100svh-1rem)] lg:rounded-xl lg:shadow-card",
+							inConversation ? "min-h-dvh" : "min-h-[calc(100dvh-3rem)]",
+						)}
 					>
 						<NavProgress />
 						<SecurityUpdateBanner me={me} />
@@ -307,7 +315,7 @@ function MobileBar({ me }: { me: Me }) {
 	// biome-ignore lint/correctness/useExhaustiveDependencies: close on navigation
 	useEffect(() => setOpen(false), [pathname]);
 	return (
-		<div className="sticky top-0 z-40 flex h-12 items-center gap-2 border-b bg-canvas/85 px-3 backdrop-blur-md lg:hidden">
+		<div className="sticky top-0 z-40 flex min-h-12 items-center gap-2 border-b bg-canvas/85 px-3 pt-[env(safe-area-inset-top)] backdrop-blur-md lg:hidden">
 			<Button
 				variant="ghost"
 				size="icon"

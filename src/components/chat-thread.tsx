@@ -32,7 +32,6 @@ import { Confirm } from "@/components/confirm";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { Spinner } from "@/components/ui/spinner";
 import { sendChatFileFn } from "@/functions/chat";
 import type { getConversationFn } from "@/functions/inboxes";
 import {
@@ -308,15 +307,23 @@ export function ChatThread({
 	);
 
 	const [lines, setLines] = useState<ChatLine[]>(fromProps);
-	// The page's data came again (after a save, or coming back to it): merged in.
+	const [pending, setPending] = useState<Pending[]>([]);
+	const convIdRef = useRef(c.id);
+	// Reset cleanly when switching chats; merge when fresh server data arrives for the same chat.
 	useEffect(() => {
+		if (convIdRef.current !== c.id) {
+			convIdRef.current = c.id;
+			setLines(fromProps);
+			setPending([]);
+			pinned.current = true;
+			return;
+		}
 		setLines((now) => {
 			const byId = new Map(now.map((l) => [l.id, l]));
 			for (const l of fromProps) byId.set(l.id, l);
 			return [...byId.values()].sort((a, b) => a.at.localeCompare(b.at));
 		});
-	}, [fromProps]);
-	const [pending, setPending] = useState<Pending[]>([]);
+	}, [c.id, fromProps]);
 
 	const markRead = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 	const { live, typing, send } = useRoom(
@@ -381,8 +388,13 @@ export function ChatThread({
 	}, [lines, inbound, notes, pending]);
 
 	const deliver = useCallback(
-		(p: Omit<Pending, "state" | "retry" | "at" | "id">, run: () => Promise<{ id: string }>) => {
+		(
+			p: Omit<Pending, "state" | "retry" | "at" | "id">,
+			run: () => Promise<{ id: string; line?: ChatLine }>,
+		) => {
 			const attempt = () => {
+				// Always scroll the newly sent message into view immediately.
+				pinned.current = true;
 				setPending((now) => {
 					const rest = now.filter((x) => x.client_id !== p.client_id);
 					return [
@@ -392,12 +404,22 @@ export function ChatThread({
 				});
 				run()
 					.then((out) => {
+						if (out.line) {
+							const confirmed = out.line;
+							setLines((now) =>
+								now.some((x) => x.id === confirmed.id)
+									? now
+									: [...now, confirmed].sort((a, b) => a.at.localeCompare(b.at)),
+							);
+							setPending((now) => now.filter((x) => x.client_id !== p.client_id));
+							return;
+						}
 						setPending((now) =>
 							now.map((x) =>
 								x.client_id === p.client_id ? { ...x, id: out.id } : x,
 							),
 						);
-						// No live line: the page's data brings it.
+						// File upload without an inline ChatLine: fall back to router refresh if WS is down.
 						if (!live.connected) void router.invalidate();
 						setTimeout(() => {
 							setPending((now) => now.filter((x) => x.client_id !== p.client_id));
@@ -443,7 +465,25 @@ export function ChatThread({
 				data: { conversation: c.id, text, client_id, ...(draft ? { draft } : {}) },
 			});
 			if (draft) void router.invalidate();
-			return { id: r.id };
+			const line: ChatLine | undefined =
+				"channel" in r && r.channel === "chat" && r.author
+					? {
+							type: "chat",
+							id: r.id,
+							at: r.created_at,
+							author: {
+								type: r.author.type as ChatLine["author"]["type"],
+								id: r.author.id,
+								name: r.author.name,
+							},
+							text: r.text ?? text,
+							files: [],
+							via: "dashboard",
+							sent_by: r.sent_by ?? null,
+							emailed_at: null,
+						}
+					: undefined;
+			return { id: r.id, line };
 		});
 	};
 
@@ -473,7 +513,7 @@ export function ChatThread({
 
 	const body = (
 		<>
-			<div className="flex h-10 shrink-0 items-center gap-2 border-b border-border/70 px-3 text-xs sm:px-4">
+			<div className="flex h-8 shrink-0 items-center gap-2 border-b border-border/70 px-3 text-[11px] sm:h-9 sm:px-4 sm:text-xs">
 				<span
 					className={cn(
 						"size-2 shrink-0 rounded-full",
@@ -488,7 +528,7 @@ export function ChatThread({
 						· replies also email {c.visitor.email}
 					</span>
 				)}
-				<span className="ml-auto shrink-0 text-xs text-muted-foreground">
+				<span className="ml-auto shrink-0 text-[11px] text-muted-foreground sm:text-xs">
 					{sketching ? "" : live.connected ? "Live" : "Connecting…"}
 				</span>
 			</div>
@@ -499,7 +539,7 @@ export function ChatThread({
 					pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
 				}}
 				className={cn(
-					"flex flex-col gap-1 overflow-y-auto px-3 py-3 sm:px-4 sm:py-4",
+					"flex flex-col gap-1 overflow-y-auto overscroll-contain px-3 py-3 sm:px-4 sm:py-4",
 					embedded ? "min-h-0 flex-1" : "h-[min(62vh,640px)] min-h-[360px]",
 				)}
 				aria-live="polite"
@@ -823,18 +863,21 @@ function Bubble({
 
 function PendingBubble({ p }: { p: Pending }) {
 	return (
-		<div className="mt-1 flex flex-row-reverse items-end gap-2">
+		<div className="mt-1 flex flex-row-reverse items-end gap-2 motion-safe:animate-[chat-pop_140ms_var(--ease-out)]">
 			<span className="hidden w-7 shrink-0 sm:inline-block" />
 			<div className="flex max-w-[85%] min-w-0 flex-col items-end gap-1 sm:max-w-[78%]">
 				{p.text && (
 					<div
 						className={cn(
-							"max-w-full rounded-2xl rounded-br-md bg-brand px-3.5 py-2 text-sm leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-brand-foreground",
-							p.state === "sending" && "opacity-70",
+							"max-w-full rounded-2xl rounded-br-md bg-brand px-3.5 py-2 text-sm leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-brand-foreground [&_a]:text-brand-foreground transition-opacity duration-150",
+							p.state === "sending" && "opacity-90",
 							p.state === "failed" && "bg-destructive/90",
 						)}
 					>
-						{p.text}
+						<Linked
+							text={p.text}
+							mine
+						/>
 					</div>
 				)}
 				{p.file &&
@@ -844,7 +887,7 @@ function PendingBubble({ p }: { p: Pending }) {
 							alt={p.file.name}
 							className={cn(
 								"max-h-60 max-w-[min(260px,100%)] rounded-xl border border-border/70 object-cover",
-								p.state === "sending" && "opacity-60",
+								p.state === "sending" && "opacity-75",
 							)}
 						/>
 					) : (
@@ -853,11 +896,9 @@ function PendingBubble({ p }: { p: Pending }) {
 							<span className="min-w-0 truncate">{p.file.name}</span>
 						</span>
 					))}
-				<span className="flex items-center gap-1 px-1 text-[11px] text-muted-foreground">
+				<span className="flex items-center gap-1 px-1 text-[11px] text-muted-foreground tabular-nums">
 					{p.state === "sending" ? (
-						<>
-							<Spinner className="size-3" /> Sending…
-						</>
+						timeOf(p.at)
 					) : (
 						<button
 							type="button"

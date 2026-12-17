@@ -26,25 +26,30 @@ function ConversationSketch() {
 				<ConversationPage />
 			</Sketch>
 		);
-	const listed = listedRow<{ subject: string; contact: string; last_message_at: string }>(
-		"received",
-		params.id,
-	);
+	const listed = listedRow<{
+		channel?: "email" | "chat" | "whatsapp" | "telegram";
+		subject: string;
+		contact: string;
+		snippet?: string | null;
+		last_message_at: string;
+	}>("received", params.id);
 	const at = listed?.last_message_at ?? ago(30);
+	const channel = listed?.channel ?? "email";
+	const isChat = channel === "chat" || channel === "whatsapp" || channel === "telegram";
 	const data: ConversationData = {
 		conversation: {
 			object: "conversation",
 			id: params.id ?? "",
 			brand_id: "",
 			inbox_id: null,
-			channel: "email",
+			channel,
 			subject: listed?.subject ?? "Question about my booking",
 			contact: listed?.contact ?? "guest@example.com",
 			status: "open",
 			unread: false,
 			messages: 1,
 			drafts: 0,
-			snippet: null,
+			snippet: listed?.snippet ?? null,
 			last_message_at: at,
 			last_inbound_at: at,
 			last_reply_at: null,
@@ -62,34 +67,66 @@ function ConversationSketch() {
 			held_at: null,
 			has_more: false,
 			before: null,
-			timeline: [
-				{
-					type: "inbound",
-					id: "sketch",
-					at,
-					unread: false,
-					from: listed?.contact ?? "guest@example.com",
-					to: ["support@example.com"],
-					cc: [],
-					reply_to: [],
-					subject: listed?.subject ?? "Question",
-					message_id: null,
-					text: "Hello, I wanted to ask about my booking for next week.",
-					new_text: "Hello, I wanted to ask about my booking for next week.",
-					quoted: false,
-					attachments: [],
-					spam: false,
-					verdicts: {
-						spam: "PASS",
-						virus: "PASS",
-						spf: "PASS",
-						dkim: "PASS",
-						dmarc: "PASS",
-					},
-					flags: null,
-					held: false,
-				},
-			],
+			...(isChat
+				? {
+						visitor: {
+							name: listed?.contact ?? "Visitor",
+							email: null,
+							page_url: null,
+							seen_at: null,
+							verified: false,
+							user_id: null,
+							attributes: null,
+							context: null,
+						},
+					}
+				: {}),
+			timeline: isChat
+				? [
+						{
+							type: "chat",
+							id: "sketch",
+							at,
+							author: {
+								type: "visitor",
+								id: null,
+								name: listed?.contact ?? "Visitor",
+							},
+							text: listed?.snippet ?? "Hello, I had a quick question.",
+							files: [],
+							via: "widget",
+							sent_by: null,
+							emailed_at: null,
+						},
+					]
+				: [
+						{
+							type: "inbound",
+							id: "sketch",
+							at,
+							unread: false,
+							from: listed?.contact ?? "guest@example.com",
+							to: ["support@example.com"],
+							cc: [],
+							reply_to: [],
+							subject: listed?.subject ?? "Question",
+							message_id: null,
+							text: "Hello, I wanted to ask about my booking for next week.",
+							new_text: "Hello, I wanted to ask about my booking for next week.",
+							quoted: false,
+							attachments: [],
+							spam: false,
+							verdicts: {
+								spam: "PASS",
+								virus: "PASS",
+								spf: "PASS",
+								dkim: "PASS",
+								dmarc: "PASS",
+							},
+							flags: null,
+							held: false,
+						},
+					],
 		},
 		compose: { from: null, to: [], subject: "", fixed_from: false },
 		inbox: null,
@@ -115,6 +152,10 @@ function ConversationPage() {
 	const data = usePage(Route).data;
 	const router = useRouter();
 	const id = data.conversation.id;
+	const isChat =
+		data.conversation.channel === "chat" ||
+		data.conversation.channel === "whatsapp" ||
+		data.conversation.channel === "telegram";
 	useOpened(
 		"conversation-page",
 		useMemo(() => ({ ...data, id, activity: [] }), [data, id]),
@@ -122,7 +163,11 @@ function ConversationPage() {
 	const { viewers, setTyping } = useInboxLive({
 		viewing: id,
 		onChange: (ev) => {
-			if (!ev.conversation_id || ev.conversation_id === id) void router.invalidate();
+			if (ev.conversation_id && ev.conversation_id !== id) return;
+			// Live chat lines stream straight into ChatThread over its room WebSocket;
+			// skip full route loader reloads on every message sent or received.
+			if (isChat && (ev.kind === "reply" || ev.kind === "message")) return;
+			void router.invalidate();
 		},
 	});
 	return (

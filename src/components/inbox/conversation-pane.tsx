@@ -601,11 +601,16 @@ export function ConversationPane({
 		<div
 			className={cn(
 				"flex min-h-0 flex-1 flex-col bg-background",
-				!embedded && "h-[calc(100dvh-3rem)] lg:h-[calc(100svh-1rem)]",
+				!embedded && "h-dvh lg:h-[calc(100svh-1rem)]",
 			)}
 		>
 			{/* Fixed Top Header */}
-			<header className="flex shrink-0 items-center gap-1.5 border-b border-border px-2.5 py-2 sm:gap-2 sm:px-4 sm:py-2.5">
+			<header
+				className={cn(
+					"flex shrink-0 items-center gap-1.5 border-b border-border px-2.5 py-2 sm:gap-2 sm:px-4 sm:py-2.5",
+					!embedded && "pt-[max(0.5rem,env(safe-area-inset-top))] lg:pt-2.5",
+				)}
+			>
 				{!embedded && (
 					<Button
 						variant="ghost"
@@ -944,6 +949,7 @@ export function ConversationPane({
 					{/* Website Chat Thread (interleaved notes + unified sticky composer!) */}
 					{isChat ? (
 						<ChatThread
+							key={c.id}
 							conversation={c}
 							canReply={canReply}
 							embedded

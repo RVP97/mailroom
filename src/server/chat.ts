@@ -1747,6 +1747,18 @@ export async function teamSays(
 		notified_at: x.visitor_email ? null : at,
 		created_at: at,
 	};
+	const readRow = actor.reader
+		? db
+				.insert(schema.conversationReads)
+				.values({ conversation_id: x.id, reader: actor.reader, read_at: at })
+				.onConflictDoUpdate({
+					target: [
+						schema.conversationReads.conversation_id,
+						schema.conversationReads.reader,
+					],
+					set: { read_at: at },
+				})
+		: null;
 	await db.batch([
 		db.insert(cm).values(line).onConflictDoNothing(),
 		db
@@ -1760,6 +1772,7 @@ export async function teamSays(
 				updated_at: at,
 			})
 			.where(eq(c.id, x.id)),
+		...(readRow ? [readRow] : []),
 		...(draft
 			? [
 					db
@@ -1809,55 +1822,54 @@ async function afterTeamLine(
 	draft: typeof schema.conversationReplies.$inferSelect | null,
 	now: number,
 ) {
-	const at = line.created_at;
-	if (actor.reader) {
-		const r = schema.conversationReads;
-		await db
-			.insert(r)
-			.values({ conversation_id: x.id, reader: actor.reader, read_at: at })
-			.onConflictDoUpdate({ target: [r.conversation_id, r.reader], set: { read_at: at } });
-	}
-	const { slaReplied } = await import("./inbox-workflow");
-	await slaReplied(x as never, now);
-	const links = await linkKey(line, now);
-	await pushToRoom(
-		x.id,
-		{ type: "message", message: visitorView(line, links, await facesFor([line])) },
-		{ type: "message", message: teamView(line, links) },
+	const [links, faces, { slaReplied }, { notifyInboxChange }, { inboxEvent }] = await Promise.all(
+		[
+			linkKey(line, now),
+			facesFor([line]),
+			import("./inbox-workflow"),
+			import("./inbox-live"),
+			import("./conversations"),
+		],
 	);
-	await pushToRoom(x.id, { type: "typing", role: "team", on: false });
-	const { notifyInboxChange } = await import("./inbox-live");
-	await notifyInboxChange(x.organization_id, {
-		kind: "reply",
-		conversation_id: x.id,
-		channel: "chat",
-	});
-	await logInbox(actor, {
-		brandId: x.organization_id,
-		inboxId: x.inbox_id,
-		conversationId: x.id,
-		action: "reply.sent",
-		detail: {
-			reply_id: line.id,
+	await Promise.all([
+		pushToRoom(
+			x.id,
+			{ type: "message", message: visitorView(line, links, faces) },
+			{ type: "message", message: teamView(line, links) },
+		),
+		pushToRoom(x.id, { type: "typing", role: "team", on: false }),
+		slaReplied(x as never, now),
+		notifyInboxChange(x.organization_id, {
+			kind: "reply",
+			conversation_id: x.id,
 			channel: "chat",
-			via: m.via,
-			...(draft && draft.author_type === "agent" && actor.type !== "agent"
-				? { approved_draft_of: draft.author_name }
-				: {}),
-		},
-		now,
-	});
-	const { inboxEvent } = await import("./conversations");
-	await inboxEvent(
-		x,
-		"inbox.reply.sent",
-		{
-			reply_id: line.id,
-			channel: "chat",
-			sent_by: { type: actor.type, id: actor.id, name: actor.name },
-		},
-		now,
-	);
+		}),
+		logInbox(actor, {
+			brandId: x.organization_id,
+			inboxId: x.inbox_id,
+			conversationId: x.id,
+			action: "reply.sent",
+			detail: {
+				reply_id: line.id,
+				channel: "chat",
+				via: m.via,
+				...(draft && draft.author_type === "agent" && actor.type !== "agent"
+					? { approved_draft_of: draft.author_name }
+					: {}),
+			},
+			now,
+		}),
+		inboxEvent(
+			x,
+			"inbox.reply.sent",
+			{
+				reply_id: line.id,
+				channel: "chat",
+				sent_by: { type: actor.type, id: actor.id, name: actor.name },
+			},
+			now,
+		),
+	]);
 }
 
 /** The reply in the shape conversations' sendReply answers with. */

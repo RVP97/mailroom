@@ -26,7 +26,16 @@ export const Route = createRootRoute({
 			},
 			{ title: "Mailroom" },
 			{ name: "robots", content: "noindex" },
-			{ name: "theme-color", content: "#0c0c0d" },
+			{
+				name: "theme-color",
+				media: "(prefers-color-scheme: light)",
+				content: "#f7f7f8",
+			},
+			{
+				name: "theme-color",
+				media: "(prefers-color-scheme: dark)",
+				content: "#0c0c0d",
+			},
 			{ name: "apple-mobile-web-app-capable", content: "yes" },
 			{ name: "apple-mobile-web-app-title", content: "Mailroom" },
 		],

@@ -625,10 +625,12 @@ export async function getConversation(
 		now?: number;
 		/** An agent's `text` is each message's new part (without what it quotes) unless this. */
 		full?: boolean;
+		/** Reuse an already-loaded conversation row to skip a duplicate D1 lookup. */
+		prefetched?: Awaited<ReturnType<typeof conversationFor>>;
 	} = {},
 ) {
 	need(actor, "read");
-	const row = await conversationFor(actor, id);
+	const row = o.prefetched ?? (await conversationFor(actor, id));
 	const limit = Math.min(Math.max(o.limit ?? TIMELINE_PAGE, 1), 100);
 	const [allMessages, allReplies] = await Promise.all([
 		db
