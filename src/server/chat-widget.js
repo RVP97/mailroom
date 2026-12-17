@@ -2147,6 +2147,18 @@ function mailroomChat(c) {
 		tabNews.classList.remove("on");
 		renderHelpList("");
 	}
+	function emitNews() {
+		try {
+			window.dispatchEvent(
+				new CustomEvent("mailroom-chat:news", {
+					detail: {
+						count: newsCache ? newsCache.length : 0,
+						unseen: newsDot.style.display !== "none",
+					},
+				}),
+			);
+		} catch (_) {}
+	}
 	function showNewsTab() {
 		hideHistory();
 		panel.classList.add("helpm");
@@ -2159,6 +2171,7 @@ function mailroomChat(c) {
 				localStorage.setItem(newsSeenKey, newsCache[0].id);
 			} catch (_) {}
 		}
+		emitNews();
 		renderNewsList();
 	}
 	function loadUpdates() {
@@ -2181,7 +2194,11 @@ function mailroomChat(c) {
 						head.parentNode.insertBefore(banner, head.nextSibling);
 				}
 				var rows = (r && r.updates) || [];
-				if (!rows.length) return;
+				if (!rows.length) {
+					newsCache = [];
+					emitNews();
+					return;
+				}
 				newsCache = rows;
 				tabNews.style.display = "";
 				panel.classList.add("hashelp");
@@ -2191,6 +2208,7 @@ function mailroomChat(c) {
 				} catch (_) {
 					newsDot.style.display = "inline-block";
 				}
+				emitNews();
 			})
 			.catch(() => {});
 	}
@@ -3718,6 +3736,14 @@ function mailroomChat(c) {
 
 	window.MailroomChat = {
 		open: openPanel,
+		openNews: () => {
+			openPanel();
+			showNewsTab();
+		},
+		news: () => ({
+			count: newsCache ? newsCache.length : 0,
+			unseen: newsDot.style.display !== "none",
+		}),
 		close: closePanel,
 		toggle: toggle,
 		/** Who the visitor is: { token } signed by the website's server (verified), or

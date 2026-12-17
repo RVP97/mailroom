@@ -373,7 +373,9 @@ describe("platform expansion", () => {
 				.padEnd(24, "a")
 				.slice(0, 24)}`;
 			const inboxId = `inb_${uid()}`;
+			const nlId = `nl_${uid()}`;
 			const bcId = `bc_${uid()}`;
+			const promoId = `bc_promo_${uid()}`;
 			const now = iso();
 
 			await db.insert(schema.inboxes).values({
@@ -384,20 +386,46 @@ describe("platform expansion", () => {
 				created_at: now,
 				updated_at: now,
 			});
+			await db.insert(schema.newsletters).values({
+				id: nlId,
+				organization_id: org.id,
+				name: "Changelog",
+				slug: `changelog-${uid()}`,
+				from: `hi@${org.domain}`,
+				public: true,
+				created_at: now,
+				updated_at: now,
+			});
 			await db.insert(schema.chatWidgets).values({
 				inbox_id: inboxId,
 				organization_id: org.id,
 				public_key: widgetKey,
 				enabled: true,
 				origins: ["mail.test"],
-				design: { title: "Support" },
+				design: { title: "Support", newsletter_id: nlId },
 				notify: [],
+				created_at: now,
+				updated_at: now,
+			});
+			// A one-off sales promo (newsletter_id: null) must NEVER leak into widget updates.
+			await db.insert(schema.broadcasts).values({
+				id: promoId,
+				organization_id: org.id,
+				name: "15% Promo",
+				from: `hi@${org.domain}`,
+				subject: "15% off first month",
+				preview_text: "Promo email",
+				html: "<p>Promo</p>",
+				status: "sent",
+				web: true,
+				completed_at: now,
 				created_at: now,
 				updated_at: now,
 			});
 			await db.insert(schema.broadcasts).values({
 				id: bcId,
 				organization_id: org.id,
+				newsletter_id: nlId,
 				name: "Spring Launch",
 				from: `hi@${org.domain}`,
 				subject: "Introducing B2B Companies",
