@@ -68,6 +68,18 @@ describe("reply Markdown in chat bubbles", () => {
 	it("the widget parses with the same rules", () => {
 		expect(widgetSource).toContain(`/${REPLY_PARTS.source}/gm;`);
 	});
+
+	it("translates every T(...) label in the widget to Spanish", () => {
+		const esBlock = widgetSource.slice(
+			widgetSource.indexOf("var ES = {"),
+			widgetSource.indexOf("var ES_ERRORS = {"),
+		);
+		const keys = [...new Set([...widgetSource.matchAll(/\bT\("([^"]+)"\)/g)].map((m) => m[1]))];
+		const missing = keys.filter(
+			(k) => !esBlock.includes(`${JSON.stringify(k)}:`) && !esBlock.includes(`\t\t${k}:`),
+		);
+		expect(missing).toEqual([]);
+	});
 });
 
 describe("reply Markdown in emails", () => {

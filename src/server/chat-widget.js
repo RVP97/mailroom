@@ -120,6 +120,13 @@ function mailroomChat(c) {
 		"No articles found": "No se encontraron artículos",
 		"Open full page": "Abrir página completa",
 		"Still need help? Send us a message": "¿Aún necesita ayuda? Escríbanos",
+		News: "Novedades",
+		"What’s new": "Novedades",
+		"No updates yet.": "Aún no hay novedades.",
+		investigating: "Investigando",
+		identified: "Identificado",
+		monitoring: "Monitoreando",
+		resolved: "Resuelto",
 	};
 	/** The server's errors, by code (its messages are in English). */
 	var ES_ERRORS = {
@@ -2168,7 +2175,7 @@ function mailroomChat(c) {
 							rel: "noopener noreferrer",
 							style: "display:block;padding:8px 14px;background:#f59e0b;color:#111;font-size:12.5px;font-weight:600;text-decoration:none;border-bottom:1px solid rgba(0,0,0,.08)",
 						},
-						["⚠ " + inc.title + " (" + inc.status + ") ↗"],
+						["⚠ " + inc.title + " (" + T(inc.status) + ") ↗"],
 					);
 					if (head && head.parentNode)
 						head.parentNode.insertBefore(banner, head.nextSibling);
@@ -2240,7 +2247,7 @@ function mailroomChat(c) {
 		rows.forEach((u) => {
 			var reactedKey = STORE + ":react:" + u.id;
 			var dateStr = u.published_at
-				? new Date(u.published_at).toLocaleDateString(undefined, {
+				? new Date(u.published_at).toLocaleDateString(LANG === "es" ? "es" : undefined, {
 						month: "short",
 						day: "numeric",
 					})
