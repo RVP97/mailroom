@@ -607,8 +607,10 @@ function NoOrganization({ isAdmin, email }: { isAdmin: boolean; email: string })
  */
 function AppPending() {
 	// The cookie on the server, the browser's copy in it: both draw the same menu (no hydration
-	// mismatch).
-	const me = useMemo(() => frameMe() ?? STAND_IN_ME, []);
+	// mismatch). Signed-out visitors and bots have neither: start blank instead of server-rendering
+	// the dashboard shell and Overview skeleton.
+	const me = useMemo(() => frameMe(), []);
+	if (!me) return null;
 	return (
 		<MeStandIn.Provider value={me}>
 			<Sketch>
@@ -661,27 +663,6 @@ export function FirstPaint() {
 		</MeStandIn.Provider>
 	);
 }
-
-const STAND_IN_ME: Me = {
-	pausedDomains: [],
-	inboxUnread: 0,
-	user: { id: "", email: "someone@example.com", name: "Someone" },
-	isAdmin: false,
-	organizations: [
-		{ id: "", name: "Organization", slug: "", handle: null, role: "owner", logo: null },
-	],
-	active: {
-		id: "",
-		name: "Organization",
-		slug: "",
-		handle: null,
-		role: "owner",
-		roleName: "Owner",
-		logo: null,
-		access: { owner: true, all: true, permissions: [] },
-	},
-	brands: [],
-};
 
 export function CenteredShell({ children }: { children: ReactNode }) {
 	return (
