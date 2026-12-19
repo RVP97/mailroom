@@ -25,17 +25,28 @@ export function shiftDates(sqlite: Database, builtAt: number, now = Date.now()) 
 			const type = String(col[2]).toUpperCase();
 			const c = `"${name}"`;
 			if (type.includes("TEXT") || type === "") {
+				// Two-pass shift avoids row-by-row UNIQUE / PRIMARY KEY collisions
+				// (e.g. daily_stats(organization_id, day)) when shifting forward >= 1 day.
+				const sentinel = "__mr_shift__";
 				sqlite.run(
-					`UPDATE "${t}" SET ${c} = CASE
+					`UPDATE "${t}" SET ${c} = '${sentinel}' || CASE
 						WHEN ${c} GLOB ${isoGlob} THEN strftime('%Y-%m-%dT%H:%M:%fZ', ${c}, '+${days} days')
 						WHEN ${c} GLOB ${dayGlob} THEN date(${c}, '+${days} days')
 						ELSE ${c} END
 					WHERE ${c} GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'`,
 				);
-			} else if (type.includes("INT") && /(_at|At|expires|day)$/i.test(name)) {
 				sqlite.run(
-					`UPDATE "${t}" SET ${c} = ${c} + ${days * 86_400_000}
+					`UPDATE "${t}" SET ${c} = substr(${c}, ${sentinel.length + 1}) WHERE ${c} LIKE '${sentinel}%'`,
+				);
+			} else if (type.includes("INT") && /(_at|At|expires|day)$/i.test(name)) {
+				const delta = days * 86_400_000;
+				sqlite.run(
+					`UPDATE "${t}" SET ${c} = -(${c} + ${delta})
 					WHERE ${c} BETWEEN 1000000000000 AND 9000000000000`,
+				);
+				sqlite.run(
+					`UPDATE "${t}" SET ${c} = -${c}
+					WHERE ${c} BETWEEN ${-(9_000_000_000_000 + delta)} AND ${-(1_000_000_000_000 + delta)}`,
 				);
 			}
 		}
