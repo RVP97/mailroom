@@ -211,6 +211,31 @@ describe("agent inboxes", () => {
 	});
 });
 
+describe("forwarded to the Mailroom address", () => {
+	it("reaches the brand's inbox of that name on its own domain, when there is just one", async () => {
+		const { org, support } = await setUp();
+		const fake = fakeAws();
+		const to = [`${org.slug}+support@in.mailroom.test`];
+		expect(
+			(
+				await arrive(
+					fake,
+					mail({ to: [`support@${org.domain}`], id: `f-${uid()}@guest.test` }),
+					to,
+				)
+			).result,
+		).toBe("applied");
+		expect(await conversationsOf(support.id)).toHaveLength(1);
+		const stray = [`${org.slug}+nobody@in.mailroom.test`];
+		await arrive(fake, mail({ to: stray, id: `n-${uid()}@guest.test` }), stray);
+		const rows = await db
+			.select()
+			.from(schema.receivedEmails)
+			.where(eq(schema.receivedEmails.organization_id, org.id));
+		expect(rows.map((r) => r.inbox_id).sort()).toEqual([support.id, null].sort());
+	});
+});
+
 describe("credentials", () => {
 	it("are read-only by default and reach only their inbox", async () => {
 		const { support, invoices } = await setUp();

@@ -341,7 +341,12 @@ export const inboxView = (i: Inbox) => ({
 	updated_at: i.updated_at,
 });
 
-/** The inbox a message to `to` is for, among the brand's: support+tag@ is support@'s. */
+/**
+ * The inbox a message to `to` is for, among the brand's: support+tag@ is support@'s. On the
+ * Mailroom domain, slug+support@ also reaches the brand's one inbox named support@ on its own
+ * domain, so mail can be forwarded to it from where its own address can't be reached (Cloudflare
+ * Email Routing won't forward to an address in its own zone).
+ */
 export function inboxOf(list: Pick<Inbox, "id" | "address">[], to: string) {
 	const a = lower(to);
 	const [local = "", host = ""] = [
@@ -352,7 +357,10 @@ export function inboxOf(list: Pick<Inbox, "id" | "address">[], to: string) {
 	// slug+local(+tag)@INBOUND_DOMAIN, or local(+tag)@host.
 	const parts = local.split("+");
 	const base = mailroom ? parts.slice(0, 2).join("+") : parts[0];
-	return list.find((i) => i.address === `${base}@${host}`) ?? null;
+	const exact = list.find((i) => i.address === `${base}@${host}`);
+	if (exact || !mailroom || !parts[1]) return exact ?? null;
+	const named = list.filter((i) => i.address.startsWith(`${parts[1]}@`));
+	return named.length === 1 ? (named[0] ?? null) : null;
 }
 
 export async function brandInboxes(brandId: string) {
