@@ -185,7 +185,7 @@ describe("sending limits", () => {
 });
 
 describe("sending limits' defaults", () => {
-	it("only alert, for both kinds", () => {
-		expect(DEFAULT_LIMITS.actions).toEqual({ transactional: "alert", marketing: "alert" });
+	it("pause marketing and only alert for transactional", () => {
+		expect(DEFAULT_LIMITS.actions).toEqual({ transactional: "alert", marketing: "pause" });
 	});
 });

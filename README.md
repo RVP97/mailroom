@@ -93,8 +93,8 @@ An organization that should be fully apart can optionally use its own SES accoun
   Mailroom warns and acts, under SES's own review (5% / 0.1%) and pause (10% / 0.5%) levels. Each
   brand's transactional and marketing domains are judged apart over 7 days; crossing a level emails
   the organization's owners and admins, and at the act level Mailroom can also pause those domains
-  (off by default: it only alerts until an admin picks "Alert and pause"). Each organization can
-  have its own action.
+  (by default it pauses marketing domains and only alerts for transactional ones; an admin can
+  change either). Each organization can have its own action.
 - **Rate limits** on the API: 100 requests per 10 seconds per API key, so a leaked key can't take
   the whole account's sending.
 - **Suppressions**: hard bounces and complaints are suppressed automatically; misspelled domains

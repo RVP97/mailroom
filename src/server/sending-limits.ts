@@ -9,8 +9,8 @@ import { lastDays } from "./time";
  * rates at which Mailroom warns an organization, and the rates at which it acts, judged over the
  * last WINDOW_DAYS once a stream sent `min_sent` emails. Each brand's transactional and marketing
  * domains are judged apart (they're separate SES tenants), and each kind has a default action at
- * the "act" level: alert only, or alert and pause those domains. An organization can override the
- * action (organization_settings). Mailroom's defaults sit under SES's own review (5% bounces,
+ * the "act" level: alert only, or alert and pause those domains (marketing pauses by default,
+ * transactional only alerts). An organization can override the action (organization_settings). Mailroom's defaults sit under SES's own review (5% bounces,
  * 0.1% complaints) and pause (10%, 0.5%) levels, so it acts before SES does.
  */
 
@@ -41,7 +41,8 @@ export const DEFAULT_LIMITS: SendingLimits = {
 	bounce: { warning: 0.03, danger: 0.08 },
 	complaint: { warning: 0.0008, danger: 0.003 },
 	soft_bounce_warning: 0.1,
-	actions: { transactional: "alert", marketing: "alert" },
+	// Marketing pauses: a list gone bad there shouldn't get SES to pause the brand's receipts.
+	actions: { transactional: "alert", marketing: "pause" },
 };
 
 export async function getSendingLimits(): Promise<SendingLimits> {
