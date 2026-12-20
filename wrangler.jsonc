@@ -56,8 +56,9 @@
 			"simple": { "limit": 5, "period": 60 }
 		}
 	],
-	// Received emails, whole (src/server/inbound.ts): SES drops each in S3, Mailroom moves it here.
-	"r2_buckets": [{ "binding": "INBOUND", "bucket_name": "mailroom-inbound" }],
+	// R2 (received emails, uploads, the archive): not listed here, so deploying doesn't need R2.
+	// `bun run deploy` binds INBOUND → mailroom-inbound when the account has R2
+	// (scripts/r2-binding.mjs); an "r2_buckets" here or in MAILROOM_WRANGLER_CONFIG is used as is.
 	// Cloudflare's Email Sending (Workers Paid), for the platform's own emails.
 	"send_email": [{ "name": "SYSTEM_EMAIL" }],
 	// Every minute: scheduled emails, webhook retries; once a day: clean-up (src/server/cron.ts).

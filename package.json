@@ -53,7 +53,7 @@
 		"dev": "vite dev --port 3000",
 		"build": "node scripts/check-org-urls.mjs && vite build && node scripts/sentry-upload.mjs prepare",
 		"preview": "vite preview",
-		"deploy": "node scripts/deployment-config.mjs && node scripts/check-org-urls.mjs && vite build && node scripts/sentry-upload.mjs prepare && wrangler d1 migrations apply DB --remote && wrangler deploy && node scripts/sentry-upload.mjs upload",
+		"deploy": "node scripts/deployment-config.mjs && node scripts/check-org-urls.mjs && vite build && node scripts/sentry-upload.mjs prepare && node scripts/r2-binding.mjs && wrangler d1 migrations apply DB --remote && wrangler deploy && node scripts/sentry-upload.mjs upload",
 		"cf-typegen": "wrangler types --strict-vars=false",
 		"typecheck": "tsc --noEmit",
 		"db:generate": "drizzle-kit generate",

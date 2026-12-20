@@ -49,10 +49,16 @@ export default defineConfig(({ command }) => ({
 	plugins: [
 		cloudflare({
 			viteEnvironment: { name: "ssr" },
-			// Dev: auth runs on the local URL; builds keep wrangler.jsonc's.
+			// Dev: auth runs on the local URL, and a local INBOUND bucket (deploys bind it only where
+			// the account has R2: scripts/r2-binding.mjs). Builds keep wrangler.jsonc's.
 			config:
 				command === "serve"
-					? { vars: { BETTER_AUTH_URL: `http://localhost:${process.env.PORT || 3000}` } }
+					? {
+							vars: {
+								BETTER_AUTH_URL: `http://localhost:${process.env.PORT || 3000}`,
+							},
+							r2_buckets: [{ binding: "INBOUND", bucket_name: "mailroom-inbound" }],
+						}
 					: undefined,
 		}),
 		tailwindcss(),
