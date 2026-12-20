@@ -321,6 +321,25 @@ Cloudflare, then sign in and finish in Mailroom's own pages.
 | The DNS records for each domain (DKIM, MAIL FROM, DMARC, MX for receiving) | You, at your DNS host. Mailroom lists them, checks them, and adds them in one click only where the host supports Domain Connect |
 | Leave the SES sandbox | AWS, after your request. Until then you can only send to addresses verified in SES |
 
+**Just sending.** If you only want the email API (a self-hosted Resend), skip everything else.
+The inbox, chat, newsletters, status pages and the rest need no setup: they stay empty until
+someone uses them. What you need:
+
+| Step | Keep or skip |
+| --- | --- |
+| [1. Amazon SES](#1-amazon-ses): production access, IAM user, access key | Keep. The policy only needs the `MailroomSes` and `MailroomEvents` statements; skip `MailroomInbound`, the `MailroomSmtp…` ones, `MailroomCosts` and step 5 |
+| [2. Cloudflare](#2-cloudflare) | Keep. The R2 bucket is optional (below) |
+| [3. First sign-in](#3-first-sign-in): **Set up events**, **Set up sending**, **Add domain**, **API keys** | Keep all four. **Set up events** is what turns *sent* into *delivered* or *bounced* and suppresses bad addresses, so SES doesn't pause your account over repeated bounces |
+| `SYSTEM_FROM` (step 3.6) | Optional. Without it, sign-in codes are in the Worker's logs; add a passkey once and you won't need them |
+| [Optional extras](#optional-extras), [Receiving](#receiving), `INBOUND_DOMAIN` | Skip |
+
+**Without R2.** The R2 bucket holds received emails, uploaded images and files, and the
+long-term archive. Without it those stay off, with a message where you'd turn them on, and
+sending works the same. The Deploy button always creates the bucket, so it needs R2 enabled on the account. From a
+terminal, skip `wrangler r2 bucket create` and remove `r2_buckets` from `wrangler.jsonc`, or put
+`"r2_buckets": []` in [`MAILROOM_WRANGLER_CONFIG`](#2-cloudflare). Bind it later to turn those
+features on.
+
 ### 1. Amazon SES
 
 1. **Pick a region** for SES (say `us-east-1` or `eu-west-1`) and stay in it in the AWS console.
