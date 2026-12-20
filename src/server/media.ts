@@ -24,7 +24,10 @@ const BY_EXT = Object.fromEntries(Object.entries(TYPES).map(([t, v]) => [v.ext, 
 
 const bucket = () => {
 	const b = cfg().INBOUND;
-	if (!b) throw validation("Image uploads need the INBOUND R2 bucket bound.");
+	if (!b)
+		throw validation(
+			"Image uploads need R2. Turn on R2 in the Cloudflare dashboard, then deploy again: each deploy binds the INBOUND bucket once R2 is on.",
+		);
 	return b;
 };
 

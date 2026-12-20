@@ -1600,7 +1600,10 @@ async function prepareFiles(
 				});
 			} else {
 				const bucket = files();
-				if (!bucket) throw validation("Attachments need the INBOUND R2 bucket");
+				if (!bucket)
+					throw validation(
+						"Attachments need R2. Turn on R2 in the Cloudflare dashboard, then deploy again: each deploy binds the INBOUND bucket once R2 is on.",
+					);
 				const id = crypto.randomUUID();
 				const key = `reply-files/${x.id}/${id}`;
 				const bytes = Uint8Array.from(atob(f.content), (ch) => ch.charCodeAt(0));

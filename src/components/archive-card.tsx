@@ -61,7 +61,7 @@ export function ArchiveCard({ canManage }: { canManage: boolean }) {
 				<CardTitle>Archive</CardTitle>
 				<CardDescription>
 					{data && !data.available
-						? "Needs an R2 bucket: bind ARCHIVE (or INBOUND) to the Worker. Until then, emails past retention are deleted."
+						? "Needs R2: turn on R2 in the Cloudflare dashboard, then deploy again (or bind ARCHIVE to the Worker). Until then, emails past retention are deleted."
 						: `When it's on, emails past retention (content after ${data?.retention.bodies ?? 7} days, emails and their events after ${data?.retention.emails ?? 90}, received emails after ${data?.retention.received ?? 30}) move to R2 as gzip NDJSON by brand and day instead of being deleted. When it's off, they're deleted.`}
 				</CardDescription>
 				{data?.available ? (

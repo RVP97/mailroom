@@ -331,7 +331,7 @@ function Admin() {
 					>
 						{receiving.storage
 							? "The INBOUND binding is there."
-							: "Add the INBOUND R2 binding in wrangler.jsonc and deploy."}
+							: "Turn on R2 in the Cloudflare dashboard, then deploy again. Each deploy binds the INBOUND bucket once R2 is on."}
 					</Step>
 					<Step
 						n={3}

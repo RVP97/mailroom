@@ -103,7 +103,10 @@ const domainOfAddress = (a: string) => lower(a.split("@").pop() ?? "");
  * Mailroom address domain. Each step tolerates being run again. */
 export async function setUpReceiving() {
 	if (!awsConfigured()) throw validation("Set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY first");
-	if (!r2()) throw validation("Add the INBOUND R2 bucket binding to wrangler.jsonc first");
+	if (!r2())
+		throw validation(
+			"Receiving needs R2. Turn on R2 in the Cloudflare dashboard, then deploy again: each deploy binds the INBOUND bucket once R2 is on.",
+		);
 	const topicArn = await getSetting("sns_topic_arn");
 	if (!topicArn) throw validation("Set up events first: receiving uses the same SNS topic");
 	const a = aws();
@@ -194,7 +197,10 @@ async function placeFor(brandId: string, o: { create?: boolean } = {}): Promise<
 			topicArn: own.topicArn,
 		};
 	if (!o.create || !own.topicArn) return null;
-	if (!r2()) throw validation("Add the INBOUND R2 bucket binding to wrangler.jsonc first");
+	if (!r2())
+		throw validation(
+			"Receiving needs R2. Turn on R2 in the Cloudflare dashboard, then deploy again: each deploy binds the INBOUND bucket once R2 is on.",
+		);
 	const a = own.aws;
 	const bucket = bucketName(own.accountId, own.region);
 	await setUpBucket(a, bucket, own.accountId);
