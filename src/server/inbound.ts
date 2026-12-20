@@ -597,7 +597,7 @@ export interface SesReceipt {
 	};
 }
 
-interface Owner {
+export interface Owner {
 	brandId: string;
 	domainId: string | null;
 	recipients: string[];
@@ -684,38 +684,47 @@ const attachmentsOf = (email: Email | null): ReceivedAttachment[] =>
 
 export type ReceiveResult = "applied" | "duplicate" | "ignored" | "retry";
 
+/** What the receiver found: each check's result (PASS, FAIL, GRAY…), null when not made. */
+export interface Verdicts {
+	spam: string | null;
+	virus: string | null;
+	spf: string | null;
+	dkim: string | null;
+	dmarc: string | null;
+}
+
+/** A message as it arrived, from SES's drop box or the API (`POST /emails/receiving`). */
+export interface Arrival {
+	/** The receiver's id of the message: delivered again with it, it's a duplicate. */
+	id: string;
+	/** The envelope recipients: the brands whose addresses they are get it. */
+	recipients: string[];
+	/** Which of those brands' addresses may take it; all, when left out. */
+	owns?: (o: Owner) => boolean;
+	verdicts: Verdicts;
+	/** When it was received (ISO). */
+	at: string;
+	/** The envelope sender, and the headers the receiver read: for a message that won't parse. */
+	source?: string;
+	headers?: NonNullable<SesReceipt["mail"]>["commonHeaders"];
+	/** The whole message (RFC 822), read only once it's known to be wanted. */
+	read: () => Promise<Uint8Array>;
+}
+
 /**
- * One received message: copied from S3 to R2 for each brand it was for, recorded and sent to
- * webhooks, then deleted from S3. Something passing (S3, R2) answers "retry", so SNS delivers it
- * again; a message already recorded is only cleaned up.
+ * One received message: copied to R2 for each brand (and agent inbox) it was for, recorded,
+ * threaded, put through the brand's rules and sent to webhooks. Something passing (reading it,
+ * R2) answers "retry"; a message already recorded answers "duplicate".
  */
-export async function receiveSes(
-	e: SesReceipt,
-	now = Date.now(),
-	o: { own?: OrgAwsRow } = {},
-): Promise<ReceiveResult> {
-	const action = e.receipt?.action;
-	const sesId = e.mail?.messageId;
-	if (action?.type !== "S3" || !action.bucketName || !action.objectKey || !sesId)
-		return "ignored";
-	// From an organization's own account: its drop box, its keys, and only its brands' domains.
-	const bucket = o.own ? o.own.inbound_bucket : await getSetting("inbound_bucket");
-	if (!bucket || action.bucketName !== bucket) return "ignored";
-	const a = o.own ? (await toAccount(o.own)).aws : aws();
+export async function receiveMessage(m: Arrival, now = Date.now()): Promise<ReceiveResult> {
 	const store = r2();
 	if (!store) {
 		console.error("inbound: no INBOUND R2 binding; the message stays in S3 for a day");
 		return "retry";
 	}
-	const allowed = o.own ? await brandsOfOrganization(o.own.organization_id) : null;
-	const owners = (await ownersOf(e.receipt?.recipients ?? e.mail?.destination ?? [])).filter(
-		(x) => !allowed || (x.domainId && allowed.includes(x.brandId)),
-	);
+	const owners = (await ownersOf(m.recipients)).filter((x) => !m.owns || m.owns(x));
 	// A virus, or nobody's address: nothing is kept.
-	if (!owners.length || e.receipt?.virusVerdict?.status === "FAIL") {
-		await deleteObject(a, action.bucketName, action.objectKey).catch(() => {});
-		return "ignored";
-	}
+	if (!owners.length || m.verdicts.virus === "FAIL") return "ignored";
 	// Each agent inbox it came to gets its own copy; the brand's other addresses share one.
 	const targets: (Owner & { inboxId: string | null })[] = [];
 	for (const o of owners) {
@@ -733,22 +742,19 @@ export async function receiveSes(
 			inbox_id: schema.receivedEmails.inbox_id,
 		})
 		.from(schema.receivedEmails)
-		.where(eq(schema.receivedEmails.ses_message_id, sesId));
+		.where(eq(schema.receivedEmails.ses_message_id, m.id));
 	const fresh = targets.filter(
 		(o) =>
 			!known.some(
 				(k) => k.organization_id === o.brandId && (k.inbox_id ?? null) === o.inboxId,
 			),
 	);
-	if (!fresh.length) {
-		await deleteObject(a, action.bucketName, action.objectKey).catch(() => {});
-		return "duplicate";
-	}
+	if (!fresh.length) return "duplicate";
 	let bytes: Uint8Array;
 	try {
-		bytes = await getObject(a, action.bucketName, action.objectKey);
+		bytes = await m.read();
 	} catch (error) {
-		console.error("inbound: message not read from S3", error);
+		console.error("inbound: message not read", error);
 		return "retry";
 	}
 	let parsed: Email | null = null;
@@ -757,13 +763,12 @@ export async function receiveSes(
 	} catch (error) {
 		console.error("inbound: message not parsed", error);
 	}
-	const h = e.mail?.commonHeaders ?? {};
-	const at = e.receipt?.timestamp ?? e.mail?.timestamp ?? iso(now);
+	const h = m.headers ?? {};
+	const at = m.at;
 	const attachments = attachmentsOf(parsed);
-	const verdict = (v: Verdict | undefined) => v?.status ?? null;
 	const cc = parsed ? formatAddresses(parsed.cc) : (h.cc ?? []);
 	let applied = false;
-	const from = formatAddress(parsed?.from)[0] ?? h.from?.[0] ?? e.mail?.source ?? "";
+	const from = formatAddress(parsed?.from)[0] ?? h.from?.[0] ?? m.source ?? "";
 	const subject = (parsed?.subject ?? h.subject ?? "").slice(0, 998);
 	const replyTo = parsed?.replyTo?.length ? formatAddresses(parsed.replyTo) : null;
 	const references = parsed?.references ? referenceIds(parsed.references).join(" ") : null;
@@ -780,10 +785,10 @@ export async function receiveSes(
 				inboxId: o.inboxId,
 				recipients: o.recipients,
 				from,
-				sesId,
-				dkim: verdict(e.receipt?.dkimVerdict),
-				dmarc: verdict(e.receipt?.dmarcVerdict),
-				spf: verdict(e.receipt?.spfVerdict),
+				sesId: m.id,
+				dkim: m.verdicts.dkim,
+				dmarc: m.verdicts.dmarc,
+				spf: m.verdicts.spf,
 				parsed,
 				now,
 			}).catch((error) => {
@@ -828,11 +833,11 @@ export async function receiveSes(
 		// Spam, phishing or prompt injection: agents may have it held from them.
 		const flags = assess({
 			from,
-			spam: verdict(e.receipt?.spamVerdict),
-			virus: verdict(e.receipt?.virusVerdict),
-			spf: verdict(e.receipt?.spfVerdict),
-			dkim: verdict(e.receipt?.dkimVerdict),
-			dmarc: verdict(e.receipt?.dmarcVerdict),
+			spam: m.verdicts.spam,
+			virus: m.verdicts.virus,
+			spf: m.verdicts.spf,
+			dkim: m.verdicts.dkim,
+			dmarc: m.verdicts.dmarc,
 			text: parsed?.text ?? null,
 			html: typeof parsed?.html === "string" ? parsed.html : null,
 			own: await ownDomains(o.brandId),
@@ -841,7 +846,7 @@ export async function receiveSes(
 			id,
 			organization_id: o.brandId,
 			domain_id: o.domainId,
-			ses_message_id: sesId,
+			ses_message_id: m.id,
 			message_id: parsed?.messageId ?? h.messageId ?? null,
 			in_reply_to: parsed?.inReplyTo ?? null,
 			from,
@@ -852,11 +857,11 @@ export async function receiveSes(
 			recipients: o.recipients,
 			size: bytes.byteLength,
 			attachments,
-			spam: verdict(e.receipt?.spamVerdict),
-			virus: verdict(e.receipt?.virusVerdict),
-			spf: verdict(e.receipt?.spfVerdict),
-			dkim: verdict(e.receipt?.dkimVerdict),
-			dmarc: verdict(e.receipt?.dmarcVerdict),
+			spam: m.verdicts.spam,
+			virus: m.verdicts.virus,
+			spf: m.verdicts.spf,
+			dkim: m.verdicts.dkim,
+			dmarc: m.verdicts.dmarc,
 			object_key: key,
 			answers_email_id: await answers(o.brandId, parsed).catch(() => null),
 			actions: null as string[] | null,
@@ -950,10 +955,54 @@ export async function receiveSes(
 			await inboxEvent(about, "inbox.message.received", summary, now);
 		}
 	}
-	await deleteObject(a, action.bucketName, action.objectKey).catch((error) =>
-		console.error("inbound: S3 copy not deleted (its lifecycle rule will)", error),
-	);
 	return applied ? "applied" : "duplicate";
+}
+
+/**
+ * One message SES received into the drop box (receiveMessage), then deleted from S3. Something
+ * passing answers "retry" and leaves it there, so SNS delivers it again.
+ */
+export async function receiveSes(
+	e: SesReceipt,
+	now = Date.now(),
+	o: { own?: OrgAwsRow } = {},
+): Promise<ReceiveResult> {
+	const action = e.receipt?.action;
+	const sesId = e.mail?.messageId;
+	if (action?.type !== "S3" || !action.bucketName || !action.objectKey || !sesId)
+		return "ignored";
+	// From an organization's own account: its drop box, its keys, and only its brands' domains.
+	const bucket = o.own ? o.own.inbound_bucket : await getSetting("inbound_bucket");
+	if (!bucket || action.bucketName !== bucket) return "ignored";
+	const a = o.own ? (await toAccount(o.own)).aws : aws();
+	const allowed = o.own ? await brandsOfOrganization(o.own.organization_id) : null;
+	const verdict = (v: Verdict | undefined) => v?.status ?? null;
+	const { bucketName, objectKey } = action;
+	const result = await receiveMessage(
+		{
+			id: sesId,
+			recipients: e.receipt?.recipients ?? e.mail?.destination ?? [],
+			owns: allowed ? (x) => !!x.domainId && allowed.includes(x.brandId) : undefined,
+			verdicts: {
+				spam: verdict(e.receipt?.spamVerdict),
+				virus: verdict(e.receipt?.virusVerdict),
+				spf: verdict(e.receipt?.spfVerdict),
+				dkim: verdict(e.receipt?.dkimVerdict),
+				dmarc: verdict(e.receipt?.dmarcVerdict),
+			},
+			at: e.receipt?.timestamp ?? e.mail?.timestamp ?? iso(now),
+			source: e.mail?.source,
+			headers: e.mail?.commonHeaders,
+			read: () => getObject(a, bucketName, objectKey),
+		},
+		now,
+	);
+	if (result === "retry") return result;
+	await deleteObject(a, bucketName, objectKey).catch((error) => {
+		if (result === "applied")
+			console.error("inbound: S3 copy not deleted (its lifecycle rule will)", error);
+	});
+	return result;
 }
 
 type ReceivedRow = typeof schema.receivedEmails.$inferSelect;

@@ -248,6 +248,45 @@ export function buildOpenApiSpec(serverOrigin: string) {
 					responses: { "200": { description: "Created broadcast" } },
 				},
 			},
+			"/emails/receiving": {
+				get: {
+					tags: ["Emails"],
+					summary: "List received emails",
+					responses: { "200": { description: "Received emails list" } },
+				},
+				post: {
+					tags: ["Emails"],
+					summary:
+						"Hand over a message another receiver took in (raw RFC 822), as if received",
+					description:
+						"For addresses whose mail can't reach SES itself. Envelope recipients in `to` (repeated), each at one of the key's receiving domains or Mailroom addresses. The same bytes again answer `duplicate`.",
+					parameters: [
+						{
+							name: "to",
+							in: "query",
+							required: true,
+							schema: { type: "array", items: { type: "string" } },
+						},
+						{ name: "from", in: "query", schema: { type: "string" } },
+						...["spf", "dkim", "dmarc", "spam"].map((name) => ({
+							name,
+							in: "query",
+							schema: { type: "string", example: "PASS" },
+						})),
+					],
+					requestBody: {
+						required: true,
+						content: {
+							"message/rfc822": { schema: { type: "string", format: "binary" } },
+						},
+					},
+					responses: {
+						"201": { description: "Received (status: applied)" },
+						"200": { description: "Already received (status: duplicate)" },
+						"422": { description: "No recipient of the key's brands" },
+					},
+				},
+			},
 			"/inboxes/conversations": {
 				get: {
 					tags: ["Inbox"],

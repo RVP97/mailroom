@@ -24,6 +24,7 @@ import {
 	recordEvent,
 	updateAutomation,
 } from "./automations";
+import { sha256Hex } from "./aws/sigv4";
 import {
 	brandIds,
 	brandIn,
@@ -92,6 +93,7 @@ import {
 	listReceived,
 	RECEIVING_PREFIX_RE,
 	receivedView,
+	receiveMessage,
 	setDomainReceiving,
 } from "./inbound";
 import { createRule, deleteRule, getRule, listRules, ruleView, updateRule } from "./inbound-rules";
@@ -1229,6 +1231,67 @@ const routes: [string, RegExp, Handler][] = [
 			});
 		},
 	],
+	// A message another receiver took in, handed over whole (RFC 822 body), as if SES had received
+	// it: for addresses whose mail can't reach SES itself (Cloudflare Email Routing won't forward
+	// to an address inside its own zone). Envelope recipients in `?to=` (repeated), each one at a
+	// receiving domain or Mailroom address of the key's brands; `?from=` the envelope sender; the
+	// receiver's results in `?spf=`, `?dkim=`, `?dmarc=` and `?spam=` (PASS, FAIL…). The same
+	// bytes again are a duplicate, so a caller can retry. A sending key may hand mail over too (it
+	// only adds to its brands' inboxes, it reads nothing); one limited to a domain, only to it.
+	[
+		"POST",
+		/^\/emails\/receiving$/,
+		async (req, auth, _p, url) => {
+			const to = url.searchParams
+				.getAll("to")
+				.flatMap((t) => t.split(","))
+				.map((t) => t.trim().toLowerCase())
+				.filter(Boolean);
+			if (!to.length || to.length > 50 || to.some((t) => !/^[^\s@]+@[^\s@]+$/.test(t)))
+				throw validation("`to`: 1 to 50 envelope recipients");
+			const verdict = (name: string) => {
+				const v = url.searchParams.get(name)?.trim().toUpperCase();
+				if (!v) return null;
+				if (!/^[A-Z_]{2,20}$/.test(v))
+					throw validation(`\`${name}\`: a result like PASS or FAIL`);
+				return v;
+			};
+			const verdicts = {
+				spam: verdict("spam"),
+				virus: null,
+				spf: verdict("spf"),
+				dkim: verdict("dkim"),
+				dmarc: verdict("dmarc"),
+			};
+			const declared = Number(req.headers.get("content-length") ?? 0);
+			if (declared > MAX_RAW_MESSAGE) throw tooLarge();
+			const bytes = new Uint8Array(await req.arrayBuffer());
+			if (!bytes.byteLength) throw validation("The body must be the whole message (RFC 822)");
+			if (bytes.byteLength > MAX_RAW_MESSAGE) throw tooLarge();
+			const brands = auth.brandId ? [auth.brandId] : await brandIds(auth.organizationId);
+			const id = `api-${await sha256Hex(bytes)}`;
+			const result = await receiveMessage({
+				id,
+				recipients: to,
+				owns: (o) =>
+					brands.includes(o.brandId) && (!auth.domainId || o.domainId === auth.domainId),
+				verdicts,
+				at: new Date().toISOString(),
+				source: url.searchParams.get("from")?.trim() || undefined,
+				read: async () => bytes,
+			});
+			if (result === "ignored")
+				throw validation(
+					"None of `to` receives at this organization's domains or Mailroom addresses",
+				);
+			if (result === "retry")
+				throw new ApiError(503, "service_unavailable", "Not stored; send it again");
+			return json(
+				{ object: "receipt", id, status: result },
+				result === "applied" ? 201 : 200,
+			);
+		},
+	],
 	[
 		"GET",
 		/^\/emails\/receiving\/(?<id>[^/]+)$/,
@@ -1996,6 +2059,10 @@ const routes: [string, RegExp, Handler][] = [
 	],
 ];
 
+/** The biggest message POST /emails/receiving takes (SES receives up to 40 MB). */
+const MAX_RAW_MESSAGE = 25 * 1024 * 1024;
+const tooLarge = () => new ApiError(413, "validation_error", "The message is over 25 MB");
+
 /** Request bodies bigger than this aren't copied for the log. */
 const MAX_LOGGED_REQUEST = 1_000_000;
 
@@ -2027,9 +2094,12 @@ export async function handleApi(req: Request): Promise<Response> {
 	const requestBody =
 		req.method === "GET" || req.method === "HEAD"
 			? null
-			: size > MAX_LOGGED_REQUEST
-				? Promise.resolve(`(${Math.round(size / 1024)} KB, too big to keep)`)
-				: req.clone().text();
+			: req.method === "POST" && path === "/emails/receiving"
+				? // A whole received message: its bytes stay in R2 only.
+					Promise.resolve(`(a received message, ${Math.round(size / 1024)} KB, not kept)`)
+				: size > MAX_LOGGED_REQUEST
+					? Promise.resolve(`(${Math.round(size / 1024)} KB, too big to keep)`)
+					: req.clone().text();
 	let caller: KeyAuth | null = null;
 	const res = await route(req, url, path, acting, (a) => {
 		caller = a;

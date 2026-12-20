@@ -591,6 +591,92 @@ describe("arrival", () => {
 	});
 });
 
+describe("handed over through the API", () => {
+	const handOver = (token: string, query: string, raw: string) =>
+		handleApi(
+			new Request(`https://mailroom.test/api/emails/receiving?${query}`, {
+				method: "POST",
+				headers: { authorization: `Bearer ${token}`, "content-type": "message/rfc822" },
+				body: raw,
+			}),
+		);
+
+	it("records a raw message as received, once, with the receiver's results", async () => {
+		const org = await receivingBrand();
+		fakeAws();
+		const { token } = await createKey({
+			organizationId: org.id,
+			name: "t",
+			permission: "full",
+		});
+		const hook = await createWebhook(org.id, {
+			url: "https://app.test/hook",
+			events: ["email.received"],
+		});
+		const to = `soporte@${org.domain}`;
+		const raw = MESSAGE(to, `Ayuda ${uid()}`);
+		const query = `to=${encodeURIComponent(to)}&from=ana%40guest.test&spf=pass&dkim=PASS&dmarc=PASS`;
+		const first = await handOver(token, query, raw);
+		expect(first.status).toBe(201);
+		expect(await first.json()).toMatchObject({ object: "receipt", status: "applied" });
+		const again = await handOver(token, query, raw);
+		expect(again.status).toBe(200);
+		expect(await again.json()).toMatchObject({ status: "duplicate" });
+		const rows = await db
+			.select()
+			.from(schema.receivedEmails)
+			.where(eq(schema.receivedEmails.organization_id, org.id));
+		expect(rows).toHaveLength(1);
+		expect(rows[0]).toMatchObject({
+			from: "Ana Guest <ana@guest.test>",
+			recipients: [to],
+			domain_id: org.domainId,
+			spf: "PASS",
+			dkim: "PASS",
+			dmarc: "PASS",
+			virus: null,
+		});
+		expect(await (await store().get(rows[0]?.object_key as string))?.text()).toContain(
+			"Is breakfast included?",
+		);
+		const deliveries = await db
+			.select()
+			.from(schema.webhookDeliveries)
+			.where(eq(schema.webhookDeliveries.webhook_id, hook.id));
+		expect(deliveries).toHaveLength(1);
+	});
+
+	it("takes only addresses of the key's brands, from a sending key too", async () => {
+		const mine = await receivingBrand();
+		const theirs = await receivingBrand();
+		fakeAws();
+		const { token } = await createKey({
+			organizationId: mine.id,
+			name: "t",
+			permission: "full",
+		});
+		const to = `soporte@${theirs.domain}`;
+		const res = await handOver(token, `to=${encodeURIComponent(to)}`, MESSAGE(to));
+		expect(res.status).toBe(422);
+		const rows = await db
+			.select()
+			.from(schema.receivedEmails)
+			.where(eq(schema.receivedEmails.organization_id, theirs.id));
+		expect(rows).toHaveLength(0);
+		const sending = await createKey({
+			organizationId: mine.id,
+			name: "s",
+			permission: "sending",
+		});
+		const own = `soporte@${mine.domain}`;
+		expect(
+			(await handOver(sending.token, `to=${encodeURIComponent(own)}`, MESSAGE(own))).status,
+		).toBe(201);
+		expect((await handOver(token, "", MESSAGE(own))).status).toBe(422);
+		expect((await handOver(token, `to=${encodeURIComponent(own)}`, "")).status).toBe(422);
+	});
+});
+
 describe("reading", () => {
 	async function oneReceived() {
 		const org = await receivingBrand();
