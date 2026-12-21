@@ -144,6 +144,8 @@ export async function saveBrandTransport(
 		target: schema.brandTransports.organization_id,
 		set: row,
 	});
+	const { transportChanged } = await import("./provision");
+	await transportChanged(brandId, enabled);
 	return transportView(row);
 }
 

@@ -52,6 +52,7 @@ import {
 import { errorMessage } from "@/lib/errors";
 import { formatRelative } from "@/lib/format";
 import { TRANSPORT_LABELS, TRANSPORT_PROVIDERS, type TransportProvider } from "@/lib/transports";
+import { useHashScroll } from "@/lib/use-hash-scroll";
 
 function CopyUrlButton({ value }: { value: string }) {
 	const [copied, setCopied] = useState(false);
@@ -468,6 +469,7 @@ export function SendingTransportCard({ canEdit }: { canEdit: boolean }) {
 			})
 			.catch(() => {});
 	}, [canEdit]);
+	useHashScroll("email-transport");
 
 	if (!canEdit) return null;
 	const other = provider === "ses" ? null : provider;
@@ -477,7 +479,10 @@ export function SendingTransportCard({ canEdit }: { canEdit: boolean }) {
 	const webhookUrl = current?.webhook_url;
 
 	return (
-		<Card>
+		<Card
+			id="email-transport"
+			className="scroll-mt-6 max-md:scroll-mt-16"
+		>
 			<CardHeader>
 				<CardTitle className="flex items-center gap-2">
 					<Mail className="size-4 text-muted-foreground" />

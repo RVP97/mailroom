@@ -140,6 +140,8 @@ function DomainSketch() {
 				tracking_host: null,
 				tracking_status: null,
 				sending: row?.sending ?? true,
+				in_ses: row?.in_ses ?? true,
+				owner_proven: row?.owner_proven ?? true,
 				receiving: row?.receiving ?? false,
 				receiving_status: row?.receiving_status ?? null,
 				receiving_host: row?.receiving_host ?? null,
@@ -247,7 +249,9 @@ function groups(d: Domain) {
 			key: "ownership",
 			title: "Ownership",
 			tag: "TXT",
-			description: `Amazon SES already had ${d.name} before you added it here, so its DKIM records may be someone else's. This record proves the domain is yours; it can send once it's found.`,
+			description: !d.in_ses
+				? `This record proves ${d.name} is yours. This brand sends through Resend or Postmark, so verify the domain there too, with the records it gives you.`
+				: `Amazon SES already had ${d.name} before you added it here, so its DKIM records may be someone else's. This record proves the domain is yours; it can send once it's found.`,
 			records: d.records.filter((r) => r.record === "Ownership"),
 		},
 		{
@@ -334,7 +338,9 @@ const prompt = (d: Domain) =>
 
 function steps(d: Domain): Step[] {
 	const dkim = d.records.filter((r) => r.record === "DKIM");
-	const found = dkim.length > 0 && dkim.every((r) => r.status === "SUCCESS");
+	const found = d.in_ses
+		? dkim.length > 0 && dkim.every((r) => r.status === "SUCCESS")
+		: d.owner_proven;
 	const verified = d.status === "verified";
 	return [
 		{
@@ -343,7 +349,9 @@ function steps(d: Domain): Step[] {
 			icon: Plus,
 			tone: "gray",
 			at: d.created_at,
-			hint: "Mailroom created its identity in SES and the records below.",
+			hint: d.in_ses
+				? "Mailroom created its identity in SES and the records below."
+				: "Not in Amazon SES: this brand sends through Resend or Postmark.",
 		},
 		{
 			key: "dns",
@@ -352,9 +360,13 @@ function steps(d: Domain): Step[] {
 			tone: found ? "green" : "gray",
 			at: found ? d.checked_at : null,
 			waiting: !found,
-			hint: found
-				? "SES found the DKIM records."
-				: "Waiting for SES to find the records at your DNS provider.",
+			hint: d.in_ses
+				? found
+					? "SES found the DKIM records."
+					: "Waiting for SES to find the records at your DNS provider."
+				: found
+					? "Mailroom found the TXT record."
+					: "Mailroom looks for the TXT record at your DNS provider every minute.",
 		},
 		{
 			key: "verified",
@@ -370,7 +382,7 @@ function steps(d: Domain): Step[] {
 				: d.status === "failed"
 					? "SES gave up looking for the records. Check them, then check DNS again."
 					: d.sending
-						? "Sending opens once SES verifies the domain."
+						? "Sending opens once the domain is verified."
 						: "Receiving opens once SES verifies the domain.",
 		},
 	];
@@ -685,16 +697,22 @@ function DomainPage() {
 					<Provider help={help} />
 				</Fact>
 				<Fact label="Region">
-					<span
-						className="inline-flex max-w-full items-center gap-2"
-						title={`Amazon SES, ${d.region}`}
-					>
-						{region && <Flag country={region.country} />}
-						<span className="truncate">
-							{region?.name ?? d.region}
-							{region && <span className="text-muted-foreground"> ({d.region})</span>}
+					{d.in_ses ? (
+						<span
+							className="inline-flex max-w-full items-center gap-2"
+							title={`Amazon SES, ${d.region}`}
+						>
+							{region && <Flag country={region.country} />}
+							<span className="truncate">
+								{region?.name ?? d.region}
+								{region && (
+									<span className="text-muted-foreground"> ({d.region})</span>
+								)}
+							</span>
 						</span>
-					</span>
+					) : (
+						"Not in Amazon SES"
+					)}
 				</Fact>
 				<Fact label="Added">
 					<span className="tabular-nums">{formatDateTime(d.created_at)}</span>

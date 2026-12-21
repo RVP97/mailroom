@@ -1,0 +1,254 @@
+{
+	"AWSTemplateFormatVersion": "2010-09-09",
+	"Description": "Mailroom: the IAM user it sends email with, and that user's access key. Create it in the region you'll send from.",
+	"Parameters": {
+		"UserName": {
+			"Type": "String",
+			"Default": "mailroom",
+			"AllowedPattern": "[A-Za-z0-9_+=,.@-]{1,64}",
+			"Description": "The IAM user's name. Change it only if the account already has one called mailroom."
+		},
+		"SmtpBoundary": {
+			"Type": "String",
+			"Default": "Create",
+			"AllowedValues": [
+				"Create",
+				"Already there"
+			],
+			"Description": "SMTP credentials need a policy called mailroom-smtp-boundary. Pick Already there if scripts/update-iam.sh made it."
+		}
+	},
+	"Conditions": {
+		"MakeBoundary": {
+			"Fn::Equals": [
+				{
+					"Ref": "SmtpBoundary"
+				},
+				"Create"
+			]
+		}
+	},
+	"Resources": {
+		"User": {
+			"Type": "AWS::IAM::User",
+			"Properties": {
+				"UserName": {
+					"Ref": "UserName"
+				},
+				"Policies": [
+					{
+						"PolicyName": "mailroom",
+						"PolicyDocument": {
+							"Version": "2012-10-17",
+							"Statement": [
+								{
+									"Sid": "MailroomSes",
+									"Effect": "Allow",
+									"Action": [
+										"ses:SendEmail",
+										"ses:SendRawEmail",
+										"ses:GetAccount",
+										"ses:CreateEmailIdentity",
+										"ses:GetEmailIdentity",
+										"ses:DeleteEmailIdentity",
+										"ses:PutEmailIdentityMailFromAttributes",
+										"ses:CreateConfigurationSet",
+										"ses:CreateConfigurationSetEventDestination",
+										"ses:UpdateConfigurationSetEventDestination",
+										"ses:TagResource",
+										"ses:CreateTenant",
+										"ses:GetTenant",
+										"ses:CreateTenantResourceAssociation",
+										"ses:DeleteTenantResourceAssociation",
+										"ses:GetReputationEntity",
+										"ses:DeleteSuppressedDestination",
+										"ses:DescribeActiveReceiptRuleSet",
+										"ses:CreateReceiptRuleSet",
+										"ses:SetActiveReceiptRuleSet",
+										"ses:CreateReceiptRule",
+										"ses:DeleteReceiptRule"
+									],
+									"Resource": "*"
+								},
+								{
+									"Sid": "MailroomInbound",
+									"Effect": "Allow",
+									"Action": [
+										"s3:CreateBucket",
+										"s3:PutBucketPolicy",
+										"s3:PutLifecycleConfiguration",
+										"s3:GetObject",
+										"s3:DeleteObject"
+									],
+									"Resource": [
+										"arn:aws:s3:::mailroom-inbound-*",
+										"arn:aws:s3:::mailroom-inbound-*/*"
+									]
+								},
+								{
+									"Sid": "MailroomSmtpUsers",
+									"Effect": "Allow",
+									"Action": [
+										"iam:CreateUser",
+										"iam:PutUserPolicy"
+									],
+									"Resource": "arn:aws:iam::*:user/mailroom-smtp/*",
+									"Condition": {
+										"ArnLike": {
+											"iam:PermissionsBoundary": "arn:aws:iam::*:policy/mailroom-smtp-boundary"
+										}
+									}
+								},
+								{
+									"Sid": "MailroomSmtpKeys",
+									"Effect": "Allow",
+									"Action": [
+										"iam:CreateAccessKey",
+										"iam:DeleteAccessKey",
+										"iam:ListAccessKeys",
+										"iam:DeleteUserPolicy",
+										"iam:DeleteUser"
+									],
+									"Resource": "arn:aws:iam::*:user/mailroom-smtp/*"
+								},
+								{
+									"Sid": "MailroomEvents",
+									"Effect": "Allow",
+									"Action": [
+										"sns:CreateTopic",
+										"sns:Subscribe",
+										"sns:GetTopicAttributes",
+										"sns:SetTopicAttributes"
+									],
+									"Resource": "arn:aws:sns:*:*:mailroom-ses-events"
+								},
+								{
+									"Sid": "MailroomCosts",
+									"Effect": "Allow",
+									"Action": [
+										"ce:GetCostAndUsage",
+										"ce:GetCostForecast"
+									],
+									"Resource": "*"
+								}
+							]
+						}
+					}
+				]
+			}
+		},
+		"SmtpBoundaryPolicy": {
+			"Type": "AWS::IAM::ManagedPolicy",
+			"Condition": "MakeBoundary",
+			"Properties": {
+				"ManagedPolicyName": "mailroom-smtp-boundary",
+				"Description": "The most a Mailroom SMTP user can do: send email",
+				"PolicyDocument": {
+					"Version": "2012-10-17",
+					"Statement": [
+						{
+							"Effect": "Allow",
+							"Action": "ses:SendRawEmail",
+							"Resource": "*"
+						}
+					]
+				}
+			}
+		},
+		"AccessKey": {
+			"Type": "AWS::IAM::AccessKey",
+			"Properties": {
+				"UserName": {
+					"Ref": "User"
+				}
+			}
+		},
+		"SecretAccessKey": {
+			"Type": "AWS::SecretsManager::Secret",
+			"Properties": {
+				"Name": {
+					"Fn::Join": [
+						"-",
+						[
+							"mailroom",
+							{
+								"Fn::Select": [
+									2,
+									{
+										"Fn::Split": [
+											"/",
+											{
+												"Ref": "AWS::StackId"
+											}
+										]
+									}
+								]
+							}
+						]
+					]
+				},
+				"Description": "Mailroom's AWS_SECRET_ACCESS_KEY. Delete it once it's in Cloudflare.",
+				"SecretString": {
+					"Fn::GetAtt": [
+						"AccessKey",
+						"SecretAccessKey"
+					]
+				}
+			}
+		}
+	},
+	"Outputs": {
+		"Region": {
+			"Description": "AWS_REGION",
+			"Value": {
+				"Ref": "AWS::Region"
+			}
+		},
+		"AccessKeyId": {
+			"Description": "AWS_ACCESS_KEY_ID",
+			"Value": {
+				"Ref": "AccessKey"
+			}
+		},
+		"SecretAccessKeyPage": {
+			"Description": "AWS_SECRET_ACCESS_KEY: open this page and choose Retrieve secret value",
+			"Value": {
+				"Fn::Join": [
+					"",
+					[
+						{
+							"Fn::Sub": "https://${AWS::Region}.console.aws.amazon.com/secretsmanager/secret?region=${AWS::Region}&name="
+						},
+						{
+							"Fn::Join": [
+								"-",
+								[
+									"mailroom",
+									{
+										"Fn::Select": [
+											2,
+											{
+												"Fn::Split": [
+													"/",
+													{
+														"Ref": "AWS::StackId"
+													}
+												]
+											}
+										]
+									}
+								]
+							]
+						}
+					]
+				]
+			}
+		},
+		"SecretAccessKeyCommand": {
+			"Description": "Or put it in Cloudflare from a terminal, without showing it",
+			"Value": {
+				"Fn::Sub": "aws secretsmanager get-secret-value --region ${AWS::Region} --secret-id ${SecretAccessKey} --query SecretString --output text | bunx wrangler secret put AWS_SECRET_ACCESS_KEY"
+			}
+		}
+	}
+}

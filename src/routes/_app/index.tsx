@@ -1,12 +1,11 @@
 import { createFileRoute, Link, useRouter } from "@tanstack/react-router";
-import { ArrowRight, Check, ChevronRight, CircleHelp, Globe, Send } from "lucide-react";
-import { useState } from "react";
-import { toast } from "sonner";
+import { ArrowRight, ChevronRight, CircleHelp, Globe } from "lucide-react";
 import { z } from "zod";
 import { BrandFilter } from "@/components/brand-filter";
 import { DayBars, Delta, type Series, TrendChart } from "@/components/metric-charts";
 import { OrgAvatar } from "@/components/org-avatar";
 import { Page, PageHeader, TableCard } from "@/components/page";
+import { SetupChecklist, setupStandIn } from "@/components/setup-checklist";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import {
@@ -27,12 +26,12 @@ import {
 } from "@/components/ui/table";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { getOverview, sendEmailFn } from "@/functions/emails";
+import { getOverview } from "@/functions/emails";
 import { type EmailFilterValue, STATUS_INFO } from "@/lib/email-status";
-import { errorMessage } from "@/lib/errors";
 import { formatNumber, formatPercent } from "@/lib/format";
 import { usePendingSearch } from "@/lib/pending";
 import { PROVIDER_LABEL, type Provider } from "@/lib/providers";
+import { packSetup } from "@/lib/setup";
 import {
 	Ph,
 	PhBox,
@@ -92,8 +91,8 @@ function OverviewSketch() {
 	};
 	const day = (i: number) =>
 		new Date(Date.now() - (days - 1 - i) * 86_400_000).toISOString().slice(0, 10);
-	// Where setup stood last time (sending ready 1, a domain 2, verified 4): the same card, or none.
-	const setup = rememberedRows("overview:setup", 7, 7);
+	// Where the checklist stood last time: the same card, or none.
+	const setup = setupStandIn(rememberedRows("overview:setup", 0, Number.MAX_SAFE_INTEGER));
 	return (
 		<Sketch
 			data={{
@@ -119,11 +118,8 @@ function OverviewSketch() {
 						complaint: "ok",
 					},
 				},
-				sending: { status: setup & 1 ? "ready" : "not_set_up" },
-				domains:
-					setup & 2
-						? [{ status: setup & 4 ? "verified" : "pending", name: "mail.example.com" }]
-						: [],
+				setup,
+				domains: [],
 				brands: sample(rememberedRows("overview:brands", 0), (i) => ({
 					id: `brand-${i}`,
 					name: "Brand",
@@ -210,8 +206,6 @@ function Overview() {
 	const router = useRouter();
 	const range = (v: number) => (v === 30 ? undefined : (v as 7 | 90));
 	const t = data.totals;
-	const setupDone =
-		data.sending?.status === "ready" && data.domains.some((d) => d.status === "verified");
 	/** The Emails list's search for a number on this page. */
 	const emails = (s: EmailsSearch): EmailsLink => ({
 		brand: data.brand ?? undefined,
@@ -227,14 +221,7 @@ function Overview() {
 		...new Set([...data.byDomain.map((d) => d.domain), ...data.domains.map((d) => d.name)]),
 	].sort();
 	const setupKnown = !pending.loading;
-	useRememberRows(
-		"overview:setup",
-		setupKnown
-			? (data.sending?.status === "ready" ? 1 : 0) +
-					(data.domains.length > 0 ? 2 : 0) +
-					(data.domains.some((d) => d.status === "verified") ? 4 : 0)
-			: undefined,
-	);
+	useRememberRows("overview:setup", setupKnown ? packSetup(data.setup) : undefined);
 	useRememberRows("overview:brands", data.brands.length);
 	useRememberRows(
 		"overview:providers",
@@ -332,12 +319,7 @@ function Overview() {
 				}
 			/>
 			<SketchWhile loading={pending.loading}>
-				{!setupDone && (
-					<Setup
-						sending={data.sending?.status ?? "not_set_up"}
-						domains={data.domains}
-					/>
-				)}
+				{!data.setup.done && <SetupChecklist setup={data.setup} />}
 				<Trend
 					data={data}
 					days={days}
@@ -1450,172 +1432,5 @@ function ByBrand({
 				</Table>
 			</TableCard>
 		</section>
-	);
-}
-
-function Setup({
-	sending,
-	domains,
-}: {
-	sending: string;
-	domains: { status: string; name?: string }[];
-}) {
-	const router = useRouter();
-	const [smokeBusy, setSmokeBusy] = useState(false);
-	const verifiedDomain = domains.find((d) => d.status === "verified" && d.name)?.name ?? null;
-	const sendSmokeTest = async () => {
-		if (!verifiedDomain) return;
-		setSmokeBusy(true);
-		try {
-			await sendEmailFn({
-				data: {
-					from: `test@${verifiedDomain}`,
-					to: "success@simulator.amazonses.com",
-					subject: "Mailroom smoke test",
-					text: "Sent from Mailroom's setup checklist to verify Amazon SES delivery.",
-				},
-			});
-			toast.success("Smoke test sent to Amazon SES simulator");
-			await router.invalidate();
-		} catch (error) {
-			toast.error(await errorMessage(error));
-		} finally {
-			setSmokeBusy(false);
-		}
-	};
-	const steps = [
-		{
-			done: sending === "ready",
-			label: "Set up sending",
-			hint: "Its own SES tenant, so its reputation stays its own.",
-			to: "/settings" as const,
-			action: "Set up",
-		},
-		{
-			done: domains.length > 0,
-			label: "Add a domain",
-			hint: "The one your emails come from, like mail.example.com.",
-			to: "/domains" as const,
-			action: "Add domain",
-		},
-		{
-			done: domains.some((d) => d.status === "verified"),
-			label: "Verify it",
-			hint: "Add its DNS records; SES checks them within minutes.",
-			to: "/domains" as const,
-			action: "See records",
-		},
-		{
-			done: false,
-			label: "Send your first email",
-			hint: verifiedDomain
-				? `Send a one-click smoke test from test@${verifiedDomain}, or create an API key.`
-				: "Create an API key and call the API, or use SMTP.",
-			to: "/api-keys" as const,
-			action: "Create key",
-			smoke: Boolean(verifiedDomain),
-		},
-	];
-	const next = steps.findIndex((s) => !s.done);
-	const done = steps.filter((s) => s.done).length;
-	return (
-		<Card>
-			<div className="flex items-center justify-between gap-4 px-5 pt-4 pb-3">
-				<div>
-					<h2 className="text-sm font-semibold">Get ready to send</h2>
-					<p className="text-sm text-muted-foreground">
-						<Ph>{done}</Ph> of {steps.length} done
-					</p>
-				</div>
-				<div className="flex w-28 gap-1">
-					{steps.map((s, i) => (
-						<span
-							key={i}
-							className={cn(
-								"h-1 flex-1 rounded-full",
-								s.done
-									? "bg-success"
-									: "bg-muted shadow-[inset_0_0_0_1px_var(--border)]",
-							)}
-						/>
-					))}
-				</div>
-			</div>
-			<ol className="border-t">
-				{steps.map((s, i) => (
-					<li
-						key={s.label}
-						className={cn(
-							"flex flex-wrap items-center gap-3.5 border-b border-border/70 px-5 py-3 last:border-0",
-							i === next && "bg-brand/[0.035]",
-						)}
-					>
-						<span
-							className={cn(
-								"flex size-5 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold tabular-nums",
-								s.done
-									? "bg-success text-white"
-									: i === next
-										? "bg-brand text-brand-foreground"
-										: "text-faint shadow-[inset_0_0_0_1px_var(--border-strong)]",
-							)}
-						>
-							{s.done ? (
-								<Check
-									className="size-3"
-									strokeWidth={3}
-								/>
-							) : (
-								i + 1
-							)}
-						</span>
-						<div className="min-w-44 flex-1">
-							<p
-								className={cn(
-									"text-sm font-medium",
-									s.done && "text-muted-foreground",
-								)}
-							>
-								{s.label}
-							</p>
-							{!s.done && <p className="text-sm text-muted-foreground">{s.hint}</p>}
-						</div>
-						<div className="flex flex-wrap items-center gap-2">
-							{"smoke" in s && s.smoke && !s.done && (
-								<Button
-									type="button"
-									size="sm"
-									disabled={smokeBusy}
-									onClick={() => void sendSmokeTest()}
-								>
-									<Send />
-									{smokeBusy ? "Sending…" : "Send smoke test"}
-								</Button>
-							)}
-							{i === next ? (
-								<Button
-									asChild
-									size="sm"
-									variant={"smoke" in s && s.smoke ? "outline" : "default"}
-								>
-									<Link to={s.to}>
-										{s.action}
-										<ArrowRight />
-									</Link>
-								</Button>
-							) : !s.done ? (
-								<Button
-									asChild
-									size="sm"
-									variant="ghost"
-								>
-									<Link to={s.to}>{s.action}</Link>
-								</Button>
-							) : null}
-						</div>
-					</li>
-				))}
-			</ol>
-		</Card>
 	);
 }

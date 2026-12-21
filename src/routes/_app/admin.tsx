@@ -3,6 +3,7 @@ import { Check, RotateCw, X } from "lucide-react";
 import { type ReactNode, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { AwsCostsSection, CostByOrganization } from "@/components/aws-costs";
+import { AwsUserCard } from "@/components/aws-user-card";
 import { CodeBlock } from "@/components/code-block";
 import { RecordGroup } from "@/components/dns-records";
 import { ErrorTrackingCard } from "@/components/error-tracking-card";
@@ -11,7 +12,7 @@ import { CopyText, Page, PageHeader, Section, TableCard } from "@/components/pag
 import { PostmasterCard } from "@/components/postmaster-card";
 import { PagePending } from "@/components/route-states";
 import { SendingLimitsCard } from "@/components/sending-limits";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { SetupRows, useSetupRun } from "@/components/setup-checklist";
 import { Button } from "@/components/ui/button";
 import {
 	Card,
@@ -31,13 +32,14 @@ import {
 	TableRow,
 } from "@/components/ui/table";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { accountStatusFn, setUpAccountFn } from "@/functions/admin";
+import { accountStatusFn } from "@/functions/admin";
 import { setUpReceivingFn } from "@/functions/received";
 import { orgDomain } from "@/lib/dmarc";
 import { errorMessage } from "@/lib/errors";
 import { formatNumber, formatPercent, formatRelative } from "@/lib/format";
 import { IAM_POLICY } from "@/lib/iam-policy";
-import { loadMe } from "@/lib/me";
+import { loadMe, useMe } from "@/lib/me";
+import { nextItem } from "@/lib/setup";
 import { listedRow, Sketch, useOpened, usePage } from "@/lib/sketch";
 import { cn } from "@/lib/utils";
 
@@ -56,7 +58,8 @@ type Data = (typeof Route)["types"]["loaderData"];
 /** What it showed last time; the first time, the generic skeleton. */
 function AdminSketch() {
 	const opened = listedRow<Data>("admin-page", "account");
-	if (!opened) return <PagePending />;
+	// One kept before the page had its checklist can't be drawn.
+	if (!opened?.setup) return <PagePending />;
 	return (
 		<Sketch data={opened}>
 			<Admin />
@@ -115,7 +118,7 @@ function Step({
 
 function Admin() {
 	const data = usePage(Route).data;
-	const { status, byOrg, all, costs, split } = data;
+	const { status, byOrg, all, costs, split, setup } = data;
 	// What setup returned, shown at once (the page's own data catches up on its next load).
 	const [receivingNow, setReceivingNow] = useState<Data["receiving"] | null>(null);
 	const receiving = receivingNow ?? data.receiving;
@@ -124,7 +127,13 @@ function Admin() {
 		useMemo(() => ({ ...data, id: "account" }), [data]),
 	);
 	const router = useRouter();
-	const [busy, setBusy] = useState(false);
+	const me = useMe();
+	const keysWork = setup.some((i) => i.key === "keys" && i.state === "done");
+	const setupRun = useSetupRun(async () => {
+		await router.invalidate();
+		// SNS confirms its subscription a few seconds later.
+		setTimeout(() => router.invalidate(), 4000);
+	}, me.user.email);
 	const [receivingBusy, setReceivingBusy] = useState(false);
 	const ses = status.ses;
 	const quota = ses?.SendQuota;
@@ -136,15 +145,6 @@ function Admin() {
 				title="AWS account"
 				description="The one SES account every organization sends through. Only this deployment's admins see this page."
 			/>
-			{ses && !ses.ProductionAccessEnabled && (
-				<Alert variant="warning">
-					<AlertTitle>Still in the SES sandbox</AlertTitle>
-					<AlertDescription>
-						It only sends to verified addresses. Request production access in the SES
-						console.
-					</AlertDescription>
-				</Alert>
-			)}
 			{ses && (
 				<Card className="grid grid-cols-1 divide-y divide-border/70 sm:grid-cols-3 sm:divide-x sm:divide-y-0">
 					<div className="px-5 py-4">
@@ -194,7 +194,7 @@ function Admin() {
 							</span>
 						</p>
 						<p className="mt-2 text-xs text-muted-foreground">
-							Set MAX_SEND_RATE to this value.
+							MAX_SEND_RATE should be this number.
 						</p>
 					</div>
 					<div className="px-5 py-4">
@@ -218,95 +218,64 @@ function Admin() {
 				<CardHeader>
 					<CardTitle>Setup</CardTitle>
 					<CardDescription>
-						Region {status.region}. Each step can run again safely.
+						The deployment's half of the checklist on Overview. Each step can run again
+						safely.
 					</CardDescription>
 				</CardHeader>
-				<ol className="border-t border-border/70">
-					<Step
-						n={1}
-						done={status.configured}
-						title="AWS credentials"
-					>
-						{status.configured ? (
-							"Set as Worker secrets."
-						) : (
-							<>
-								Missing:{" "}
-								<code className="font-mono">
-									wrangler secret put AWS_ACCESS_KEY_ID
-								</code>{" "}
-								and <code className="font-mono">AWS_SECRET_ACCESS_KEY</code>
-							</>
-						)}
-					</Step>
-					<Step
-						n={2}
-						done={!!ses}
-						failed={!!status.error}
-						title={`SES answers${status.accountId ? ` (account ${status.accountId})` : ""}`}
-					>
-						{status.error && (
-							<span className="text-destructive [overflow-wrap:anywhere]">
-								{status.error}
+				<SetupRows
+					items={setup}
+					next={nextItem(setup)}
+					busy={setupRun.busy}
+					errors={setupRun.errors}
+					onRun={setupRun.run}
+				/>
+				{status.topicArn && (
+					<>
+						<dl className="grid gap-x-6 gap-y-1 border-t border-border/70 px-5 py-3 text-xs text-muted-foreground sm:grid-cols-[auto_1fr]">
+							<dt>Events topic</dt>
+							<dd className="min-w-0">
+								<CopyText value={status.topicArn} />
+							</dd>
+							<dt>Posts to</dt>
+							<dd className="font-mono [overflow-wrap:anywhere]">
+								{status.endpoint}
+							</dd>
+							<dt>Last event</dt>
+							<dd>
+								{status.lastEventAt
+									? formatRelative(status.lastEventAt)
+									: "None yet"}
+							</dd>
+						</dl>
+						<CardFooter>
+							<span className="mr-auto text-xs">
+								If events stop arriving, make the topic and its subscription again.
 							</span>
-						)}
-					</Step>
-					<Step
-						n={3}
-						done={!!status.topicArn}
-						title="SNS topic for SES's events"
-					>
-						{status.topicArn && <CopyText value={status.topicArn} />}
-					</Step>
-					<Step
-						n={4}
-						done={!!status.subscriptionConfirmedAt}
-						title="SNS subscribed"
-					>
-						<span className="font-mono [overflow-wrap:anywhere]">
-							{status.endpoint}
-						</span>
-						{status.subscriptionConfirmedAt &&
-							` · confirmed ${formatRelative(status.subscriptionConfirmedAt)}`}
-					</Step>
-					<Step
-						n={5}
-						done={!!status.lastEventAt}
-						title="Events arriving"
-					>
-						{status.lastEventAt
-							? `Last one ${formatRelative(status.lastEventAt)}`
-							: "None yet."}
-					</Step>
-				</ol>
-				<CardFooter>
-					<span className="mr-auto text-xs">
-						Creates the SNS topic and subscribes this deployment.
-					</span>
-					<Button
-						size="sm"
-						variant={status.topicArn ? "outline" : "default"}
-						disabled={busy || !status.configured}
-						onClick={async () => {
-							setBusy(true);
-							try {
-								await setUpAccountFn({ data: {} });
-								toast.success(
-									"Topic created and subscribed. SNS confirms in a few seconds.",
-								);
-								setTimeout(() => router.invalidate(), 4000);
-							} catch (error) {
-								toast.error(await errorMessage(error));
-							} finally {
-								setBusy(false);
-							}
-						}}
-					>
-						{busy ? <Spinner /> : <RotateCw />}
-						{status.topicArn ? "Run setup again" : "Set up events"}
-					</Button>
-				</CardFooter>
+							<Button
+								size="sm"
+								variant="outline"
+								disabled={setupRun.busy !== null || !status.configured}
+								onClick={() =>
+									setupRun.run("events", {
+										kind: "run",
+										run: "events",
+										label: "Set up again",
+									})
+								}
+							>
+								{setupRun.busy === "events" ? <Spinner /> : <RotateCw />}
+								Set up events again
+							</Button>
+						</CardFooter>
+					</>
+				)}
 			</Card>
+			{!keysWork && (
+				<AwsUserCard
+					region={status.region}
+					working={false}
+				/>
+			)}
 			<Card>
 				<CardHeader>
 					<CardTitle>Receiving</CardTitle>
@@ -470,6 +439,12 @@ function Admin() {
 					)}
 				</TableCard>
 			</Section>
+			{keysWork && (
+				<AwsUserCard
+					region={status.region}
+					working
+				/>
+			)}
 			<Section
 				title="IAM policy"
 				description="What the mailroom IAM user needs, and nothing more."

@@ -718,6 +718,7 @@ export async function completeMove(organizationId: string, now = Date.now()) {
 				dkim_tokens: d.move_dkim_tokens ?? d.dkim_tokens,
 				dkim_status: "SUCCESS",
 				ses_owned: d.move_ses_owned ?? false,
+				in_ses: true,
 				region: move.to_region,
 				// Another region: the MAIL FROM's MX changes (its domain page shows the new one).
 				mail_from_status:
