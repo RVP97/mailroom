@@ -26,7 +26,9 @@ import { flushSes } from "../ses";
 import { runDispatcher, settle } from "../shims/cloudflare-workers";
 import { api } from "./api";
 import { ORG } from "./ids";
-import { type Ctx, DAY, HOUR } from "./setup";
+import { people } from "./people";
+import { buy } from "./purchases";
+import { type Ctx, HOUR } from "./setup";
 
 const MIN = 60_000;
 let n = 0;
@@ -455,5 +457,69 @@ export async function inbox(ctx: Ctx) {
 	await chat(ctx.ago(2, 20), [["v", "Can I move a project from one workspace to another?", 0]], {
 		email: "ines.costa@icloud.com",
 	});
-	void DAY;
+	// Customers who asked in the chat first, and bought a day or so later.
+	const customers = people(240, 3).filter((c) => c.plan !== "team");
+	const sales: [
+		days: number,
+		who: number,
+		ask: string,
+		answer: string,
+		product: string,
+		value: number,
+	][] = [
+		[
+			52,
+			4,
+			"Is it cheaper if we pay for the whole year?",
+			"It is: a year of Pro is $240, two months less than paying monthly.",
+			"Pro, one year",
+			240,
+		],
+		[
+			37,
+			17,
+			"We're growing. Can I add people halfway through the month?",
+			"Yes, any time. You only pay for the days left in the month.",
+			"5 more seats",
+			40,
+		],
+		[
+			24,
+			41,
+			"Do you have a plan for a team of ten?",
+			"The Team plan fits: $960 a year, with SSO and guest access.",
+			"Team, one year",
+			960,
+		],
+		[
+			14,
+			58,
+			"Can we switch from monthly to yearly without losing anything?",
+			"You can. Your projects stay as they are, and the rest of this month comes off the price.",
+			"Pro, one year",
+			240,
+		],
+		[
+			5,
+			73,
+			"How do I add three more seats?",
+			"In Settings, under Members. They can sign in right away.",
+			"3 more seats",
+			24,
+		],
+	];
+	for (const [days, who, ask, answer, product, value] of sales) {
+		const c = customers[who];
+		if (!c) continue;
+		await chat(
+			ctx.ago(days, 13),
+			[
+				["v", ask, 0],
+				["t", answer, 4],
+				["v", "Great, thank you!", 3],
+			],
+			{ name: c.first, email: c.email, resolve: true },
+		);
+		await step(ctx.ago(days, 13) + 21 * HOUR, () => buy(ctx, c.email, { product, value }));
+	}
 }
