@@ -1,0 +1,50 @@
+{
+	"name": "mailroom-sdk",
+	"version": "1.0.0",
+	"private": true,
+	"description": "TypeScript client for a Mailroom deployment: email, contacts, broadcasts, webhooks and the chat widget for React.",
+	"license": "MIT",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/RVP97/mailroom.git",
+		"directory": "sdk"
+	},
+	"keywords": [
+		"email",
+		"transactional",
+		"amazon-ses",
+		"mailroom",
+		"webhooks"
+	],
+	"type": "module",
+	"sideEffects": false,
+	"engines": {
+		"node": ">=20"
+	},
+	"exports": {
+		".": {
+			"types": "./dist/index.d.ts",
+			"default": "./dist/index.js"
+		},
+		"./react": {
+			"types": "./dist/react.d.ts",
+			"default": "./dist/react.js"
+		},
+		"./package.json": "./package.json"
+	},
+	"files": [
+		"dist"
+	],
+	"scripts": {
+		"build": "tsc -p tsconfig.json",
+		"prepack": "npm run build"
+	},
+	"peerDependencies": {
+		"react": ">=18"
+	},
+	"peerDependenciesMeta": {
+		"react": {
+			"optional": true
+		}
+	}
+}
