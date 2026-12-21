@@ -331,6 +331,16 @@ export default withSentry(sentryOptions, {
 			const status = result === "invalid" ? 403 : result === "retry" ? 503 : 200;
 			return new Response(result, { status });
 		}
+		// Resend's and Postmark's events, for a brand that sends through one of them.
+		const theirs = /^\/webhooks\/(resend|postmark)\/([A-Za-z0-9_-]+)$/.exec(url.pathname);
+		if (theirs) {
+			const { handleTransportWebhook } = await import("./server/transports");
+			return handleTransportWebhook(
+				theirs[1] as "resend" | "postmark",
+				theirs[2] as string,
+				request,
+			);
+		}
 		// An organization page without its organization (/emails: an old link, a bookmark, an
 		// email from before handles): the same page in the one the person last used. Signed out,
 		// it goes on to sign-in as before, and comes back to this address after.

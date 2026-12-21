@@ -2366,7 +2366,7 @@ export async function replyFailed(emailId: string, now = Date.now()) {
 			and(
 				eq(rp.conversation_id, r.conversation_id),
 				eq(rp.status, "sent"),
-				sql`${e.status} NOT IN ('failed', 'canceled')`,
+				sql`${e.status} NOT IN ('failed', 'canceled', 'suppressed')`,
 			),
 		);
 	const times = others.flatMap((o) => (o.at ? [o.at] : [])).sort();

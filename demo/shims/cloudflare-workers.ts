@@ -186,7 +186,12 @@ export const dispatcherHooks = { manual: false };
 async function dispatcherInstance() {
 	if (!dispatcher) {
 		const { Dispatcher } = await import("@/server/dispatcher");
+		const kept = new Map<string, unknown>();
 		const storage = {
+			list: async (o?: { prefix?: string }) =>
+				new Map([...kept].filter(([k]) => k.startsWith(o?.prefix ?? ""))),
+			put: async (k: string, v: unknown) => void kept.set(k, v),
+			delete: async (k: string) => kept.delete(k),
 			getAlarm: async () => alarmAt,
 			setAlarm: async (t: number | Date) => {
 				alarmAt = Number(t);

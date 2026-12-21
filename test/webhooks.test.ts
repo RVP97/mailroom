@@ -1,3 +1,4 @@
+import { env } from "cloudflare:workers";
 import { createHmac } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { beforeAll, describe, expect, it, vi } from "vitest";
@@ -177,5 +178,71 @@ describe("webhooks", () => {
 			.where(eq(schema.webhookDeliveries.id, row?.id as string))
 			.get();
 		expect(after).toMatchObject({ status: "delivered", attempts: 2, response_status: 204 });
+	});
+
+	it("saves an event and its deliveries together, so SNS's next try loses nothing", async () => {
+		const org = await seedOrg();
+		const posted: string[] = [];
+		fakeOutside({
+			extra: async (url) => {
+				if (url.host !== "hooks.hotel.test") return undefined;
+				posted.push(url.pathname);
+				return new Response("");
+			},
+		});
+		const keep = await createWebhook(org.id, {
+			url: "https://hooks.hotel.test/keep",
+			events: ["email.delivered", "email.opened"],
+		});
+		const gone = await createWebhook(org.id, {
+			url: "https://hooks.hotel.test/gone",
+			events: ["email.opened"],
+		});
+		const [sent] = await createEmails(org.id, [
+			parseSend({ from: `a@${org.domain}`, to: "b@cliente.test", subject: "s", text: "t" }),
+		]);
+		const id = sent?.id as string;
+		const event = (eventType: string, extra: object) =>
+			snsNotification({ eventType, mail: { tags: { mailroom_id: [id] } }, ...extra });
+		const events = () =>
+			db
+				.select({ type: schema.emailEvents.type })
+				.from(schema.emailEvents)
+				.where(eq(schema.emailEvents.email_id, id));
+		const deliveries = (webhook: string) =>
+			db
+				.select()
+				.from(schema.webhookDeliveries)
+				.where(eq(schema.webhookDeliveries.webhook_id, webhook));
+
+		// The deliveries can't be written: the event isn't either, and SNS hears it failed.
+		const delivered = await event("Delivery", {
+			delivery: { timestamp: "2026-12-10T12:00:00.000Z", recipients: ["b@cliente.test"] },
+		});
+		const { DB } = env as unknown as { DB: D1Database };
+		await DB.prepare(
+			"CREATE TRIGGER test_no_hooks BEFORE INSERT ON webhook_deliveries BEGIN SELECT RAISE(ABORT, 'no room'); END",
+		).run();
+		try {
+			await expect(handleSns(delivered)).rejects.toThrow(/no room/);
+		} finally {
+			await DB.prepare("DROP TRIGGER test_no_hooks").run();
+		}
+		expect(await events()).toEqual([]);
+		expect(await handleSns(delivered)).toBe("applied");
+		expect(await handleSns(delivered)).toBe("duplicate");
+		await vi.waitFor(async () =>
+			expect(await deliveries(keep.id)).toMatchObject([
+				{ event_type: "email.delivered", status: "delivered", email_id: id },
+			]),
+		);
+
+		// An endpoint deleted while it's still cached doesn't take the event down with it.
+		await db.delete(schema.webhooks).where(eq(schema.webhooks.id, gone.id));
+		const opened = await event("Open", { open: { timestamp: "2026-12-10T12:05:00.000Z" } });
+		expect(await handleSns(opened)).toBe("applied");
+		expect(await events()).toHaveLength(2);
+		expect(await deliveries(gone.id)).toEqual([]);
+		await vi.waitFor(() => expect(posted.filter((p) => p === "/keep")).toHaveLength(2));
 	});
 });

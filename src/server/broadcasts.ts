@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, inArray, notExists, sql } from "drizzle-orm";
+import { and, asc, desc, eq, getTableColumns, gt, inArray, notExists, sql } from "drizzle-orm";
 import { z } from "zod";
 import { hasBlockConditions, parseDoc, renderEmail } from "../lib/email-doc";
 import { fill, fillOnly, htmlToText } from "../lib/template-fill";
@@ -12,7 +12,8 @@ import {
 	topicGroup,
 	topicOf,
 } from "./contacts";
-import { batch, db, schema } from "./db";
+import { batch, db, raw, schema } from "./db";
+import { retrying } from "./db/retry";
 import { timezone } from "./env";
 import { ApiError, notFound, validation } from "./errors";
 import { domainFor, orgContext } from "./org";
@@ -23,7 +24,8 @@ import { iso } from "./time";
 
 /**
  * Broadcasts, as Resend's: one email to a segment of a brand's contacts, now or at a time. Sending
- * turns it into one queued email per contact, CHUNK at a time (the cron goes on each minute), and
+ * turns it into one queued email per contact, CHUNK at a time (the cron queues as many chunks as fit
+ * in QUEUE_BUDGET_MS each minute), and
  * the Dispatcher sends them at the account's rate like any batch. Their content isn't stored per
  * email: it's the broadcast's, with each contact's {{{FIRST_NAME}}}, {{{contact.<key>}}}… filled
  * in when it goes. Left out: unsubscribed contacts, those out of the broadcast's topic and
@@ -31,8 +33,15 @@ import { iso } from "./time";
  */
 
 const CHUNK = 1000;
-/** Emails a statement inserts (D1 takes 100 parameters a statement; an email takes 18 with its defaults). */
-const PER_INSERT = 5;
+/**
+ * Emails a statement inserts: they travel as one JSON parameter, which D1 takes up to 2 MB of (an
+ * email is an address, a subject of up to 998 characters and a few short fields).
+ */
+const PER_INSERT = 250;
+/** How long one cron run goes on queueing, well inside the minute until the next. */
+const QUEUE_BUDGET_MS = 20_000;
+/** Chunks a run queues at most: each is about five of the 1,000 D1 calls an invocation gets. */
+const MAX_CHUNKS = 50;
 
 export type Broadcast = typeof schema.broadcasts.$inferSelect;
 const b = schema.broadcasts;
@@ -576,15 +585,9 @@ async function nextRecipients(x: Broadcast, limit: number) {
 	const ctp = schema.contactTopics;
 	const s = schema.suppressions;
 	const where = [
+		eq(cs.segment_id, x.segment_id ?? ""),
 		eq(ct.organization_id, x.organization_id),
 		eq(ct.unsubscribed, false),
-		inArray(
-			ct.id,
-			db
-				.select({ id: cs.contact_id })
-				.from(cs)
-				.where(eq(cs.segment_id, x.segment_id ?? "")),
-		),
 		notExists(
 			db
 				.select({ a: s.address })
@@ -592,7 +595,7 @@ async function nextRecipients(x: Broadcast, limit: number) {
 				.where(and(eq(s.organization_id, x.organization_id), eq(s.address, ct.email))),
 		),
 	];
-	if (x.cursor) where.push(gt(ct.id, x.cursor));
+	if (x.cursor) where.push(gt(cs.contact_id, x.cursor));
 	// Quiet mode, the frequency cap, and each person's own pace or pause (src/server/marketing-rules.ts).
 	const { broadcastHolds, marketingRules } = await import("./marketing-rules");
 	where.push(
@@ -600,11 +603,11 @@ async function nextRecipients(x: Broadcast, limit: number) {
 	);
 	if (x.campaign_id && x.campaign_dedupe)
 		where.push(
-			sql`NOT EXISTS (SELECT 1 FROM emails AS o JOIN broadcasts AS ob ON ob.id = o.broadcast_id WHERE ob.campaign_id = ${x.campaign_id} AND ob.id <> ${x.id} AND o.status NOT IN ('canceled', 'failed', 'suppressed') AND lower(json_extract(o."to", '$[0]')) = ${ct.email})`,
+			sql`NOT EXISTS (SELECT 1 FROM emails AS o JOIN broadcasts AS ob ON ob.id = o.broadcast_id WHERE ob.campaign_id = ${x.campaign_id} AND ob.id <> ${x.id} AND o.status NOT IN ('canceled', 'failed', 'suppressed') AND o.organization_id = ${x.organization_id} AND o.recipient = ${ct.email})`,
 		);
 	if (x.resend_of)
 		where.push(
-			sql`EXISTS (SELECT 1 FROM emails AS r WHERE r.broadcast_id = ${x.resend_of} AND r.sent_at IS NOT NULL AND r.opened_at IS NULL AND r.clicked_at IS NULL AND lower(json_extract(r."to", '$[0]')) = ${ct.email})`,
+			sql`EXISTS (SELECT 1 FROM emails AS r WHERE +r.broadcast_id = ${x.resend_of} AND r.sent_at IS NOT NULL AND r.opened_at IS NULL AND r.clicked_at IS NULL AND r.organization_id = ${x.organization_id} AND r.recipient = ${ct.email})`,
 		);
 	if (x.topic_id) {
 		const topic = await db
@@ -629,19 +632,27 @@ async function nextRecipients(x: Broadcast, limit: number) {
 				: notExists(choice("opt_out")),
 		);
 	}
+	// The segment's members in id order, straight from its index, starting at the cursor: a page
+	// costs the same at the end of a long list as at its start (CROSS JOIN keeps SQLite to it).
 	return db
-		.select()
-		.from(ct)
-		.where(and(...where))
-		.orderBy(asc(ct.id))
+		.select(getTableColumns(ct))
+		.from(cs)
+		.crossJoin(ct)
+		.where(and(eq(ct.id, cs.contact_id), ...where))
+		.orderBy(asc(cs.contact_id))
 		.limit(limit);
 }
 
 /**
- * Queues the next chunk of a broadcast's emails. The cursor moves first (only one run can move
- * it from where it was), so two runs never queue the same contacts.
+ * Queues the next chunk of a broadcast's emails: how many, and the broadcast as it's left (null:
+ * nothing more to queue now). The emails go in and the cursor moves in one transaction, and only
+ * if the cursor is still where this chunk was read from. So two runs never queue the same
+ * contacts, and a Worker that dies at any point leaves the chunk either whole or not started.
  */
-async function advance(x: Broadcast, now: number) {
+async function advance(
+	x: Broadcast,
+	now: number,
+): Promise<{ queued: number; next: Broadcast | null }> {
 	// A live segment's members are worked out again as the broadcast starts going out.
 	if (x.cursor === null && x.segment_id) {
 		const { freshSegment } = await import("./live-segments");
@@ -658,28 +669,6 @@ async function advance(x: Broadcast, now: number) {
 		: page;
 	const last = page.at(-1)?.id ?? x.cursor;
 	const done = page.length < CHUNK;
-	const claim = await db
-		.update(b)
-		.set({
-			cursor: last,
-			queued: sql`${b.queued} + ${contacts.length}`,
-			status: done ? (testing ? "testing" : "sent") : "sending",
-			test_ends_at:
-				done && testing && ab ? iso(now + ab.wait_minutes * 60_000) : x.test_ends_at,
-			started_at: x.started_at ?? iso(now),
-			completed_at: done && !testing ? iso(now) : null,
-			updated_at: iso(now),
-		})
-		.where(
-			and(
-				eq(b.id, x.id),
-				x.cursor === null ? sql`${b.cursor} IS NULL` : eq(b.cursor, x.cursor),
-				inArray(b.status, ["scheduled", "sending"]),
-			),
-		)
-		.returning({ id: b.id });
-	if (!claim.length) return 0;
-	if (!contacts.length) return 0;
 	const subjects = [x.subject, ...(ab?.subjects ?? [])];
 	// The test's emails carry their version; the rest all get the winner's subject.
 	const variants = contacts.map((c) =>
@@ -697,62 +686,79 @@ async function advance(x: Broadcast, now: number) {
 		return iso(Number.isNaN(at) ? now : Math.max(now, at));
 	};
 	const group = x.topic_id ? topicGroup(x.topic_id) : ALL_BROADCASTS_GROUP;
-	const rows = contacts.map((c, i) => ({
-		id: crypto.randomUUID(),
-		organization_id: x.organization_id,
-		from: x.from,
-		to: [c.email],
-		recipient: c.email.toLowerCase(),
-		reply_to: x.reply_to,
-		subject: values[i] as string,
-		tags: [{ name: "broadcast", value: x.id }],
-		status: "queued" as const,
-		source: "broadcast",
-		send_at: sendAt(c),
-		created_at: iso(now),
-		unsubscribe_group: group,
-		broadcast_id: x.id,
-		template_id: x.template_id,
-		variant: variants[i] ?? null,
-	}));
-	const statements = [];
+	const rows = contacts.map((c, i) => [
+		crypto.randomUUID(),
+		c.email,
+		c.email.toLowerCase(),
+		values[i],
+		sendAt(c),
+		variants[i] ?? null,
+	]);
+	// The broadcast as this chunk was read: nobody else moved it, canceled it or picked a winner.
+	const unmoved = `id = ? AND cursor IS ? AND status IN ('scheduled', 'sending') AND json_extract(ab_test, '$.winner') IS ?`;
+	const asRead = [x.id, x.cursor, ab?.winner ?? null];
+	const statements: Parameters<typeof batch>[0] = [];
 	for (let i = 0; i < rows.length; i += PER_INSERT)
-		statements.push(db.insert(schema.emails).values(rows.slice(i, i + PER_INSERT)));
-	let inserted = 0;
+		statements.push(
+			raw(
+				`INSERT INTO emails (id, "to", recipient, subject, send_at, variant, organization_id, "from", reply_to, tags, status, source, created_at, unsubscribe_group, broadcast_id, template_id)
+				SELECT json_extract(r.value, '$[0]'), json_array(json_extract(r.value, '$[1]')), json_extract(r.value, '$[2]'), json_extract(r.value, '$[3]'), json_extract(r.value, '$[4]'), json_extract(r.value, '$[5]'), ?, ?, ?, ?, 'queued', 'broadcast', ?, ?, ?, ?
+				FROM json_each(?) AS r WHERE EXISTS (SELECT 1 FROM broadcasts WHERE ${unmoved})`,
+				x.organization_id,
+				x.from,
+				x.reply_to ? JSON.stringify(x.reply_to) : null,
+				JSON.stringify([{ name: "broadcast", value: x.id }]),
+				iso(now),
+				group,
+				x.id,
+				x.template_id,
+				JSON.stringify(rows.slice(i, i + PER_INSERT)),
+				...asRead,
+			),
+		);
+	const moved = {
+		cursor: last,
+		status: done ? (testing ? ("testing" as const) : ("sent" as const)) : ("sending" as const),
+		test_ends_at: done && testing && ab ? iso(now + ab.wait_minutes * 60_000) : x.test_ends_at,
+		started_at: x.started_at ?? iso(now),
+		completed_at: done && !testing ? iso(now) : null,
+		error: null,
+		updated_at: iso(now),
+	};
+	statements.push(
+		db
+			.update(b)
+			.set({ ...moved, queued: sql`${b.queued} + ${rows.length}` })
+			.where(
+				and(
+					eq(b.id, x.id),
+					sql`${b.cursor} IS ${x.cursor}`,
+					inArray(b.status, ["scheduled", "sending"]),
+					sql`json_extract(${b.ab_test}, '$.winner') IS ${ab?.winner ?? null}`,
+				),
+			)
+			.returning({ id: b.id }),
+	);
 	try {
-		for (let i = 0; i < statements.length; i += 50) {
-			await batch(statements.slice(i, i + 50));
-			inserted = Math.min(rows.length, (i + 50) * PER_INSERT);
-		}
+		// Safe to try again after a dropped connection: if it did go in, the cursor has moved.
+		const results = await retrying(() => batch(statements));
+		if (!results.at(-1)?.results.length) return { queued: 0, next: null };
 	} catch (error) {
+		// None of it went in and the cursor didn't move: the next run queues this same chunk.
 		console.error("broadcasts: queueing failed", x.id, error);
-		// The cursor goes back to the last contact queued, so the next run queues the rest
-		// instead of skipping them (each batch is all or nothing).
 		await db
 			.update(b)
 			.set({
-				cursor: inserted ? (contacts[inserted - 1]?.id ?? x.cursor) : x.cursor,
-				queued: sql`${b.queued} - ${contacts.length - inserted}`,
-				status: "sending",
-				test_ends_at: x.test_ends_at,
-				completed_at: null,
 				error: `Queueing stopped: ${error instanceof Error ? error.message : error}`.slice(
 					0,
 					500,
 				),
 			})
-			.where(
-				and(
-					eq(b.id, x.id),
-					eq(b.cursor, last ?? ""),
-					inArray(b.status, ["sending", "sent", "testing"]),
-				),
-			);
+			.where(and(eq(b.id, x.id), inArray(b.status, ["scheduled", "sending"])))
+			.catch((e) => console.error("broadcasts: queueing error not recorded", x.id, e));
+		return { queued: 0, next: null };
 	}
-	// Canceled while this chunk went in: its emails are canceled too.
-	const after = await db.select({ status: b.status }).from(b).where(eq(b.id, x.id)).get();
-	if (!after || after.status === "canceled") await cancelQueued(x.id, now);
-	return inserted;
+	return { queued: rows.length, next: done ? null : { ...x, ...moved } };
 }
 
 /** Each contact's subject (theirs, of an A/B test's versions), with their values in. */
@@ -832,10 +838,15 @@ async function decideTests(now: number) {
 }
 
 /**
- * The cron's turn (every minute) and a send's first: broadcasts due get their next chunk queued.
- * Returns how many emails were queued.
+ * The cron's turn (every minute) and a send's first: broadcasts due get their next chunks queued,
+ * one each in turn until none has more or the time is up (a send's first call, `only`, queues one
+ * and answers; the cron goes on). Returns how many emails were queued.
  */
-export async function runBroadcasts(now = Date.now(), only?: string) {
+export async function runBroadcasts(
+	now = Date.now(),
+	only?: string,
+	budgetMs = only ? 0 : QUEUE_BUDGET_MS,
+) {
 	await decideTests(now);
 	const due = await db
 		.select()
@@ -849,12 +860,29 @@ export async function runBroadcasts(now = Date.now(), only?: string) {
 		)
 		.orderBy(asc(b.scheduled_at))
 		.limit(10);
-	let queued = 0;
-	for (const x of due) queued += await advance(x, now);
-	if (queued) {
+	const kick = async () => {
 		const { kickDispatcher } = await import("./dispatcher");
 		await kickDispatcher().catch((e) => console.error("broadcasts: kick failed", e));
+	};
+	const until = Date.now() + budgetMs;
+	let queued = 0;
+	let chunks = 0;
+	for (let turn: Broadcast[] = due, first = true; turn.length; first = false) {
+		const more: Broadcast[] = [];
+		for (const x of turn) {
+			// Every broadcast due gets one chunk a run, however long the others are.
+			if (!first && (chunks >= MAX_CHUNKS || Date.now() >= until)) break;
+			const r = await advance(x, now);
+			chunks++;
+			queued += r.queued;
+			if (r.next) more.push(r.next);
+		}
+		// The first emails go out while the rest are still being queued.
+		if (first && queued) await kick();
+		if (chunks >= MAX_CHUNKS || Date.now() >= until) break;
+		turn = more;
 	}
+	if (queued) await kick();
 	return queued;
 }
 

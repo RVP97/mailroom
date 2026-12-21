@@ -29,6 +29,8 @@ export type SettingKey =
 	/** AWS refused the deployment's keys while sending (src/server/aws-health.ts): JSON
 	 * { message, at }, or "" once a send works again. */
 	| "aws_credentials_error"
+	/** How far the night's cleanup got (src/server/cron.ts): JSON { day, step }. */
+	| "purge_progress"
 	/** The newest Mailroom release on GitHub, as JSON, and when it was asked (src/server/updates.ts). */
 	| "latest_release"
 	/** The release whose security fix the admins were last emailed about. */

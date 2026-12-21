@@ -11,7 +11,7 @@ import { brandsOfOrganization, ownAccountByTopic } from "./org-aws";
 import { getSetting, setSetting } from "./settings";
 import { advanceStatus } from "./status";
 import { dayOf, iso } from "./time";
-import { emitEvent, type WebhookEvent } from "./webhooks";
+import { prepareEvent, type WebhookEvent } from "./webhooks";
 
 /**
  * SES's events, through SNS to /webhooks/ses. Each one moves its email's status (never back),
@@ -436,13 +436,17 @@ export async function applySesEvent(
 	}
 	// The counters go first: the first-open/click checks read the email before it changes.
 	queries.push(db.update(em).set(set).where(eq(em.id, email.id)));
+	// The webhooks' deliveries are saved with the event: sent after, one that failed would be lost,
+	// since SNS's next try finds the event already here.
+	const hooks = await prepareEvent(org, type, email.id, data, now, email);
+	queries.push(...hooks.statements);
 	try {
 		await retrying(() => batch(queries));
 	} catch (error) {
 		if (isDuplicateEvent(error)) return "duplicate";
 		throw error;
 	}
-	await emitEvent(org, type, email.id, data, now, email);
+	await hooks.attempt();
 	// Automations that start when a broadcast is opened (the first time) or a link clicked.
 	if (email.broadcast_id && ((kind === "Open" && !email.opened_at) || kind === "Click")) {
 		const { onEngaged } = await import("./automations");
