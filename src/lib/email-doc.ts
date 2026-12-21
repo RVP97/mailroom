@@ -681,8 +681,11 @@ export function blockInner(b: Block, t: Theme, inner = t.width - t.padding * 2):
 			const fg = b.color ? onColor(b.color) : t.button_text;
 			const label = esc(b.label || "Button");
 			const rad = Math.min(r, 24);
+			// Outlook on Windows (Word's engine) ignores padding on a link: the cell gives the button its
+			// room there (mso-padding-alt), and the link's own padding is turned off so Outlook versions
+			// that do read it don't add it twice. Everywhere else the link is the button.
 			const a = `<a href="${attr(b.url || "#")}" style="display:${b.full ? "block" : "inline-block"};background:${bg};color:${fg};font-family:${font};font-size:${t.size}px;font-weight:600;line-height:1.2;text-decoration:none;padding:14px 26px;border-radius:${rad}px;mso-padding-alt:0;text-align:center;">${label}</a>`;
-			return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td align="${b.align}" style="text-align:${b.align};"><table role="presentation" ${b.full ? 'width="100%" ' : ""}cellpadding="0" cellspacing="0" border="0" style="${b.full ? "width:100%;" : ""}display:${b.full ? "table" : "inline-table"};"><tr><td align="center" bgcolor="${bg}" style="border-radius:${rad}px;">${a}</td></tr></table></td></tr></table>`;
+			return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td align="${b.align}" style="text-align:${b.align};"><table role="presentation" ${b.full ? 'width="100%" ' : ""}cellpadding="0" cellspacing="0" border="0" style="${b.full ? "width:100%;" : ""}display:${b.full ? "table" : "inline-table"};border-collapse:separate;"><tr><td align="center" valign="middle" bgcolor="${bg}" style="border-radius:${rad}px;mso-padding-alt:14px 26px;">${a}</td></tr></table></td></tr></table>`;
 		}
 		case "image": {
 			if (!b.src)
@@ -848,7 +851,11 @@ export function layoutOf(blocks: Block[], t: Theme) {
 	});
 }
 
-/** The whole email. */
+/**
+ * The whole email. Outlook on Windows reads neither max-width nor a link's padding, so what it
+ * needs is in comments only it reads (a table of the email's width around the box, and 96 dpi so
+ * pixels stay pixels on scaled screens) and in mso- styles others skip.
+ */
 export function renderEmail(doc: EmailDoc, o: { title?: string; context?: BlockEvalContext } = {}) {
 	const resolved = o.context ? filterDocForContact(doc, o.context) : doc;
 	const t = resolved.theme;
@@ -889,7 +896,7 @@ export function renderEmail(doc: EmailDoc, o: { title?: string; context?: BlockE
 		})
 		.join("\n");
 	return `<!doctype html>
-<html lang="en" xmlns="http://www.w3.org/1999/xhtml">
+<html lang="en" xmlns="http://www.w3.org/1999/xhtml" xmlns:o="urn:schemas-microsoft-com:office:office">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -897,6 +904,7 @@ export function renderEmail(doc: EmailDoc, o: { title?: string; context?: BlockE
 <meta name="color-scheme" content="light only">
 <meta name="supported-color-schemes" content="light only">
 <title>${esc(o.title ?? "")}</title>
+<!--[if mso]><xml><o:OfficeDocumentSettings><o:PixelsPerInch>96</o:PixelsPerInch></o:OfficeDocumentSettings></xml><![endif]-->
 ${fonts.length ? `<link href="https://fonts.googleapis.com/css2?${fonts.map((f) => `family=${f}`).join("&")}&display=swap" rel="stylesheet">` : ""}
 <style>
 ${faces}
@@ -918,9 +926,11 @@ h1,h2,h3{margin:0}
 <body style="margin:0;padding:0;background:${t.background};">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="${t.background}" style="background:${t.background};">
 <tr><td class="mr-outer" align="center" style="padding:32px 12px;">
+<!--[if mso]><table role="presentation" align="center" width="${t.width}" cellpadding="0" cellspacing="0" border="0"><tr><td width="${t.width}"><![endif]-->
 <table role="presentation" class="mr-box" width="${t.width}" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:${t.width}px;background:${t.surface};border-radius:${t.radius}px;font-family:${bodyStack(t)};">
 ${rows}
 </table>
+<!--[if mso]></td></tr></table><![endif]-->
 </td></tr>
 </table>
 </body>

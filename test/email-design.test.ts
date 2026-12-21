@@ -8,6 +8,7 @@ import {
 	renderEmail,
 } from "@/lib/email-doc";
 import { buildStarter, STARTERS, starterDoc } from "@/lib/email-templates";
+import { htmlToText } from "@/lib/template-fill";
 import { createBroadcast, updateBroadcast } from "@/server/broadcasts";
 import { serveMedia, uploadMedia } from "@/server/media";
 import { createTemplate, publishTemplate } from "@/server/templates";
@@ -72,6 +73,63 @@ describe("email designs", () => {
 			"logo",
 		] as const)
 			expect(renderEmail({ ...doc, blocks: [newBlock(t)] })).toContain("<table");
+	});
+
+	/** Tags still open at the end, or closed out of order (void ones aside). */
+	const unbalanced = (html: string) => {
+		const open: string[] = [];
+		for (const m of html.matchAll(/<(\/?)([a-z][a-z0-9:]*)\b[^>]*?(\/?)>/gi)) {
+			const tag = (m[2] as string).toLowerCase();
+			if (m[3] || /^(meta|link|img|br|hr)$/.test(tag)) continue;
+			if (!m[1]) open.push(tag);
+			else if (open.pop() !== tag) return `</${tag}>`;
+		}
+		return open.join(" ");
+	};
+	const MSO = /<!--\[if mso\]>([\s\S]*?)<!\[endif\]-->/g;
+
+	it("gives Outlook on Windows a fixed width and buttons with room, in valid HTML for the rest", () => {
+		const doc = parseDoc({
+			theme: { width: 640, accent: "#4f46e5" },
+			blocks: [
+				{ type: "button", label: "Book", url: "https://hotel.test/?a=1&b=2" },
+				{ type: "button", label: "All of it", url: "https://hotel.test", full: true },
+				{ type: "columns", columns: [[{ type: "button", label: "In a column" }], []] },
+			],
+		}) as EmailDoc;
+		const html = renderEmail(doc);
+		// The box sits in a table of the email's width that only Outlook reads.
+		const [head, start, end] = [...html.matchAll(MSO)].map((m) => m[1]);
+		expect(head).toContain("<o:PixelsPerInch>96</o:PixelsPerInch>");
+		expect(start).toMatch(/^<table [^>]*width="640"[^>]*><tr><td width="640">$/);
+		expect(end).toBe("</td></tr></table>");
+		// Each button's room is on its cell for Outlook, and on the link (all of it) elsewhere.
+		const cells = html.match(
+			/<td align="center" valign="middle" bgcolor="#4f46e5" style="border-radius:12px;mso-padding-alt:14px 26px;"><a [^>]*padding:14px 26px;[^>]*mso-padding-alt:0;/g,
+		);
+		expect(cells).toHaveLength(3);
+		// Whole on its own as every other inbox reads it, and as Outlook does; no comment is left
+		// open, and none inside another.
+		const others = html.replace(MSO, "");
+		expect(others).not.toMatch(/<!--|-->|<!\[/);
+		expect(unbalanced(others)).toBe("");
+		expect(unbalanced(html.replace(MSO, "$1"))).toBe("");
+		// One link per button: nothing for click tracking or the text part to count twice.
+		expect(html.match(/<a\b/g)).toHaveLength(3);
+		expect(htmlToText(html)).toBe(
+			"Book (https://hotel.test/?a=1&b=2)\n\nAll of it (https://hotel.test)\n\nIn a column (#)",
+		);
+	});
+
+	it("spends under half a KB of Gmail's 102 KB on what only Outlook reads", () => {
+		const forOutlook = [...renderEmail(parseDoc({ blocks: [] }) as EmailDoc).matchAll(MSO)]
+			.map((m) => m[0].length)
+			.reduce((a, b) => a + b, 0);
+		expect(forOutlook).toBeLessThan(512);
+		for (const s of STARTERS)
+			expect(
+				renderEmail(buildStarter(s, { name: "Harbor Inn", logo: null })).length,
+			).toBeLessThan(40 * 1024);
 	});
 
 	it("shows logos as they are, rounded or in a circle, never cut off on a tile", () => {
