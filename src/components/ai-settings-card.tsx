@@ -1,4 +1,4 @@
-import { Sparkles, Trash2 } from "lucide-react";
+import { PlugZap, Sparkles, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
@@ -24,17 +24,17 @@ import {
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
-import { clearAiSettingsFn, getAiSettingsFn, saveAiSettingsFn } from "@/functions/ai";
+import {
+	clearAiSettingsFn,
+	getAiSettingsFn,
+	saveAiSettingsFn,
+	testAiConnectionFn,
+} from "@/functions/ai";
+import { DEFAULT_MODELS, KNOWN_MODELS } from "@/lib/ai-models";
 import { errorMessage } from "@/lib/errors";
 import { useSketching } from "@/lib/sketch";
 
 type AiConfig = Awaited<ReturnType<typeof getAiSettingsFn>>;
-
-const MODEL_HINTS: Record<AiConfig["provider"], string> = {
-	anthropic: "claude-sonnet-4-5",
-	openai: "gpt-4o-mini",
-	compatible: "meta-llama/llama-3.3-70b-instruct",
-};
 
 /**
  * Optional BYO-key AI Copilot & Auto-Responder configuration (Settings → General).
@@ -43,13 +43,17 @@ export function AiSettingsCard({ canEdit }: { canEdit: boolean }) {
 	const sketching = useSketching();
 	const [config, setConfig] = useState<AiConfig | null>(null);
 	const [provider, setProvider] = useState<AiConfig["provider"]>("anthropic");
-	const [model, setModel] = useState("claude-sonnet-4-5");
+	const [model, setModel] = useState(DEFAULT_MODELS.anthropic);
 	const [baseUrl, setBaseUrl] = useState("");
 	const [apiKey, setApiKey] = useState("");
 	const [copilot, setCopilot] = useState(true);
 	const [autoMode, setAutoMode] = useState<AiConfig["auto_mode"]>("off");
 	const [systemPrompt, setSystemPrompt] = useState("");
+	// Until the saved settings are here, what someone types would be overwritten by them.
+	const locked = !canEdit || (!sketching && !config);
 	const [busy, setBusy] = useState(false);
+	const [testing, setTesting] = useState(false);
+	const [tested, setTested] = useState<{ ok: boolean; text: string } | null>(null);
 
 	useEffect(() => {
 		if (sketching) return;
@@ -63,18 +67,41 @@ export function AiSettingsCard({ canEdit }: { canEdit: boolean }) {
 				setAutoMode(c.auto_mode);
 				setSystemPrompt(c.system_prompt ?? "");
 			})
-			.catch(() => {});
+			.catch(async (error) => toast.error(await errorMessage(error)));
 	}, [sketching]);
+
+	/** What the form says about the provider, to save it or to try it first. */
+	const connection = () => ({
+		provider,
+		model: model.trim() || DEFAULT_MODELS[provider],
+		base_url: baseUrl.trim() || null,
+		...(apiKey.trim() ? { api_key: apiKey.trim() } : {}),
+	});
+
+	const test = async () => {
+		setTesting(true);
+		setTested(null);
+		try {
+			const r = await testAiConnectionFn({ data: connection() });
+			setTested({
+				ok: r.ok,
+				text: r.ok
+					? `It works: ${r.model} answered in ${(r.ms / 1000).toFixed(1)} s.`
+					: (r.error ?? "The provider didn't answer."),
+			});
+		} catch (error) {
+			setTested({ ok: false, text: await errorMessage(error) });
+		} finally {
+			setTesting(false);
+		}
+	};
 
 	const save = async () => {
 		setBusy(true);
 		try {
 			const next = await saveAiSettingsFn({
 				data: {
-					provider,
-					model: model.trim() || MODEL_HINTS[provider],
-					base_url: baseUrl.trim() || null,
-					...(apiKey.trim() ? { api_key: apiKey.trim() } : {}),
+					...connection(),
 					copilot_enabled: copilot,
 					auto_mode: autoMode,
 					system_prompt: systemPrompt.trim() || null,
@@ -126,17 +153,20 @@ export function AiSettingsCard({ canEdit }: { canEdit: boolean }) {
 				</CardAction>
 			</CardHeader>
 			<CardContent className="flex flex-col gap-4">
-				<div className="grid gap-4 sm:grid-cols-2">
+				<div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
 					<Field>
 						<FieldLabel htmlFor="ai-provider">Provider</FieldLabel>
 						<Select
 							value={provider}
-							disabled={!canEdit}
+							disabled={locked}
 							onValueChange={(v) => {
 								const next = v as AiConfig["provider"];
 								setProvider(next);
-								if (!model || Object.values(MODEL_HINTS).includes(model))
-									setModel(MODEL_HINTS[next]);
+								// Another provider: its own models, and no address left over from a
+								// field that's no longer on screen.
+								setModel(DEFAULT_MODELS[next]);
+								if (next !== "compatible") setBaseUrl("");
+								setTested(null);
 							}}
 						>
 							<SelectTrigger
@@ -159,10 +189,34 @@ export function AiSettingsCard({ canEdit }: { canEdit: boolean }) {
 						<Input
 							id="ai-model"
 							value={model}
-							disabled={!canEdit}
-							placeholder={MODEL_HINTS[provider]}
-							onChange={(e) => setModel(e.target.value)}
+							disabled={locked}
+							placeholder={DEFAULT_MODELS[provider]}
+							onChange={(e) => {
+								setModel(e.target.value);
+								setTested(null);
+							}}
 						/>
+						<div className="flex flex-wrap items-center gap-1.5">
+							{KNOWN_MODELS[provider].map((m) => (
+								<Button
+									key={m.id}
+									type="button"
+									variant={model === m.id ? "secondary" : "outline"}
+									size="xs"
+									aria-pressed={model === m.id}
+									disabled={locked}
+									onClick={() => {
+										setModel(m.id);
+										setTested(null);
+									}}
+								>
+									{m.name}
+								</Button>
+							))}
+						</div>
+						<FieldDescription>
+							Pick one, or type any model id your provider has.
+						</FieldDescription>
 					</Field>
 				</div>
 
@@ -172,7 +226,7 @@ export function AiSettingsCard({ canEdit }: { canEdit: boolean }) {
 						<Input
 							id="ai-base"
 							value={baseUrl}
-							disabled={!canEdit}
+							disabled={locked}
 							placeholder="https://openrouter.ai/api/v1"
 							onChange={(e) => setBaseUrl(e.target.value)}
 						/>
@@ -189,7 +243,7 @@ export function AiSettingsCard({ canEdit }: { canEdit: boolean }) {
 						type="password"
 						autoComplete="off"
 						value={apiKey}
-						disabled={!canEdit}
+						disabled={locked}
 						placeholder={
 							config?.configured
 								? "Leave blank to keep the saved key"
@@ -197,9 +251,37 @@ export function AiSettingsCard({ canEdit }: { canEdit: boolean }) {
 									? "sk-ant-…"
 									: "sk-…"
 						}
-						onChange={(e) => setApiKey(e.target.value)}
+						onChange={(e) => {
+							setApiKey(e.target.value);
+							setTested(null);
+						}}
 					/>
 				</Field>
+
+				{canEdit && (
+					<div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+						<Button
+							type="button"
+							variant="outline"
+							size="sm"
+							disabled={
+								testing || busy || locked || (!config?.configured && !apiKey.trim())
+							}
+							onClick={() => void test()}
+						>
+							{testing ? <Spinner /> : <PlugZap />}
+							Test connection
+						</Button>
+						<p
+							role="status"
+							className={`min-w-0 flex-1 basis-60 text-sm break-words ${
+								tested?.ok === false ? "text-destructive" : "text-muted-foreground"
+							}`}
+						>
+							{tested?.text ?? "Asks the provider for one word. Nothing is saved."}
+						</p>
+					</div>
+				)}
 
 				<div className="flex items-center justify-between gap-4 rounded-lg border px-3.5 py-2.5">
 					<div>
@@ -211,7 +293,7 @@ export function AiSettingsCard({ canEdit }: { canEdit: boolean }) {
 					</div>
 					<Switch
 						checked={copilot}
-						disabled={!canEdit}
+						disabled={locked}
 						onCheckedChange={setCopilot}
 					/>
 				</div>
@@ -220,7 +302,7 @@ export function AiSettingsCard({ canEdit }: { canEdit: boolean }) {
 					<FieldLabel htmlFor="ai-auto">Automatic replies</FieldLabel>
 					<Select
 						value={autoMode}
-						disabled={!canEdit}
+						disabled={locked}
 						onValueChange={(v) => setAutoMode(v as AiConfig["auto_mode"])}
 					>
 						<SelectTrigger
@@ -241,7 +323,9 @@ export function AiSettingsCard({ canEdit }: { canEdit: boolean }) {
 						</SelectContent>
 					</Select>
 					<FieldDescription>
-						Suspicious or held messages are never sent to AI automatically.
+						The AI stays quiet when someone has the conversation or answered in the last
+						day, on suspicious, held or automatic mail, and after 5 answers in a row.
+						Live actions run only for customers whose identity is verified.
 					</FieldDescription>
 				</Field>
 
@@ -251,7 +335,7 @@ export function AiSettingsCard({ canEdit }: { canEdit: boolean }) {
 						id="ai-prompt"
 						rows={3}
 						value={systemPrompt}
-						disabled={!canEdit}
+						disabled={locked}
 						placeholder="Tone, refund guidelines, or sign-off style (e.g. concise, friendly, never promise refunds over $50 without a manager)."
 						onChange={(e) => setSystemPrompt(e.target.value)}
 					/>
@@ -275,7 +359,7 @@ export function AiSettingsCard({ canEdit }: { canEdit: boolean }) {
 					)}
 					<Button
 						type="button"
-						disabled={busy || (!config?.configured && !apiKey.trim())}
+						disabled={busy || locked || (!config?.configured && !apiKey.trim())}
 						onClick={() => void save()}
 					>
 						{busy && <Spinner />}

@@ -14,6 +14,7 @@ import {
 	polishReplyWithAi,
 	saveAiSettings,
 	summarizeConversationWithAi,
+	testAiConnection,
 	triageConversationWithAi,
 } from "@/server/ai";
 import { personOf } from "@/server/inboxes";
@@ -42,6 +43,21 @@ export const saveAiSettingsFn = createServerFn({ method: "POST" })
 	)
 	.handler(({ data, context }) =>
 		call(() => saveAiSettings(context.organizationId, data, context.userId)),
+	);
+
+/** Asks the provider for a word with what's in the form (the saved key, when none is typed). */
+export const testAiConnectionFn = createServerFn({ method: "POST" })
+	.middleware([can("settings:manage")])
+	.validator(
+		z.object({
+			provider: z.enum(AI_PROVIDERS).optional(),
+			model: z.string().trim().min(1).max(120).optional(),
+			base_url: z.string().trim().max(500).nullable().optional(),
+			api_key: z.string().trim().min(4).max(500).optional(),
+		}),
+	)
+	.handler(({ data, context }) =>
+		call(() => testAiConnection(context.organizationId, data, context.userId)),
 	);
 
 export const clearAiSettingsFn = createServerFn({ method: "POST" })

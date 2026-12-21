@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { KNOWN_MODELS } from "../../lib/ai-models";
 import { AccessError } from "../access";
 import {
 	AI_AUTO_MODES,
@@ -8,6 +9,7 @@ import {
 	getAiSettings,
 	saveAiSettings,
 	summarizeConversationWithAi,
+	testAiConnection,
 } from "../ai";
 import { personActor } from "./inbox-tools";
 import { organization, type Tool } from "./kit";
@@ -46,7 +48,14 @@ export const AI_TOOLS: Tool[] = [
 		input: {
 			organization,
 			provider: z.enum(AI_PROVIDERS).optional(),
-			model: z.string().min(1).max(120).optional(),
+			model: z
+				.string()
+				.min(1)
+				.max(120)
+				.optional()
+				.describe(
+					`Any model id the provider has. Known to work: ${KNOWN_MODELS.anthropic.map((m) => m.id).join(", ")} (anthropic); ${KNOWN_MODELS.openai.map((m) => m.id).join(", ")} (openai).`,
+				),
 			base_url: z.string().max(500).nullable().optional(),
 			copilot_enabled: z.boolean().optional(),
 			auto_mode: z.enum(AI_AUTO_MODES).optional(),
@@ -56,6 +65,21 @@ export const AI_TOOLS: Tool[] = [
 			const org = orgFor(ctx, a.organization as string | undefined, "settings:manage");
 			const { organization: _o, ...rest } = a;
 			return saveAiSettings(org.id, rest, ctx.userId);
+		},
+	},
+	{
+		name: "test_ai_connection",
+		title: "Test the AI connection",
+		description:
+			"Ask the organization's AI provider for one word with the saved key and settings, and answer whether it worked, how long it took and, when it failed, the provider's own error (a wrong key, a retired model, no credit). Pass model to try another one without saving it.",
+		input: {
+			organization,
+			model: z.string().min(1).max(120).optional(),
+		},
+		openWorld: true,
+		run: async (a, ctx) => {
+			const org = orgFor(ctx, a.organization as string | undefined, "settings:manage");
+			return testAiConnection(org.id, a.model ? { model: a.model } : {}, ctx.userId);
 		},
 	},
 	{
