@@ -130,6 +130,25 @@ async function teamActivity(conversationId: string) {
 }
 
 /**
+ * Whether round robin gave it to whoever has it: with it on, every conversation has someone the
+ * moment it arrives, before anyone looked. A person's choice, a rule's or a claim isn't this.
+ */
+async function onlyByTurn(x: typeof schema.conversations.$inferSelect) {
+	if (x.claimed_until) return false;
+	const { ROUND_ROBIN } = await import("./inbox-workflow");
+	const ia = schema.inboxActivity;
+	const last = await db
+		.select({ type: ia.actor_type, detail: ia.detail })
+		.from(ia)
+		.where(and(eq(ia.conversation_id, x.id), eq(ia.action, "conversation.assigned")))
+		.orderBy(desc(ia.created_at))
+		.limit(1)
+		.get();
+	const detail = last?.detail as { to?: string; by?: string } | null | undefined;
+	return last?.type === "system" && detail?.by === ROUND_ROBIN && detail.to === x.assignee_name;
+}
+
+/**
  * Why the AI must leave this conversation alone right now; null: it may go on. Read fresh each
  * time: before asking the model, and again before anything it wrote is saved or sent.
  */
@@ -153,7 +172,7 @@ async function standDown(
 	if (x.held_at) return "held";
 	if (x.status !== "open") return "resolved";
 	if (x.snoozed_until && x.snoozed_until > iso(now)) return "snoozed";
-	if (holderOf(x, now)) return "assigned";
+	if (holderOf(x, now) && !(await onlyByTurn(x))) return "assigned";
 	// Each message has its own run: the newest one's answers them all.
 	if (newest?.id !== messageId) return "newer_message";
 	if (team.personAt) {

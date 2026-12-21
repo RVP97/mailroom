@@ -18,7 +18,7 @@ import { db, schema } from "@/server/db";
 import { gunzipJson } from "@/server/gzip";
 import { receiveSes } from "@/server/inbound";
 import { sender } from "@/server/inbox-api";
-import { addNote, giveTo, saveRule } from "@/server/inbox-workflow";
+import { addNote, giveTo, ROUND_ROBIN, saveRule } from "@/server/inbox-workflow";
 import { createInbox, type InboxActor } from "@/server/inboxes";
 import { setSetting } from "@/server/settings";
 import { iso } from "@/server/time";
@@ -567,6 +567,26 @@ describe("automatic answers: people first", () => {
 		await settled();
 		expect(next.conversation).toBe(m.conversation);
 		expect(world.asked).toHaveLength(1);
+		expect(await maybeAutoRespond(org.id, next.conversation, next.id)).toEqual({
+			did: "nothing",
+			why: "assigned",
+		});
+	});
+
+	it("answers what round robin handed out, until a person takes it", async () => {
+		const { org, to } = await setUp();
+		const world = outside();
+		const m = await arrive(world, to);
+		await settled();
+		const pat = { reader: "user:pat", name: "Pat", type: "person" as const, email: null };
+		await giveTo(await conversation(m.conversation), pat, ROUND_ROBIN, clock);
+		const next = await arrive(world, to, { inReplyTo: m.messageId, text: "And dinner?" });
+		await settled();
+		expect(next.conversation).toBe(m.conversation);
+		expect(world.asked).toHaveLength(2);
+
+		// The same person, chosen by someone on the team.
+		await giveTo(await conversation(m.conversation), pat, "Ana", clock + 60_000);
 		expect(await maybeAutoRespond(org.id, next.conversation, next.id)).toEqual({
 			did: "nothing",
 			why: "assigned",

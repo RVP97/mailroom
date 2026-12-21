@@ -396,6 +396,9 @@ export async function assign(
 	return who;
 }
 
+/** Who "assigned" what round robin handed out, as the inbox's activity keeps it. */
+export const ROUND_ROBIN = "Round robin";
+
 /** Round robin: the next of the inbox's members (after the last one), skipping the full. */
 export async function nextInTurn(inbox: Inbox, now = Date.now()) {
 	const s = settingsOf(inbox);
@@ -1465,7 +1468,7 @@ export async function onInbound(
 		if (m.created && !assigned && !holderOf(now2, now)) {
 			const next = await nextInTurn(inbox, now);
 			if (next) {
-				await giveTo(now2, next, "Round robin", now);
+				await giveTo(now2, next, ROUND_ROBIN, now);
 			}
 		}
 		await planSla(now2, now, { inbound: true });
@@ -1556,7 +1559,7 @@ async function runAction(
 		}
 		case "round_robin": {
 			const next = await nextInTurn(inbox, now);
-			if (next) await giveTo(x, next, "Round robin", now);
+			if (next) await giveTo(x, next, ROUND_ROBIN, now);
 			return !!next;
 		}
 		case "snooze_hours": {
