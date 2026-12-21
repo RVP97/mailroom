@@ -15,6 +15,7 @@ import {
 	Monitor,
 	Moon,
 	Newspaper,
+	PanelLeft,
 	Search,
 	Sun,
 	UserSearch,
@@ -30,6 +31,7 @@ import { Kbd } from "@/components/ui/kbd";
 import { Spinner } from "@/components/ui/spinner";
 import { searchEverythingFn } from "@/functions/search";
 import type { Me } from "@/lib/me";
+import { DEEPER, type NavItem } from "@/lib/nav";
 
 type Hit = Awaited<ReturnType<typeof searchEverythingFn>>["hits"][number];
 
@@ -78,19 +80,10 @@ function useSearch(q: string, open: boolean) {
 	return state;
 }
 
-export type NavItem = {
-	to: string;
-	label: string;
-	icon: LucideIcon;
-	key?: string;
-	/** Other paths that belong to it (an inbox's workflow page belongs to Agent inboxes). */
-	also?: string[];
-};
-
 const Ctx = createContext<{ open: () => void }>({ open: () => {} });
 export const useCommandMenu = () => useContext(Ctx);
 
-const isTyping = (t: EventTarget | null) =>
+export const isTyping = (t: EventTarget | null) =>
 	t instanceof HTMLElement &&
 	(t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName));
 
@@ -102,11 +95,16 @@ export function CommandMenu({
 	nav,
 	me,
 	onSwitchOrg,
+	railed,
+	onToggleRail,
 	children,
 }: {
 	nav: NavItem[];
 	me: Me;
 	onSwitchOrg: (id: string) => void;
+	/** The sidebar shows as its icon rail. */
+	railed: boolean;
+	onToggleRail: () => void;
 	children: ReactNode;
 }) {
 	const router = useRouter();
@@ -306,6 +304,25 @@ export function CommandMenu({
 											{n.label}
 										</Item>
 									))}
+									{/* Pages inside those, once something is typed. */}
+									{q &&
+										DEEPER.map((n) => (
+											<Item
+												key={n.label}
+												value={`go ${n.label}`}
+												icon={n.icon}
+												onSelect={() =>
+													run(() =>
+														router.navigate({
+															to: n.to,
+															search: n.search ?? {},
+														}),
+													)
+												}
+											>
+												{n.label}
+											</Item>
+										))}
 								</Command.Group>
 								{me.organizations.length > 1 && (
 									<Command.Group heading="Switch organization">
@@ -330,6 +347,19 @@ export function CommandMenu({
 											))}
 									</Command.Group>
 								)}
+								<Command.Group
+									heading="Menu"
+									className="hidden lg:block"
+								>
+									<Item
+										value="collapse expand the menu sidebar"
+										icon={PanelLeft}
+										shortcut={["⌘B"]}
+										onSelect={() => run(onToggleRail)}
+									>
+										{railed ? "Expand the menu" : "Collapse the menu"}
+									</Item>
+								</Command.Group>
 								<Command.Group heading="Theme">
 									<Item
 										value="theme light"

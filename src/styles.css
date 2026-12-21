@@ -6,6 +6,19 @@
 
 @custom-variant dark (&:is(.dark *));
 
+/* The sidebar as a rail of icons (src/lib/nav-state.ts): picked, or, until someone picks, in the
+   inbox when the window is under 1500px. In CSS, so the first paint is already right. */
+@custom-variant rail {
+	&:is([data-rail="on"] *) {
+		@slot;
+	}
+	@media (width < 1500px) {
+		&:is([data-rail="auto"] *) {
+			@slot;
+		}
+	}
+}
+
 /*
  * Mailroom's design tokens.
  *
