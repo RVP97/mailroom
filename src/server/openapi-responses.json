@@ -932,6 +932,8 @@
 						"opened": { "type": "number" },
 						"clicked": { "type": "number" },
 						"unsubscribed": { "type": "number" },
+						"human_opened": { "type": "number" },
+						"human_clicked": { "type": "number" },
 						"total": { "type": "number" }
 					},
 					"required": [
@@ -946,6 +948,8 @@
 						"opened",
 						"clicked",
 						"unsubscribed",
+						"human_opened",
+						"human_clicked",
 						"total"
 					]
 				},
@@ -2127,6 +2131,66 @@
 		"Email": {
 			"type": "object",
 			"properties": {
+				"scheduled_at": { "type": ["string", "null"], "format": "date-time" },
+				"created_at": { "type": "string", "format": "date-time" },
+				"tags": {
+					"type": ["array", "null"],
+					"items": {
+						"type": "object",
+						"properties": {
+							"name": { "type": "string" },
+							"value": { "type": "string" }
+						},
+						"required": ["name", "value"]
+					}
+				},
+				"unsubscribe_group": { "type": ["string", "null"] },
+				"topic_id": { "type": ["string", "null"] },
+				"error": { "type": ["string", "null"] },
+				"dropped_recipients": {
+					"type": ["object", "null"],
+					"additionalProperties": { "type": "string" }
+				},
+				"events": {
+					"type": "array",
+					"items": {
+						"type": "object",
+						"properties": {
+							"type": { "type": "string" },
+							"at": { "type": "string", "format": "date-time" },
+							"recipient": { "type": ["string", "null"] },
+							"data": { "type": ["object", "null"], "additionalProperties": {} },
+							"actor": {
+								"type": ["string", "null"],
+								"enum": ["automatic", "person", "unknown", null]
+							},
+							"actor_reason": {
+								"type": ["string", "null"],
+								"enum": [
+									"apple_privacy",
+									"before_delivery",
+									"browser",
+									"gmail_prefetch",
+									"gmail_proxy",
+									"link_sweep",
+									"mail_app",
+									"mail_proxy",
+									"no_agent",
+									"prefetch",
+									"scanner",
+									"ses_bot",
+									"soon",
+									"too_fast",
+									"unrecognized",
+									null
+								]
+							}
+						},
+						"required": ["type", "at", "recipient", "data", "actor", "actor_reason"]
+					}
+				},
+				"human_opened_at": { "type": ["string", "null"], "format": "date-time" },
+				"human_clicked_at": { "type": ["string", "null"], "format": "date-time" },
 				"object": { "type": "string", "const": "email" },
 				"id": { "type": "string" },
 				"test": { "type": "boolean" },
@@ -2157,41 +2221,20 @@
 					]
 				},
 				"last_event": { "type": "string" },
-				"scheduled_at": { "type": ["string", "null"], "format": "date-time" },
-				"created_at": { "type": "string", "format": "date-time" },
-				"tags": {
-					"type": ["array", "null"],
-					"items": {
-						"type": "object",
-						"properties": {
-							"name": { "type": "string" },
-							"value": { "type": "string" }
-						},
-						"required": ["name", "value"]
-					}
-				},
-				"unsubscribe_group": { "type": ["string", "null"] },
-				"topic_id": { "type": ["string", "null"] },
-				"error": { "type": ["string", "null"] },
-				"dropped_recipients": {
-					"type": ["object", "null"],
-					"additionalProperties": { "type": "string" }
-				},
-				"events": {
-					"type": "array",
-					"items": {
-						"type": "object",
-						"properties": {
-							"type": { "type": "string" },
-							"at": { "type": "string", "format": "date-time" },
-							"recipient": { "type": ["string", "null"] },
-							"data": { "type": ["object", "null"], "additionalProperties": {} }
-						},
-						"required": ["type", "at", "recipient", "data"]
-					}
-				}
+				"opened_at": { "type": ["string", "null"], "format": "date-time" },
+				"clicked_at": { "type": ["string", "null"], "format": "date-time" }
 			},
 			"required": [
+				"scheduled_at",
+				"created_at",
+				"tags",
+				"unsubscribe_group",
+				"topic_id",
+				"error",
+				"dropped_recipients",
+				"events",
+				"human_opened_at",
+				"human_clicked_at",
 				"object",
 				"id",
 				"test",
@@ -2206,14 +2249,8 @@
 				"text",
 				"status",
 				"last_event",
-				"scheduled_at",
-				"created_at",
-				"tags",
-				"unsubscribe_group",
-				"topic_id",
-				"error",
-				"dropped_recipients",
-				"events"
+				"opened_at",
+				"clicked_at"
 			]
 		},
 		"EmailSummary": {
@@ -2269,7 +2306,9 @@
 					}
 				},
 				"open_count": { "type": "number" },
-				"click_count": { "type": "number" }
+				"click_count": { "type": "number" },
+				"auto_open_count": { "type": "number" },
+				"auto_click_count": { "type": "number" }
 			},
 			"required": [
 				"test",
@@ -2293,7 +2332,9 @@
 				"api_key_id",
 				"tags",
 				"open_count",
-				"click_count"
+				"click_count",
+				"auto_open_count",
+				"auto_click_count"
 			]
 		},
 		"Firewall": {
@@ -3496,6 +3537,8 @@
 							},
 							"open_count": { "type": "number" },
 							"click_count": { "type": "number" },
+							"auto_open_count": { "type": "number" },
+							"auto_click_count": { "type": "number" },
 							"created_at": { "type": "string", "format": "date-time" }
 						},
 						"required": [
@@ -3507,6 +3550,8 @@
 							"dropped",
 							"open_count",
 							"click_count",
+							"auto_open_count",
+							"auto_click_count",
 							"created_at"
 						]
 					}
@@ -4106,7 +4151,9 @@
 						"broadcast_id": { "type": ["string", "null"] },
 						"template_id": { "type": ["string", "null"] },
 						"opened_at": { "type": ["string", "null"], "format": "date-time" },
-						"clicked_at": { "type": ["string", "null"], "format": "date-time" }
+						"clicked_at": { "type": ["string", "null"], "format": "date-time" },
+						"human_opened_at": { "type": ["string", "null"], "format": "date-time" },
+						"human_clicked_at": { "type": ["string", "null"], "format": "date-time" }
 					},
 					"required": [
 						"kind",
@@ -4118,7 +4165,9 @@
 						"broadcast_id",
 						"template_id",
 						"opened_at",
-						"clicked_at"
+						"clicked_at",
+						"human_opened_at",
+						"human_clicked_at"
 					]
 				},
 				{
@@ -4227,6 +4276,8 @@
 				"complained": { "type": "number" },
 				"opened": { "type": "number" },
 				"clicked": { "type": "number" },
+				"human_opened": { "type": "number" },
+				"human_clicked": { "type": "number" },
 				"failed": { "type": "number" },
 				"delayed": { "type": "number" },
 				"suppressed": { "type": "number" }
@@ -4239,6 +4290,8 @@
 				"complained",
 				"opened",
 				"clicked",
+				"human_opened",
+				"human_clicked",
 				"failed",
 				"delayed",
 				"suppressed"
@@ -7242,8 +7295,10 @@
 									"sent": { "type": "number" },
 									"delivered": { "type": "number" },
 									"opened": { "type": "number" },
+									"human_opened": { "type": "number" },
 									"deliveryRate": { "type": "number" },
-									"openRate": { "type": "number" }
+									"openRate": { "type": "number" },
+									"humanOpenRate": { "type": "number" }
 								},
 								"required": [
 									"bounceRate",
@@ -7254,8 +7309,10 @@
 									"sent",
 									"delivered",
 									"opened",
+									"human_opened",
 									"deliveryRate",
-									"openRate"
+									"openRate",
+									"humanOpenRate"
 								]
 							}
 						},
@@ -7272,6 +7329,8 @@
 									"complained": { "type": "number" },
 									"opened": { "type": "number" },
 									"clicked": { "type": "number" },
+									"human_opened": { "type": "number" },
+									"human_clicked": { "type": "number" },
 									"failed": { "type": "number" },
 									"delayed": { "type": "number" },
 									"suppressed": { "type": "number" }
@@ -7285,6 +7344,8 @@
 									"complained",
 									"opened",
 									"clicked",
+									"human_opened",
+									"human_clicked",
 									"failed",
 									"delayed",
 									"suppressed"

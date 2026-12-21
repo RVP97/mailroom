@@ -15,6 +15,8 @@ export type Person = {
 		broadcast_id: string | null;
 		opened_at: string | null;
 		clicked_at: string | null;
+		human_opened_at: string | null;
+		human_clicked_at: string | null;
 		created_at: string;
 	}[];
 	last_rating: { rating: number; at: string | null } | null;
@@ -229,9 +231,9 @@ export function PersonFacts({ p, brand }: { p: Person; brand: string }) {
 					<h3 className="eyebrow mb-1">Last broadcasts</h3>
 					<ul className="flex flex-col">
 						{p.broadcasts.map((b) => {
-							const Icon = b.clicked_at
+							const Icon = b.human_clicked_at
 								? MousePointerClick
-								: b.opened_at
+								: b.human_opened_at
 									? MailOpen
 									: Send;
 							return (
@@ -241,16 +243,18 @@ export function PersonFacts({ p, brand }: { p: Person; brand: string }) {
 										params={{ id: b.id }}
 										className="-mx-2 flex items-center gap-2 rounded-md px-2 py-1.5 text-sm transition-colors hover:bg-muted/60"
 										title={
-											b.clicked_at
+											b.human_clicked_at
 												? "Opened and clicked"
-												: b.opened_at
+												: b.human_opened_at
 													? "Opened"
-													: "Not opened"
+													: b.opened_at
+														? "Only opened automatically"
+														: "Not opened"
 										}
 									>
 										<Icon
 											className={
-												b.opened_at
+												b.human_opened_at
 													? "size-3.5 shrink-0 text-foreground"
 													: "size-3.5 shrink-0 text-muted-foreground"
 											}

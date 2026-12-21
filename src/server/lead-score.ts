@@ -1,6 +1,7 @@
 import { and, desc, eq, type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db, schema } from "./db";
+import { CLICKED_BY_PERSON, OPENED_BY_PERSON } from "./human";
 import {
 	checkRules,
 	compile,
@@ -184,9 +185,9 @@ function partsSql(brand: string, s: Scoring, now: number): SQL[] {
 			case "email": {
 				const col =
 					r.action === "opened"
-						? sql`AND opened_at IS NOT NULL`
+						? sql`AND ${sql.raw(OPENED_BY_PERSON)} IS NOT NULL`
 						: r.action === "clicked"
-							? sql`AND clicked_at IS NOT NULL`
+							? sql`AND ${sql.raw(CLICKED_BY_PERSON)} IS NOT NULL`
 							: sql``;
 				return capped(
 					r.points,

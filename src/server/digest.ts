@@ -89,7 +89,7 @@ async function digestData(organizationId: string, now = Date.now()): Promise<Dig
 	const t = week.totals;
 	if (!t.sent && !before.totals.sent && !issues.length) return null;
 	const lines = [
-		`Last week you sent ${num(t.sent)} emails${change(t.sent, before.totals.sent)}. ${pct(rate(t.delivered, t.sent))} were delivered, ${pct(rate(t.opened, t.delivered))} opened and ${pct(rate(t.clicked, t.delivered))} clicked.`,
+		`Last week you sent ${num(t.sent)} emails${change(t.sent, before.totals.sent)}. ${pct(rate(t.delivered, t.sent))} were delivered, ${pct(rate(t.human_opened, t.delivered))} opened and ${pct(rate(t.human_clicked, t.delivered))} clicked, by people.`,
 		`Bounces were ${pct(week.health.bounceRate)} and spam reports ${pct(week.health.complaintRate)} (SES reviews an account at 5% and 0.1%).`,
 	];
 	if (latency.all.count)

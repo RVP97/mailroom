@@ -11,6 +11,7 @@ import {
 } from "drizzle-orm/sqlite-core";
 import type { BrandKit } from "../../lib/brand-kit";
 import type { Block, EmailDoc } from "../../lib/email-doc";
+import type { Actor, ActorReason } from "../../lib/human";
 import type { FileStorage } from "../chat-storage";
 import type { SegmentRules } from "../live-segments";
 import { organization, user } from "./auth-schema";
@@ -328,8 +329,17 @@ export const emails = sqliteTable(
 		bounced_at: text("bounced_at"),
 		bounce_type: text("bounce_type"),
 		complained_at: text("complained_at"),
+		/** Every open and click, whoever made them, and how many a machine did (src/server/human.ts). */
 		open_count: integer("open_count").notNull().default(0),
 		click_count: integer("click_count").notNull().default(0),
+		auto_open_count: integer("auto_open_count").notNull().default(0),
+		auto_click_count: integer("auto_click_count").notNull().default(0),
+		/**
+		 * The first open and click not known to be a machine's. Read them through openedByPerson and
+		 * clickedByPerson (src/server/human.ts): on emails from before the split they're empty.
+		 */
+		human_opened_at: text("human_opened_at"),
+		human_clicked_at: text("human_clicked_at"),
 		/**
 		 * The app's unsubscribe group (one of its customers, a list…): the email carries a
 		 * one-click unsubscribe link, and whoever left the group isn't sent to (unsubscribes).
@@ -1040,6 +1050,9 @@ export const emailEvents = sqliteTable(
 		at: text("at").notNull(),
 		recipient: text("recipient"),
 		data: text("data", { mode: "json" }).$type<Record<string, unknown>>(),
+		/** Opens and clicks: who made it, and what says so (src/lib/human.ts). Null before the split. */
+		actor: text("actor").$type<Actor>(),
+		actor_reason: text("actor_reason").$type<ActorReason>(),
 	},
 	(t) => [index("email_events_email_idx").on(t.email_id, t.at)],
 );
@@ -1169,6 +1182,9 @@ export const dailyStats = sqliteTable(
 		complained: integer("complained").notNull().default(0),
 		opened: integer("opened").notNull().default(0),
 		clicked: integer("clicked").notNull().default(0),
+		/** What to take off opened and clicked for the people's (can go below 0: src/server/human.ts). */
+		auto_opened: integer("auto_opened").notNull().default(0),
+		auto_clicked: integer("auto_clicked").notNull().default(0),
 		failed: integer("failed").notNull().default(0),
 		delayed: integer("delayed").notNull().default(0),
 		/** Never sent: every recipient was on the suppression list, unsubscribed or blocked. */
@@ -1191,6 +1207,9 @@ export const domainStats = sqliteTable(
 		complained: integer("complained").notNull().default(0),
 		opened: integer("opened").notNull().default(0),
 		clicked: integer("clicked").notNull().default(0),
+		/** What to take off opened and clicked for the people's (can go below 0: src/server/human.ts). */
+		auto_opened: integer("auto_opened").notNull().default(0),
+		auto_clicked: integer("auto_clicked").notNull().default(0),
 		failed: integer("failed").notNull().default(0),
 		delayed: integer("delayed").notNull().default(0),
 		suppressed: integer("suppressed").notNull().default(0),
@@ -1211,6 +1230,7 @@ export const providerStats = sqliteTable(
 		bounced: integer("bounced").notNull().default(0),
 		complained: integer("complained").notNull().default(0),
 		opened: integer("opened").notNull().default(0),
+		auto_opened: integer("auto_opened").notNull().default(0),
 	},
 	(t) => [primaryKey({ columns: [t.organization_id, t.day, t.provider] })],
 );

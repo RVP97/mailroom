@@ -149,7 +149,7 @@ function Item({ x, brand }: { x: TimelineItem; brand: string }) {
 			);
 		}
 		case "email": {
-			const did = x.clicked_at ? "clicked" : x.opened_at ? "opened" : null;
+			const did = x.human_clicked_at ? "clicked" : x.human_opened_at ? "opened" : null;
 			return (
 				<Row
 					icon={did === "clicked" ? MousePointerClick : did ? MailOpen : Send}
@@ -166,7 +166,9 @@ function Item({ x, brand }: { x: TimelineItem; brand: string }) {
 								? "Opened and clicked"
 								: did === "opened"
 									? "Opened"
-									: x.status.replace(/_/g, " ")}
+									: x.opened_at
+										? "Only opened automatically"
+										: x.status.replace(/_/g, " ")}
 						</>
 					}
 				>

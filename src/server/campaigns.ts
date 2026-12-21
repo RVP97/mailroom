@@ -3,6 +3,7 @@ import { z } from "zod";
 import { chunk, db, schema } from "./db";
 import { baseUrl } from "./env";
 import { notFound, validation } from "./errors";
+import { clickedByPerson, HUMAN_COUNTS, openedByPerson } from "./human";
 import { slugify } from "./newsletters";
 import { iso } from "./time";
 
@@ -146,6 +147,7 @@ export async function campaignReport(id: string) {
 			delivered: sql<number>`SUM(CASE WHEN ${e.delivered_at} IS NOT NULL THEN 1 ELSE 0 END)`,
 			opened: sql<number>`SUM(CASE WHEN ${e.opened_at} IS NOT NULL THEN 1 ELSE 0 END)`,
 			clicked: sql<number>`SUM(CASE WHEN ${e.clicked_at} IS NOT NULL THEN 1 ELSE 0 END)`,
+			...HUMAN_COUNTS,
 			bounced: sql<number>`SUM(CASE WHEN ${e.status} = 'bounced' THEN 1 ELSE 0 END)`,
 			complained: sql<number>`SUM(CASE WHEN ${e.complained_at} IS NOT NULL THEN 1 ELSE 0 END)`,
 		})
@@ -159,6 +161,8 @@ export async function campaignReport(id: string) {
 			reached: sql<number>`COUNT(DISTINCT CASE WHEN ${e.sent_at} IS NOT NULL THEN lower(json_extract(${e.to}, '$[0]')) END)`,
 			opened: sql<number>`COUNT(DISTINCT CASE WHEN ${e.opened_at} IS NOT NULL THEN lower(json_extract(${e.to}, '$[0]')) END)`,
 			clicked: sql<number>`COUNT(DISTINCT CASE WHEN ${e.clicked_at} IS NOT NULL THEN lower(json_extract(${e.to}, '$[0]')) END)`,
+			human_opened: sql<number>`COUNT(DISTINCT CASE WHEN ${openedByPerson} IS NOT NULL THEN lower(json_extract(${e.to}, '$[0]')) END)`,
+			human_clicked: sql<number>`COUNT(DISTINCT CASE WHEN ${clickedByPerson} IS NOT NULL THEN lower(json_extract(${e.to}, '$[0]')) END)`,
 		})
 		.from(e)
 		.where(
@@ -195,6 +199,8 @@ export async function campaignReport(id: string) {
 				delivered: n(r.delivered),
 				opened: n(r.opened),
 				clicked: n(r.clicked),
+				human_opened: n(r.human_opened),
+				human_clicked: n(r.human_clicked),
 				bounced: n(r.bounced),
 				complained: n(r.complained),
 			},
@@ -209,12 +215,16 @@ export async function campaignReport(id: string) {
 			delivered: sum("delivered"),
 			opened: sum("opened"),
 			clicked: sum("clicked"),
+			human_opened: sum("human_opened"),
+			human_clicked: sum("human_clicked"),
 			bounced: sum("bounced"),
 			complained: sum("complained"),
 			unsubscribed: n(unsub?.n),
 			people: n(people?.reached),
 			people_opened: n(people?.opened),
 			people_clicked: n(people?.clicked),
+			people_human_opened: n(people?.human_opened),
+			people_human_clicked: n(people?.human_clicked),
 		},
 	};
 }
@@ -235,6 +245,7 @@ export async function broadcastStats(ids: string[]) {
 					delivered: sql<number>`SUM(CASE WHEN ${e.delivered_at} IS NOT NULL THEN 1 ELSE 0 END)`,
 					opened: sql<number>`SUM(CASE WHEN ${e.opened_at} IS NOT NULL THEN 1 ELSE 0 END)`,
 					clicked: sql<number>`SUM(CASE WHEN ${e.clicked_at} IS NOT NULL THEN 1 ELSE 0 END)`,
+					...HUMAN_COUNTS,
 					bounced: sql<number>`SUM(CASE WHEN ${e.status} = 'bounced' THEN 1 ELSE 0 END)`,
 				})
 				.from(e)
@@ -260,6 +271,8 @@ export async function broadcastStats(ids: string[]) {
 				delivered: n(r.delivered),
 				opened: n(r.opened),
 				clicked: n(r.clicked),
+				human_opened: n(r.human_opened),
+				human_clicked: n(r.human_clicked),
 				bounced: n(r.bounced),
 				unsubscribed: left.get(r.id as string) ?? 0,
 			},
@@ -271,6 +284,8 @@ export async function broadcastStats(ids: string[]) {
 			delivered: number;
 			opened: number;
 			clicked: number;
+			human_opened: number;
+			human_clicked: number;
 			bounced: number;
 			unsubscribed: number;
 		}

@@ -485,8 +485,10 @@ const EVENTS: Record<WebhookEvent, string> = {
 	"email.delivery_delayed": "Their server put it off. SES keeps trying.",
 	"email.bounced": "It couldn't be delivered. `data.bounce` says why.",
 	"email.complained": "Someone marked it as spam.",
-	"email.opened": "Someone opened it, with open tracking on.",
-	"email.clicked": "Someone clicked a link, with click tracking on.",
+	"email.opened":
+		"It was opened, with open tracking on. `data.open.actor` says by whom: `person`, `automatic` or `unknown`.",
+	"email.clicked":
+		"A link was clicked, with click tracking on. `data.click.actor` says by whom: `person`, `automatic` or `unknown`.",
 	"email.failed": "It couldn't be sent.",
 	"email.suppressed": "Everyone it was for is on a suppression list or unsubscribed.",
 	"email.scheduled": "It was scheduled.",

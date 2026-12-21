@@ -675,6 +675,8 @@ export type Broadcast = {
 		opened: number;
 		clicked: number;
 		unsubscribed: number;
+		human_opened: number;
+		human_clicked: number;
 		total: number;
 	};
 	object: "broadcast";
@@ -1340,6 +1342,42 @@ export type Draft = {
 };
 
 export type Email = {
+	scheduled_at: string | null;
+	created_at: string;
+	tags: Array<{
+		name: string;
+		value: string;
+	}> | null;
+	unsubscribe_group: string | null;
+	topic_id: string | null;
+	error: string | null;
+	dropped_recipients: { [key: string]: string } | null;
+	events: Array<{
+		type: string;
+		at: string;
+		recipient: string | null;
+		data: { [key: string]: unknown } | null;
+		actor: "automatic" | "person" | "unknown" | null;
+		actor_reason:
+			| "apple_privacy"
+			| "before_delivery"
+			| "browser"
+			| "gmail_prefetch"
+			| "gmail_proxy"
+			| "link_sweep"
+			| "mail_app"
+			| "mail_proxy"
+			| "no_agent"
+			| "prefetch"
+			| "scanner"
+			| "ses_bot"
+			| "soon"
+			| "too_fast"
+			| "unrecognized"
+			| null;
+	}>;
+	human_opened_at: string | null;
+	human_clicked_at: string | null;
 	object: "email";
 	id: string;
 	test: boolean;
@@ -1366,22 +1404,8 @@ export type Email = {
 		| "soft_bounced"
 		| "suppressed";
 	last_event: string;
-	scheduled_at: string | null;
-	created_at: string;
-	tags: Array<{
-		name: string;
-		value: string;
-	}> | null;
-	unsubscribe_group: string | null;
-	topic_id: string | null;
-	error: string | null;
-	dropped_recipients: { [key: string]: string } | null;
-	events: Array<{
-		type: string;
-		at: string;
-		recipient: string | null;
-		data: { [key: string]: unknown } | null;
-	}>;
+	opened_at: string | null;
+	clicked_at: string | null;
 };
 
 export type EmailSummary = {
@@ -1422,6 +1446,8 @@ export type EmailSummary = {
 	}> | null;
 	open_count: number;
 	click_count: number;
+	auto_open_count: number;
+	auto_click_count: number;
 };
 
 /** What every error answers. */
@@ -2150,6 +2176,8 @@ export type Recipient = {
 		dropped: { [key: string]: string } | null;
 		open_count: number;
 		click_count: number;
+		auto_open_count: number;
+		auto_click_count: number;
 		created_at: string;
 	}>;
 };
@@ -2625,6 +2653,8 @@ export type TimelineItem =
 			template_id: string | null;
 			opened_at: string | null;
 			clicked_at: string | null;
+			human_opened_at: string | null;
+			human_clicked_at: string | null;
 	  }
 	| {
 			kind: "event";
@@ -2692,6 +2722,8 @@ export type Totals = {
 	complained: number;
 	opened: number;
 	clicked: number;
+	human_opened: number;
+	human_clicked: number;
 	failed: number;
 	delayed: number;
 	suppressed: number;
@@ -5146,8 +5178,10 @@ export interface Operations {
 				sent: number;
 				delivered: number;
 				opened: number;
+				human_opened: number;
 				deliveryRate: number;
 				openRate: number;
+				humanOpenRate: number;
 			}>;
 			series: Array<{
 				day: string;
@@ -5158,6 +5192,8 @@ export interface Operations {
 				complained: number;
 				opened: number;
 				clicked: number;
+				human_opened: number;
+				human_clicked: number;
 				failed: number;
 				delayed: number;
 				suppressed: number;

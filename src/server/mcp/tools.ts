@@ -63,6 +63,7 @@ import { dmarcSummary } from "../dmarc-reports";
 import { baseUrl } from "../env";
 import { ApiError, notFound, validation } from "../errors";
 import { getFirewall, setFirewall } from "../firewall";
+import { personTimes } from "../human";
 import {
 	getReceived,
 	inboundAddresses,
@@ -442,7 +443,7 @@ export const TOOLS: Tool[] = [
 		name: "get_stats",
 		title: "Sending stats",
 		description:
-			"An organization's daily counters (sent, delivered, bounced, complained, opened, clicked) and its bounce and complaint rates against SES's limits (review at 5% / 0.1%, pause at 10% / 0.5%).",
+			"An organization's daily counters (sent, delivered, bounced, complained, opened, clicked; human_opened and human_clicked are the ones people made; opened and clicked also hold automatic ones (Apple Mail loading images, security scanners)) and its bounce and complaint rates against SES's limits (review at 5% / 0.1%, pause at 10% / 0.5%).",
 		input: { organization, brand, days: z.number().int().min(1).max(90).optional() },
 		readOnly: true,
 		run: async (a, ctx) => {
@@ -465,7 +466,7 @@ export const TOOLS: Tool[] = [
 		name: "get_insights",
 		title: "Insights",
 		description:
-			"How each kind of email does over the last days: transactional and marketing domains apart, each template and each tag (sent, delivered, bounce, complaint, open and click rates), and time to inbox (seconds from SES to the recipient's server: typical, 1 in 10, 1 in 100) per mailbox provider, and Gmail Postmaster Tools per sending domain (Gmail's spam rate, DMARC/TLS rates, bulk-sender compliance) when connected.",
+			"How each kind of email does over the last days: transactional and marketing domains apart, each template and each tag (sent, delivered, bounce, complaint, open and click rates; humanOpenRate and humanClickRate leave out automatic opens and clicks, so use those), and time to inbox (seconds from SES to the recipient's server: typical, 1 in 10, 1 in 100) per mailbox provider, and Gmail Postmaster Tools per sending domain (Gmail's spam rate, DMARC/TLS rates, bulk-sender compliance) when connected.",
 		input: { organization, brand, days: z.number().int().min(1).max(90).optional() },
 		readOnly: true,
 		run: async (a, ctx) => {
@@ -576,7 +577,12 @@ export const TOOLS: Tool[] = [
 		input: {
 			organization,
 			brand,
-			status: z.enum(EMAIL_FILTERS).optional(),
+			status: z
+				.enum(EMAIL_FILTERS)
+				.optional()
+				.describe(
+					"human_opened / human_clicked: by a person; auto_opened / auto_clicked: only by a machine; opened / clicked: any",
+				),
 			day: z
 				.string()
 				.regex(/^\d{4}-\d{2}-\d{2}$/)
@@ -617,7 +623,7 @@ export const TOOLS: Tool[] = [
 		name: "get_email",
 		title: "Get an email",
 		description:
-			"One email with its timeline (sent, delivered, opened, bounced…). content: true adds its text, HTML, headers and attachments' names while Mailroom still keeps its body.",
+			"One email with its timeline (sent, delivered, opened, bounced…; each open and click says its actor, person, automatic or unknown, and why). content: true adds its text, HTML, headers and attachments' names while Mailroom still keeps its body.",
 		input: { organization, id: z.string(), content: z.boolean().optional() },
 		readOnly: true,
 		run: async (a, ctx) => {
@@ -647,6 +653,7 @@ export const TOOLS: Tool[] = [
 			}
 			return {
 				...rest,
+				...personTimes(row),
 				...(org.masked ? { subject: maskDigits(row.subject) } : {}),
 				...(content ? { content } : {}),
 				events: evs.map((e) => ({
@@ -654,6 +661,7 @@ export const TOOLS: Tool[] = [
 					at: e.at,
 					recipient: e.recipient,
 					data: e.data,
+					...(e.actor ? { actor: e.actor, actor_reason: e.actor_reason } : {}),
 				})),
 			};
 		},
@@ -1717,7 +1725,7 @@ export const TOOLS: Tool[] = [
 		name: "get_broadcast",
 		title: "Get a broadcast",
 		description:
-			"One broadcast with its content (html, text and its block design when made in the editor) and what happened to its emails (sent, delivered, opened, clicked, bounced, unsubscribed); before it goes, its audience size (and held_out: about how many quiet mode and the frequency cap leave out); once sent, its report (clicks per link, by provider), A/B variants, poll results, how many didn't open (a resend's audience), the replies it got (each a conversation tagged \"broadcast reply\"), the revenue credited to it and its web version; and whether it needs and has approval.",
+			"One broadcast with its content (html, text and its block design when made in the editor) and what happened to its emails (sent, delivered, opened, clicked, bounced, unsubscribed; human_opened and human_clicked are the ones people made; opened and clicked also hold automatic ones (Apple Mail loading images, security scanners)); before it goes, its audience size (and held_out: about how many quiet mode and the frequency cap leave out); once sent, its report (clicks per link, by provider), A/B variants, poll results, how many didn't open (a resend's audience), the replies it got (each a conversation tagged \"broadcast reply\"), the revenue credited to it and its web version; and whether it needs and has approval.",
 		input: { organization, broadcast: z.string().describe("Its id") },
 		readOnly: true,
 		run: async (a, ctx) => {

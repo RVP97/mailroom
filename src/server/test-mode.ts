@@ -369,6 +369,10 @@ async function testView(scope: Scope, id: string): Promise<EmailAnswer> {
 		text: content.text ?? null,
 		status: r.status,
 		last_event: r.last_event ?? r.status,
+		opened_at: null,
+		clicked_at: null,
+		human_opened_at: null,
+		human_clicked_at: null,
 		scheduled_at: r.status === "scheduled" ? r.send_at : null,
 		created_at: r.created_at,
 		tags: r.tags,
@@ -376,7 +380,7 @@ async function testView(scope: Scope, id: string): Promise<EmailAnswer> {
 		topic_id: /^topic:(.+)$/.exec(r.unsubscribe_group ?? "")?.[1] ?? null,
 		error: r.error,
 		dropped_recipients: r.dropped,
-		events: r.events ?? [],
+		events: (r.events ?? []).map((e) => ({ ...e, actor: null, actor_reason: null })),
 	};
 }
 
@@ -445,6 +449,8 @@ async function listTest(scope: Scope, url: URL) {
 			tags: r.tags,
 			open_count: 0,
 			click_count: 0,
+			auto_open_count: 0,
+			auto_click_count: 0,
 			scheduled_at: r.status === "scheduled" ? r.send_at : null,
 		})),
 	};

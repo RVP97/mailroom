@@ -1,11 +1,13 @@
 import { eq, or, sql } from "drizzle-orm";
+import type { Verdict } from "../lib/human";
 import { providerOf } from "../lib/providers";
 import { bareAddress } from "./aws/mime";
 import { type SnsMessage, trustedSnsUrl, verifySns } from "./aws/sns";
-import { bump } from "./counters";
+import { bump, senderDomain } from "./counters";
 import { batch, db, raw, schema } from "./db";
 import { retrying } from "./db/retry";
 import type { EmailStatus } from "./db/schema";
+import { classify, humanSet, personTimes, splitCounters, sweeping, sweepStatement } from "./human";
 import { markDelivered } from "./mailbox-checks";
 import { brandsOfOrganization, ownAccountByTopic } from "./org-aws";
 import { getSetting, setSetting } from "./settings";
@@ -45,8 +47,22 @@ export interface SesEvent {
 		complaintFeedbackType?: string;
 	};
 	delivery?: { timestamp?: string; recipients?: string[]; smtpResponse?: string };
-	open?: { timestamp?: string; ipAddress?: string; userAgent?: string };
-	click?: { timestamp?: string; ipAddress?: string; userAgent?: string; link?: string };
+	/** `isBotEvent`: SES's guess ("Likely", "Unlikely"). `prefetch`: Mailroom's own tracking saw it. */
+	open?: {
+		timestamp?: string;
+		ipAddress?: string;
+		userAgent?: string;
+		isBotEvent?: string;
+		prefetch?: boolean;
+	};
+	click?: {
+		timestamp?: string;
+		ipAddress?: string;
+		userAgent?: string;
+		link?: string;
+		isBotEvent?: string;
+		prefetch?: boolean;
+	};
 	deliveryDelay?: {
 		timestamp?: string;
 		delayType?: string;
@@ -137,6 +153,26 @@ export function eventData(e: SesEvent): Record<string, unknown> {
 		};
 	if (e.complaint) return { complaint: { type: e.complaint.complaintFeedbackType ?? null } };
 	return {};
+}
+
+/** Who made an open or a click: a person, a machine, or nobody can tell (src/server/human.ts). */
+async function madeBy(
+	e: SesEvent,
+	at: string,
+	email: { id: string; delivered_at: string | null; sent_at: string | null },
+): Promise<{ kind: "open" | "click"; verdict: Verdict } | null> {
+	const it = e.click ?? e.open;
+	const name = eventKind(e);
+	if (!it || (name !== "Open" && name !== "Click")) return null;
+	const kind = name === "Open" ? "open" : "click";
+	const verdict = classify(
+		{ kind, at, userAgent: it.userAgent, bot: it.isBotEvent, prefetch: it.prefetch },
+		email,
+	);
+	if (kind === "click" && verdict.actor !== "automatic")
+		if (await sweeping(email.id, e.click?.link, at))
+			return { kind, verdict: { actor: "automatic", reason: "link_sweep" } };
+	return { kind, verdict };
 }
 
 const firstRecipient = (e: SesEvent) =>
@@ -277,6 +313,7 @@ export async function applySesEvent(
 	if (o.brands && !o.brands.includes(email.organization_id)) return "ignored";
 	const at = eventTime(e);
 	const data = eventData(e);
+	const made = await madeBy(e, at, email);
 
 	const em = schema.emails;
 	const org = email.organization_id;
@@ -309,8 +346,27 @@ export async function applySesEvent(
 			at,
 			recipient: firstRecipient(e)?.toLowerCase() ?? null,
 			data,
+			actor: made?.verdict.actor,
+			actor_reason: made?.verdict.reason,
 		}),
 	];
+	const to = firstRecipient(e) ?? e.mail?.destination?.[0] ?? (email.to as string[])[0] ?? null;
+	if (made) {
+		// Clicks of the same sweep that came before it are taken back first: what follows reads them.
+		if (made.kind === "click") queries.push(sweepStatement(email.id, at));
+		if (!simulated)
+			queries.push(
+				...splitCounters(made.kind, made.verdict, {
+					emailId: email.id,
+					organizationId: org,
+					day,
+					at,
+					domain: senderDomain(from),
+					provider: providerOf(to),
+				}),
+			);
+		Object.assign(set, humanSet(made.kind, made.verdict, email.id, at));
+	}
 	switch (kind) {
 		case "Send":
 			set.sent_at = sql`COALESCE(${em.sent_at}, ${at})`;
@@ -424,8 +480,6 @@ export async function applySesEvent(
 	// By mailbox provider (Gmail, Outlook…), from the event's first recipient.
 	const counter = providerCounter(kind, validationBlock, softBounce);
 	if (counter && !simulated) {
-		const to =
-			firstRecipient(e) ?? e.mail?.destination?.[0] ?? (email.to as string[])[0] ?? null;
 		const once =
 			counter === "delivered"
 				? { emailId: email.id, column: "delivered_at" as const }
@@ -438,7 +492,10 @@ export async function applySesEvent(
 	queries.push(db.update(em).set(set).where(eq(em.id, email.id)));
 	// The webhooks' deliveries are saved with the event: sent after, one that failed would be lost,
 	// since SNS's next try finds the event already here.
-	const hooks = await prepareEvent(org, type, email.id, data, now, email);
+	const told = made
+		? { [made.kind]: { ...(data[made.kind] as Record<string, unknown>), ...made.verdict } }
+		: data;
+	const hooks = await prepareEvent(org, type, email.id, told, now, email);
 	queries.push(...hooks.statements);
 	try {
 		await retrying(() => batch(queries));
@@ -447,8 +504,13 @@ export async function applySesEvent(
 		throw error;
 	}
 	await hooks.attempt();
-	// Automations that start when a broadcast is opened (the first time) or a link clicked.
-	if (email.broadcast_id && ((kind === "Open" && !email.opened_at) || kind === "Click")) {
+	// Automations that start when a person opens a broadcast (the first time) or clicks a link.
+	if (
+		email.broadcast_id &&
+		made &&
+		made.verdict.actor !== "automatic" &&
+		(kind === "Click" || !personTimes(email).human_opened_at)
+	) {
 		const { onEngaged } = await import("./automations");
 		await onEngaged(
 			email as { organization_id: string; broadcast_id: string; to: string[] },

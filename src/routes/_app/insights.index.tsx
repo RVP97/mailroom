@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { z } from "zod";
 import { BrandFilter } from "@/components/brand-filter";
 import { CopyButton } from "@/components/copy";
+import { HumanNote } from "@/components/human-note";
 import { Page, PageHeader, Section, TableCard } from "@/components/page";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -60,6 +61,10 @@ const STATS = {
 	complaintRate: 0,
 	openRate: 0.42,
 	clickRate: 0.08,
+	human_opened: 400,
+	human_clicked: 80,
+	humanOpenRate: 0.34,
+	humanClickRate: 0.07,
 	bounce: "ok" as const,
 	complaint: "ok" as const,
 };
@@ -137,6 +142,19 @@ function InsightsSketch() {
 		</Sketch>
 	);
 }
+
+/** Everything sent: transactional and marketing together. */
+const bothStreams = (
+	streams: { opened: number; clicked: number; human_opened: number; human_clicked: number }[],
+) => {
+	const sum = (k: keyof (typeof streams)[number]) => streams.reduce((a, s) => a + s[k], 0);
+	return {
+		opened: sum("opened"),
+		clicked: sum("clicked"),
+		human_opened: sum("human_opened"),
+		human_clicked: sum("human_clicked"),
+	};
+};
 
 const tone = (level: "ok" | "warning" | "danger") =>
 	level === "danger"
@@ -219,6 +237,11 @@ function Insights() {
 						/>
 					))}
 				</div>
+				<HumanNote
+					stats={bothStreams(data.byStream)}
+					from={days}
+					className="px-1"
+				/>
 				<TimeToInbox
 					latency={data.latency}
 					search={search}
@@ -489,7 +512,7 @@ function StreamCard({ s }: { s: Stats }) {
 			<dl className="grid grid-cols-3 gap-y-3 border-t border-border/70 px-5 py-4 text-sm sm:grid-cols-3">
 				<Figure label="Sent">{formatNumber(s.sent)}</Figure>
 				<Figure label="Delivered">{formatPercent(s.deliveryRate, 1)}</Figure>
-				<Figure label="Opened">{formatPercent(s.openRate, 1)}</Figure>
+				<Figure label="Opened">{formatPercent(s.humanOpenRate, 1)}</Figure>
 				<Figure
 					label="Bounced"
 					className={tone(s.bounce)}
@@ -502,7 +525,7 @@ function StreamCard({ s }: { s: Stats }) {
 				>
 					{formatPercent(s.complaintRate, 2)}
 				</Figure>
-				<Figure label="Clicked">{formatPercent(s.clickRate, 1)}</Figure>
+				<Figure label="Clicked">{formatPercent(s.humanClickRate, 1)}</Figure>
 			</dl>
 		</Card>
 	);
@@ -678,10 +701,10 @@ function StatsTable({
 									<Ph>{formatPercent(s.complaintRate, 2)}</Ph>
 								</TableCell>
 								<TableCell className="hidden text-right text-muted-foreground tabular-nums sm:table-cell">
-									<Ph>{formatPercent(s.openRate, 1)}</Ph>
+									<Ph>{formatPercent(s.humanOpenRate, 1)}</Ph>
 								</TableCell>
 								<TableCell className="hidden text-right text-muted-foreground tabular-nums lg:table-cell">
-									<Ph>{formatPercent(s.clickRate, 1)}</Ph>
+									<Ph>{formatPercent(s.humanClickRate, 1)}</Ph>
 								</TableCell>
 							</TableRow>
 						))}

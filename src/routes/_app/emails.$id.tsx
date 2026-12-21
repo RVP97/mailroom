@@ -60,6 +60,7 @@ import { leftOutLabel, shownStatus, statusInfo } from "@/lib/email-status";
 import { errorMessage } from "@/lib/errors";
 import { formatDateTime, formatRelative } from "@/lib/format";
 import { formatHtml, type HtmlKind, type HtmlLine, type HtmlSeg } from "@/lib/format-html";
+import { REASONS } from "@/lib/human";
 import { ago, listedRow, Sketch, useOpened, usePage } from "@/lib/sketch";
 import { cn } from "@/lib/utils";
 
@@ -139,6 +140,8 @@ function EmailSketch() {
 					at,
 					recipient: null,
 					data: null,
+					actor: null,
+					actor_reason: null,
 				})),
 			}}
 		>
@@ -169,8 +172,7 @@ const HINT: Record<string, string> = {
 	"email.scheduled": "It waits until its scheduled time.",
 	"email.sent": "SES accepted it and is handing it to the recipient's mail server.",
 	"email.delivered": "The recipient's mail server accepted it.",
-	"email.opened":
-		"The recipient opened it (its images loaded). Apple Mail can open emails on its own.",
+	"email.opened": "The recipient opened it (its images loaded).",
 	"email.clicked": "The recipient clicked a link in it.",
 	"email.bounced": "The recipient's mail server refused it.",
 	"email.complained": "The recipient marked it as spam.",
@@ -210,7 +212,7 @@ function eventDetail(type: string, data: Record<string, unknown> | null) {
 
 /** The email's life as timeline steps: repeated opens and clicks fold into one step each. */
 function steps({ email, events }: Data): Step[] {
-	const out: (Step & { count: number })[] = [];
+	const out: (Step & { count: number; kind?: string })[] = [];
 	const first =
 		email.source === "smtp"
 			? "email.sent"
@@ -227,11 +229,15 @@ function steps({ email, events }: Data): Step[] {
 		count: 1,
 	});
 	for (const ev of events) {
-		const same = out.find((s) => s.key.startsWith(ev.type) && /opened|clicked/.test(ev.type));
+		// What a machine opened or clicked is its own step, apart from the person's.
+		const automatic = ev.actor === "automatic";
+		const kind = automatic ? `${ev.type}-automatic` : ev.type;
+		const label = automatic ? `${statusLabel(ev.type)} automatically` : statusLabel(ev.type);
+		const same = out.find((s) => s.kind === kind && /opened|clicked/.test(ev.type));
 		const detail = eventDetail(ev.type, ev.data);
 		if (same) {
 			same.count++;
-			same.label = `${statusLabel(ev.type)} ×${same.count}`;
+			same.label = `${label} ×${same.count}`;
 			continue;
 		}
 		// A soft bounce: the receiving server, not the address, kept it out. Not a bounce.
@@ -240,12 +246,17 @@ function steps({ email, events }: Data): Step[] {
 			(ev.data?.bounce as { type?: string } | undefined)?.type === "Transient";
 		out.push({
 			key: `${ev.type}-${ev.id}`,
-			label: soft ? "Soft bounce" : statusLabel(ev.type),
+			kind,
+			label: soft ? "Soft bounce" : label,
 			icon: ICON[ev.type] ?? Send,
-			tone: soft ? "amber" : toneOf(ev.type),
+			tone: soft ? "amber" : automatic ? "gray" : toneOf(ev.type),
 			at: ev.at,
 			hint: [
-				soft ? SOFT_BOUNCE_HINT : HINT[ev.type],
+				soft
+					? SOFT_BOUNCE_HINT
+					: ev.actor_reason && ev.actor !== "person"
+						? REASONS[ev.actor_reason]
+						: HINT[ev.type],
 				email.to.length > 1 ? ev.recipient : null,
 				detail,
 			]

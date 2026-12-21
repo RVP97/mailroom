@@ -2,6 +2,7 @@ import { and, eq, inArray, isNotNull, type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 import { batch, db, schema } from "./db";
 import { validation } from "./errors";
+import { CLICKED_BY_PERSON, OPENED_BY_PERSON } from "./human";
 import { iso } from "./time";
 
 /**
@@ -181,11 +182,13 @@ export function compile(
 		case "engagement":
 			return null;
 		case "email_activity": {
+			// «Did» takes a person's open; «didn't» takes none at all, since one only a machine
+			// opened may well have been read (src/server/human.ts).
 			const col =
 				c.action === "opened"
-					? sql`AND opened_at IS NOT NULL`
+					? sql`AND ${sql.raw(c.did ? OPENED_BY_PERSON : "opened_at")} IS NOT NULL`
 					: c.action === "clicked"
-						? sql`AND clicked_at IS NOT NULL`
+						? sql`AND ${sql.raw(CLICKED_BY_PERSON)} IS NOT NULL`
 						: sql``;
 			const only = c.broadcast_id ? sql`AND broadcast_id = ${c.broadcast_id}` : sql``;
 			const count = sql`(SELECT COUNT(*) FROM emails WHERE organization_id = ${brand} AND recipient = ${ct.email} AND created_at >= ${since(c.days, now)} ${col} ${only})`;

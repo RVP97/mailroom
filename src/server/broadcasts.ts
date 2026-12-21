@@ -30,6 +30,7 @@ import { batch, db, raw, schema } from "./db";
 import { retrying } from "./db/retry";
 import { timezone } from "./env";
 import { ApiError, notFound, validation } from "./errors";
+import { HUMAN_COUNTS } from "./human";
 import { domainFor, orgContext } from "./org";
 import { publicUrl } from "./public-host";
 import type { StoredContent } from "./send";
@@ -675,6 +676,7 @@ async function nextRecipients(x: Broadcast, limit: number) {
 		);
 	if (x.resend_of)
 		where.push(
+			// No open of any kind: one only a machine opened may well have been read (Apple Mail).
 			sql`EXISTS (SELECT 1 FROM emails AS r WHERE +r.broadcast_id = ${x.resend_of} AND r.sent_at IS NOT NULL AND r.opened_at IS NULL AND r.clicked_at IS NULL AND r.organization_id = ${x.organization_id} AND r.recipient = ${ct.email})`,
 		);
 	if (x.topic_id) {
@@ -857,6 +859,7 @@ export async function variantStats(id: string) {
 			sent: sql<number>`SUM(CASE WHEN ${e.sent_at} IS NOT NULL THEN 1 ELSE 0 END)`,
 			opened: sql<number>`SUM(CASE WHEN ${e.opened_at} IS NOT NULL THEN 1 ELSE 0 END)`,
 			clicked: sql<number>`SUM(CASE WHEN ${e.clicked_at} IS NOT NULL THEN 1 ELSE 0 END)`,
+			...HUMAN_COUNTS,
 			total: sql<number>`COUNT(*)`,
 		})
 		.from(e)
@@ -868,6 +871,8 @@ export async function variantStats(id: string) {
 		sent: Number(r.sent),
 		opened: Number(r.opened),
 		clicked: Number(r.clicked),
+		human_opened: Number(r.human_opened),
+		human_clicked: Number(r.human_clicked),
 	}));
 }
 
@@ -882,12 +887,15 @@ async function decideTests(now: number) {
 		const ab = x.ab_test;
 		if (!ab) continue;
 		const stats = await variantStats(x.id);
-		// Only the emails each version sent count, and the test's own (not the rest's).
+		// Only the emails each version sent count, and the test's own (not the rest's). By what
+		// people did: a version whose half landed on more scanners or Apple Mail would win otherwise.
 		let winner = 0;
 		let best = -1;
 		for (let v = 0; v <= ab.subjects.length; v++) {
 			const s = stats.find((r) => r.variant === v);
-			const rate = s?.sent ? (ab.metric === "clicks" ? s.clicked : s.opened) / s.sent : 0;
+			const rate = s?.sent
+				? (ab.metric === "clicks" ? s.human_clicked : s.human_opened) / s.sent
+				: 0;
 			if (rate > best) {
 				best = rate;
 				winner = v;
@@ -1023,6 +1031,8 @@ const STAT_KEYS = [
 	"delivered",
 	"opened",
 	"clicked",
+	"human_opened",
+	"human_clicked",
 	"bounced",
 	"complained",
 	"failed",
@@ -1041,6 +1051,7 @@ export async function broadcastStats(id: string) {
 			delivered: sql<number>`SUM(CASE WHEN ${e.delivered_at} IS NOT NULL THEN 1 ELSE 0 END)`,
 			opened: sql<number>`SUM(CASE WHEN ${e.opened_at} IS NOT NULL THEN 1 ELSE 0 END)`,
 			clicked: sql<number>`SUM(CASE WHEN ${e.clicked_at} IS NOT NULL THEN 1 ELSE 0 END)`,
+			...HUMAN_COUNTS,
 			bounced: sql<number>`SUM(CASE WHEN ${e.status} = 'bounced' THEN 1 ELSE 0 END)`,
 			complained: sql<number>`SUM(CASE WHEN ${e.complained_at} IS NOT NULL THEN 1 ELSE 0 END)`,
 			failed: sql<number>`SUM(CASE WHEN ${e.status} = 'failed' THEN 1 ELSE 0 END)`,

@@ -11,6 +11,7 @@ import { handleOf } from "@/server/org-handles";
 import { orgLogos } from "@/server/org-logos";
 import { inScope } from "@/server/queries";
 import { roleName } from "@/server/roles";
+import { getSetting } from "@/server/settings";
 
 /** Who is signed in, their organizations, the one in use and its brands. */
 export const getMe = createServerFn({ method: "GET" })
@@ -125,6 +126,8 @@ export const getMe = createServerFn({ method: "GET" })
 			inboxUnread: Number(unreadRow?.n ?? 0),
 			user: { id: context.userId, email: context.email, name: context.name },
 			isAdmin: context.isAdmin,
+			/** When automatic opens and clicks started being told apart (src/server/human.ts). */
+			humanSplitAt: await getSetting("human_split_at"),
 			organizations: orgs,
 			active,
 			brands,

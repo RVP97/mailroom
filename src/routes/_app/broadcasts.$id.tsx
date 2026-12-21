@@ -45,6 +45,7 @@ import { Choice, Labeled, SwitchRow } from "@/components/design-controls";
 import { DraftGuard, DraftStatus } from "@/components/draft-status";
 import { EmailBuilder } from "@/components/email-builder";
 import { EmailContent } from "@/components/email-content";
+import { HumanNote } from "@/components/human-note";
 import { ClientSelect, InboxNotes } from "@/components/inbox-notes";
 import { ListSelect } from "@/components/list-dialogs";
 import { LiveFrame } from "@/components/live-frame";
@@ -210,6 +211,8 @@ function BroadcastSketch() {
 						delivered: 0,
 						opened: 0,
 						clicked: 0,
+						human_opened: 0,
+						human_clicked: 0,
 						bounced: 0,
 						complained: 0,
 						failed: 0,
@@ -754,7 +757,16 @@ function BroadcastPage() {
 				</p>
 			)}
 
-			{!draft && <Stats stats={data.stats} />}
+			{!draft && (
+				<div className="flex flex-col gap-2.5">
+					<Stats stats={data.stats} />
+					<HumanNote
+						stats={data.stats}
+						from={saved.sent_at}
+						className="px-1"
+					/>
+				</div>
+			)}
 			{saved.ab_test && saved.status !== "draft" && saved.status !== "scheduled" && (
 				<AbResults
 					broadcast={saved}
@@ -860,7 +872,7 @@ function AbResults({
 	if (!ab) return null;
 	const subjects = [x.subject, ...ab.subjects];
 	const rate = (v: (typeof variants)[number] | undefined) =>
-		v?.sent ? (ab.metric === "clicks" ? v.clicked : v.opened) / v.sent : 0;
+		v?.sent ? (ab.metric === "clicks" ? v.human_clicked : v.human_opened) / v.sent : 0;
 	const best = Math.max(
 		...subjects.map((_, i) => rate(variants.find((v) => v.variant === i))),
 		0,
@@ -927,8 +939,8 @@ function AbResults({
 							<p className="ml-9 text-xs text-muted-foreground tabular-nums">
 								<Ph>
 									{(v?.sent ?? 0).toLocaleString()} sent ·{" "}
-									{(v?.opened ?? 0).toLocaleString()} opened ·{" "}
-									{(v?.clicked ?? 0).toLocaleString()} clicked
+									{(v?.human_opened ?? 0).toLocaleString()} opened ·{" "}
+									{(v?.human_clicked ?? 0).toLocaleString()} clicked
 								</Ph>
 							</p>
 						</li>
@@ -1028,8 +1040,8 @@ function Stats({ stats }: { stats: Data["stats"] }) {
 	const items = [
 		{ label: "Sent", n: stats.sent, of: stats.total },
 		{ label: "Delivered", n: stats.delivered, pct: stats.delivered / base },
-		{ label: "Opened", n: stats.opened, pct: stats.opened / base },
-		{ label: "Clicked", n: stats.clicked, pct: stats.clicked / base },
+		{ label: "Opened", n: stats.human_opened, pct: stats.human_opened / base },
+		{ label: "Clicked", n: stats.human_clicked, pct: stats.human_clicked / base },
 		{ label: "Bounced", n: stats.bounced, pct: stats.bounced / base },
 		{ label: "Unsubscribed", n: stats.unsubscribed, pct: stats.unsubscribed / base },
 	];

@@ -1,9 +1,11 @@
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { db, schema } from "./db";
+import { clickedByPerson, openedByPerson } from "./human";
 
 /**
  * A sent broadcast's report, as Mailchimp's and Kit's: which links were clicked (the click
- * map), first opens and clicks hour by hour after it went, and the apps people read it in.
+ * map), first opens and clicks hour by hour after it went, and the apps people read it in. All of
+ * it from what people did (src/server/human.ts); `automatic` says how much was left out.
  */
 
 /** The email app an open came from, by its User-Agent (or the proxy that fetched for it). */
@@ -27,7 +29,8 @@ export async function broadcastReport(id: string, startedAt: string | null, now 
 	const e = schema.emails;
 	const ev = schema.emailEvents;
 	const ofBroadcast = db.select({ id: e.id }).from(e).where(eq(e.broadcast_id, id));
-	const [links, opens, clicks, agents] = await Promise.all([
+	const people = sql`${ev.actor} IS NOT 'automatic'`;
+	const [links, opens, clicks, agents, automatic] = await Promise.all([
 		db
 			.select({
 				url: sql<string>`json_extract(${ev.data}, '$.click.link')`,
@@ -35,25 +38,39 @@ export async function broadcastReport(id: string, startedAt: string | null, now 
 				people: sql<number>`COUNT(DISTINCT ${ev.email_id})`,
 			})
 			.from(ev)
-			.where(and(eq(ev.type, "email.clicked"), inArray(ev.email_id, ofBroadcast)))
+			.where(and(eq(ev.type, "email.clicked"), people, inArray(ev.email_id, ofBroadcast)))
 			.groupBy(sql`1`)
 			.orderBy(sql`3 DESC`)
 			.limit(100),
 		db
-			.select({ hour: sql<string>`substr(${e.opened_at}, 1, 13)`, n: sql<number>`COUNT(*)` })
+			.select({
+				hour: sql<string>`substr(${openedByPerson}, 1, 13)`,
+				n: sql<number>`COUNT(*)`,
+			})
 			.from(e)
-			.where(and(eq(e.broadcast_id, id), sql`${e.opened_at} IS NOT NULL`))
+			.where(and(eq(e.broadcast_id, id), sql`${openedByPerson} IS NOT NULL`))
 			.groupBy(sql`1`),
 		db
-			.select({ hour: sql<string>`substr(${e.clicked_at}, 1, 13)`, n: sql<number>`COUNT(*)` })
+			.select({
+				hour: sql<string>`substr(${clickedByPerson}, 1, 13)`,
+				n: sql<number>`COUNT(*)`,
+			})
 			.from(e)
-			.where(and(eq(e.broadcast_id, id), sql`${e.clicked_at} IS NOT NULL`))
+			.where(and(eq(e.broadcast_id, id), sql`${clickedByPerson} IS NOT NULL`))
 			.groupBy(sql`1`),
 		db
 			.select({ ua: sql<string | null>`json_extract(${ev.data}, '$.open.userAgent')` })
 			.from(ev)
-			.where(and(eq(ev.type, "email.opened"), inArray(ev.email_id, ofBroadcast)))
+			.where(and(eq(ev.type, "email.opened"), people, inArray(ev.email_id, ofBroadcast)))
 			.limit(5000),
+		db
+			.select({
+				opens: sql<number>`SUM(${e.auto_open_count})`,
+				clicks: sql<number>`SUM(${e.auto_click_count})`,
+			})
+			.from(e)
+			.where(eq(e.broadcast_id, id))
+			.get(),
 	]);
 
 	// Hour by hour from the hour it went, for three days (or until now).
@@ -89,5 +106,10 @@ export async function broadcastReport(id: string, startedAt: string | null, now 
 		apps: [...apps.entries()]
 			.map(([name, opens]) => ({ name, opens }))
 			.sort((a, b) => b.opens - a.opens),
+		/** Opens and clicks a machine made, every one of them: in none of the above. */
+		automatic: {
+			opens: Number(automatic?.opens ?? 0),
+			clicks: Number(automatic?.clicks ?? 0),
+		},
 	};
 }

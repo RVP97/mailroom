@@ -1,12 +1,14 @@
 import { and, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { chunk, db, schema } from "./db";
+import { CLICKED_BY_PERSON, OPENED_BY_PERSON } from "./human";
 import { iso } from "./time";
 
 /**
  * Revenue and who earned it. An event with a value (POST /api/events with `value` and
  * `currency`, or data.value / data.revenue / data.total and data.currency) is a purchase. When it
  * comes in, the credit goes to the last thing that reached the person within CREDIT_DAYS: a
- * broadcast or automation email they opened or clicked, or a website chat they wrote in. The
+ * broadcast or automation email they opened or clicked (themselves, not a machine:
+ * src/server/human.ts), or a website chat they wrote in. The
  * credit is kept on the event, so the reports are plain sums: per broadcast, automation and
  * campaign (through its broadcasts), and the Revenue page in Insights.
  */
@@ -54,6 +56,9 @@ export async function creditFor(
 	const a = address.trim().toLowerCase();
 	const since = iso(now - CREDIT_DAYS * DAY);
 	const at = iso(now);
+	// A person's: a machine opens the last email sent, which would take every sale's credit.
+	const opened = sql.raw(OPENED_BY_PERSON);
+	const clicked = sql.raw(CLICKED_BY_PERSON);
 	const [email, chat] = await Promise.all([
 		db.get<{
 			id: string;
@@ -63,12 +68,12 @@ export async function creditFor(
 			touched: string;
 		}>(sql`SELECT id, broadcast_id, source,
 			(SELECT json_extract(j.value, '$.value') FROM json_each(emails.tags) AS j WHERE json_extract(j.value, '$.name') = 'automation') AS automation,
-			max(coalesce(clicked_at, ''), coalesce(opened_at, '')) AS touched
+			max(coalesce(${clicked}, ''), coalesce(${opened}, '')) AS touched
 			FROM emails
 			WHERE organization_id = ${brand} AND recipient = ${a}
 				AND created_at > ${iso(now - 45 * DAY)}
 				AND source IN ('broadcast', 'automation')
-				AND ((clicked_at > ${since} AND clicked_at <= ${at}) OR (opened_at > ${since} AND opened_at <= ${at}))
+				AND ((${clicked} > ${since} AND ${clicked} <= ${at}) OR (${opened} > ${since} AND ${opened} <= ${at}))
 			ORDER BY touched DESC LIMIT 1`),
 		db.get<{ id: string; touched: string }>(sql`SELECT id, last_inbound_at AS touched
 			FROM conversations

@@ -84,7 +84,17 @@ import { cn } from "@/lib/utils";
 
 /** The status filter's sections: how it went, still on its way, and what never arrived. */
 const STATUS_GROUPS: { label: string; values: EmailFilterValue[] }[] = [
-	{ label: "Delivered", values: ["delivered", "opened", "clicked", "complained"] },
+	{
+		label: "Delivered",
+		values: [
+			"delivered",
+			"human_opened",
+			"human_clicked",
+			"auto_opened",
+			"auto_clicked",
+			"complained",
+		],
+	},
 	{ label: "On its way", values: ["sent", "delivery_delayed", "scheduled", "queued"] },
 	{
 		label: "Not delivered",
@@ -103,7 +113,11 @@ const STATUS_GROUPS: { label: string; values: EmailFilterValue[] }[] = [
 
 /** The dot a filter shows: a group or opened/clicked borrow the closest status's colour. */
 const filterDot = (v: EmailFilterValue) =>
-	v === "firewall" || v === "unsubscribed" ? "suppressed" : v;
+	v === "firewall" || v === "unsubscribed"
+		? "suppressed"
+		: v.startsWith("auto_")
+			? "delivered"
+			: v.replace("human_", "");
 
 export const Route = createFileRoute("/_app/emails/")({
 	validateSearch: z.object({
@@ -177,8 +191,10 @@ function EmailsSketch() {
 					? {
 							all: 1000,
 							delivered: 980,
-							opened: 400,
-							clicked: 80,
+							human_opened: 400,
+							human_clicked: 80,
+							auto_opened: 90,
+							auto_clicked: 10,
 							not_delivered: 20,
 							complained: 0,
 							bounced: 12,
@@ -791,6 +807,8 @@ function ExportEmails({
 									"tags",
 									"opens",
 									"clicks",
+									"automatic_opens",
+									"automatic_clicks",
 								],
 								...data.map((e) => [
 									e.id,
@@ -809,6 +827,8 @@ function ExportEmails({
 									(e.tags ?? []).map((t) => `${t.name}:${t.value}`).join("; "),
 									e.open_count,
 									e.click_count,
+									e.auto_open_count,
+									e.auto_click_count,
 								]),
 							]);
 						} catch (error) {
@@ -974,16 +994,16 @@ function DrillSummary({
 			rate: pct(summary.delivered, summary.all),
 		},
 		{
-			key: "opened",
+			key: "human_opened",
 			label: "Opened",
-			n: summary.opened,
-			rate: pct(summary.opened, summary.delivered),
+			n: summary.human_opened,
+			rate: pct(summary.human_opened, summary.delivered),
 		},
 		{
-			key: "clicked",
+			key: "human_clicked",
 			label: "Clicked",
-			n: summary.clicked,
-			rate: pct(summary.clicked, summary.delivered),
+			n: summary.human_clicked,
+			rate: pct(summary.human_clicked, summary.delivered),
 		},
 		{
 			key: "not_delivered",

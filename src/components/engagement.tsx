@@ -15,6 +15,8 @@ export type EngagementView = {
 	sent?: number;
 	opened?: number;
 	clicked?: number;
+	human_opened?: number;
+	human_clicked?: number;
 	last_sent_at?: string | null;
 	last_engaged_at?: string | null;
 };
@@ -48,9 +50,13 @@ export const LEVEL: Record<Level, { label: string; bar: string; text: string; hi
 		label: "Too new to tell",
 		bar: "bg-muted-foreground/40",
 		text: "text-muted-foreground",
-		hint: `Fewer than ${MIN_EMAILS} emails so far`,
+		hint: `Fewer than ${MIN_EMAILS} emails so far, or only opened automatically`,
 	},
 };
+
+/** Got enough emails, but a machine opened most and they never clicked: nobody can tell. */
+const untold = (e: EngagementView | null) =>
+	e?.level === "new" && (e.sent ?? 0) >= MIN_EMAILS ? "Can't tell" : null;
 
 const emails = (n: number) => (n === 1 ? "email" : "emails");
 
@@ -65,14 +71,11 @@ export function EngagementMeter({
 }) {
 	const level = e?.level ?? "new";
 	const m = LEVEL[level];
+	const name = untold(e) ?? m.label;
 	return (
 		<span
 			className={cn("inline-flex items-center gap-2", className)}
-			title={
-				e?.score !== null && e?.score !== undefined
-					? `${m.label} · ${e.score}/100`
-					: m.label
-			}
+			title={e?.score !== null && e?.score !== undefined ? `${name} · ${e.score}/100` : name}
 		>
 			<span
 				className="flex items-end gap-[3px]"
@@ -89,7 +92,9 @@ export function EngagementMeter({
 					/>
 				))}
 			</span>
-			{label && <span className={cn("text-xs font-medium", m.text)}>{m.label}</span>}
+			{label && (
+				<span className={cn("text-xs font-medium whitespace-nowrap", m.text)}>{name}</span>
+			)}
 		</span>
 	);
 }
@@ -101,12 +106,15 @@ export function EngagementCard({ e }: { e: EngagementView | null }) {
 	const level = e?.level ?? "new";
 	const m = LEVEL[level];
 	const sent = e?.sent ?? 0;
-	const opened = e?.opened ?? 0;
-	const clicked = e?.clicked ?? 0;
+	const opened = e?.human_opened ?? 0;
+	const clicked = e?.human_clicked ?? 0;
+	const automatic = Math.max(0, (e?.opened ?? 0) - opened);
 	const tooFew = e?.score === null || e?.score === undefined;
-	const hint = tooFew
-		? `Not enough data yet: scored after ${MIN_EMAILS} emails${sent ? ` (${sent} so far)` : ""}`
-		: m.hint;
+	const hint = untold(e)
+		? "Their mail app opens emails by itself, which hides whether they read them"
+		: tooFew
+			? `Not enough data yet: scored after ${MIN_EMAILS} emails${sent ? ` (${sent} so far)` : ""}`
+			: m.hint;
 	return (
 		<Card className="gap-4 p-5">
 			<div className="flex items-start justify-between gap-3">
@@ -159,7 +167,7 @@ export function EngagementCard({ e }: { e: EngagementView | null }) {
 						</span>
 						.
 					</>
-				) : sent ? (
+				) : automatic ? null : sent ? (
 					sent === 1 ? (
 						"Hasn't opened or clicked it."
 					) : (
@@ -168,6 +176,8 @@ export function EngagementCard({ e }: { e: EngagementView | null }) {
 				) : (
 					"No broadcast or automation email yet."
 				)}
+				{automatic > 0 &&
+					` ${automatic} ${automatic === 1 ? "was" : "were"} opened automatically, which doesn't say whether they read ${automatic === 1 ? "it" : "them"}.`}
 			</p>
 		</Card>
 	);

@@ -2,6 +2,7 @@ import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { viewScope } from "./brands";
 import { db, schema } from "./db";
 import { ApiError } from "./errors";
+import { HUMAN_COUNTS } from "./human";
 
 /*
  * One person across the organization's brands: each brand keeps its own contact (its own
@@ -30,6 +31,7 @@ export async function personAcrossBrands(organizationId: string, address: string
 				sent: sql<number>`COUNT(*)`,
 				opened: sql<number>`SUM(CASE WHEN ${em.opened_at} IS NOT NULL THEN 1 ELSE 0 END)`,
 				clicked: sql<number>`SUM(CASE WHEN ${em.clicked_at} IS NOT NULL THEN 1 ELSE 0 END)`,
+				...HUMAN_COUNTS,
 				last: sql<string | null>`MAX(${em.created_at})`,
 			})
 			.from(em)
@@ -130,6 +132,8 @@ export async function personAcrossBrands(organizationId: string, address: string
 					sent: Number(e?.sent ?? 0),
 					opened: Number(e?.opened ?? 0),
 					clicked: Number(e?.clicked ?? 0),
+					human_opened: Number(e?.human_opened ?? 0),
+					human_clicked: Number(e?.human_clicked ?? 0),
 					last_at: e?.last ?? null,
 				},
 				conversations: {

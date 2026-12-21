@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { BroadcastStatus } from "@/components/broadcast-status";
 import { Confirm } from "@/components/confirm";
 import { DatePicker } from "@/components/date-picker";
+import { HumanNote } from "@/components/human-note";
 import { CopyMenuItem, MoreMenu } from "@/components/more-menu";
 import { Page, Section, TableCard } from "@/components/page";
 import { RecordHeader } from "@/components/record";
@@ -69,12 +70,16 @@ function CampaignSketch() {
 						delivered: 0,
 						opened: 0,
 						clicked: 0,
+						human_opened: 0,
+						human_clicked: 0,
 						bounced: 0,
 						complained: 0,
 						unsubscribed: 0,
 						people: 0,
 						people_opened: 0,
 						people_clicked: 0,
+						people_human_opened: 0,
+						people_human_clicked: 0,
 					},
 				} satisfies Data
 			}
@@ -219,13 +224,13 @@ function CampaignPage() {
 						],
 						[
 							"Opened",
-							rate(t.people_opened, t.people),
-							`${t.people_opened.toLocaleString()} people`,
+							rate(t.people_human_opened, t.people),
+							`${t.people_human_opened.toLocaleString()} people`,
 						],
 						[
 							"Clicked",
-							rate(t.people_clicked, t.people),
-							`${t.people_clicked.toLocaleString()} people`,
+							rate(t.people_human_clicked, t.people),
+							`${t.people_human_clicked.toLocaleString()} people`,
 						],
 						["Delivered", rate(t.delivered, t.emails), null],
 						["Bounced", rate(t.bounced, t.emails), null],
@@ -252,6 +257,11 @@ function CampaignPage() {
 					</div>
 				))}
 			</Card>
+			<HumanNote
+				stats={t}
+				from={data.broadcasts.find((b) => b.sent_at)?.sent_at ?? null}
+				className="-mt-3 px-1"
+			/>
 			<RevenueCard
 				revenue={data.revenue}
 				what="one of its broadcasts"
@@ -334,11 +344,13 @@ function CampaignPage() {
 												{(b.stats?.sent ?? 0).toLocaleString()}
 											</TableCell>
 											<TableCell className="hidden text-right text-muted-foreground tabular-nums md:table-cell">
-												{b.stats ? rate(b.stats.opened, b.stats.sent) : "–"}
+												{b.stats
+													? rate(b.stats.human_opened, b.stats.sent)
+													: "–"}
 											</TableCell>
 											<TableCell className="hidden text-right text-muted-foreground tabular-nums md:table-cell">
 												{b.stats
-													? rate(b.stats.clicked, b.stats.sent)
+													? rate(b.stats.human_clicked, b.stats.sent)
 													: "–"}
 											</TableCell>
 										</TableRow>
@@ -661,8 +673,8 @@ function Timeline({
 											{stats && stats.sent > 0 && (
 												<span className="font-normal opacity-75 tabular-nums">
 													{stats.sent.toLocaleString()} sent ·{" "}
-													{rate(stats.opened, stats.sent)} opened ·{" "}
-													{rate(stats.clicked, stats.sent)} clicked
+													{rate(stats.human_opened, stats.sent)} opened ·{" "}
+													{rate(stats.human_clicked, stats.sent)} clicked
 												</span>
 											)}
 										</TooltipContent>
