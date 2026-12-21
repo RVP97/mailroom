@@ -1,5 +1,5 @@
 import { Check, Code2, Copy, Eye, Sparkles } from "lucide-react";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { Group, Labeled, SwitchRow } from "@/components/design-controls";
 import { Button } from "@/components/ui/button";
@@ -146,7 +146,10 @@ export function ImportMarkupButton({
 }) {
 	const [open, setOpen] = useState(false);
 	const [markup, setMarkup] = useState("");
-	const preview = markup.trim() ? importMarkupToEmailDoc(markup, doc.theme) : null;
+	const preview = useMemo(
+		() => (markup.trim() ? importMarkupToEmailDoc(markup, doc.theme) : null),
+		[markup, doc.theme],
+	);
 
 	return (
 		<>
@@ -169,8 +172,9 @@ export function ImportMarkupButton({
 						<DialogTitle>Import HTML or MJML</DialogTitle>
 						<DialogDescription>
 							Paste MJML or email HTML (from React Email, Mailgun, or another editor)
-							to convert headings, paragraphs, buttons, images and dividers into
-							editable Mailroom blocks.
+							to turn its text, buttons, images and two-column rows into blocks you
+							can edit. Anything that can't become a block is listed before you
+							import.
 						</DialogDescription>
 					</DialogHeader>
 					<DialogBody className="gap-3">
@@ -192,6 +196,16 @@ export function ImportMarkupButton({
 								</FieldDescription>
 							)}
 						</Field>
+						{preview && preview.skipped.length > 0 && (
+							<div className="rounded-lg border border-border/70 bg-muted/40 px-3.5 py-3 text-xs leading-relaxed">
+								<p className="font-medium">Left out or changed</p>
+								<ul className="mt-1.5 flex max-h-32 list-disc flex-col gap-0.5 overflow-y-auto pl-4 text-muted-foreground [overflow-wrap:anywhere]">
+									{preview.skipped.map((s) => (
+										<li key={s}>{s}</li>
+									))}
+								</ul>
+							</div>
+						)}
 					</DialogBody>
 					<DialogFooter>
 						<Button
