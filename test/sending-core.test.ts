@@ -1,12 +1,20 @@
 import { env } from "cloudflare:workers";
+import { eq } from "drizzle-orm";
 import { SQLiteSyncDialect } from "drizzle-orm/sqlite-core";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	cancelBroadcast,
+	createBroadcast,
+	runBroadcasts,
+	sendBroadcast,
+} from "@/server/broadcasts";
+import { createSegment } from "@/server/contacts";
 import { dueQuery, settleQuery } from "@/server/cron";
 import { db, schema } from "@/server/db";
 import { claimDue, claimQuery } from "@/server/dispatcher";
 import { listEmails, listQuery } from "@/server/queries";
 import { iso } from "@/server/time";
-import { seedOrg, uid } from "./helpers";
+import { fakeOutside, seedOrg, uid } from "./helpers";
 
 const DB = (env as unknown as { DB: D1Database }).DB;
 const NOW = Date.parse("2026-12-10T12:00:00.000Z");
@@ -178,5 +186,134 @@ describe("an organization's Emails list", () => {
 		expect(await pages({ status: "failed" })).toEqual(
 			order(all.filter((x) => x.status === "failed")),
 		);
+	});
+});
+
+/** A broadcast to `n` contacts, scheduled for NOW. */
+async function broadcastTo(n: number, subject = "News") {
+	fakeOutside();
+	const org = await seedOrg();
+	const seg = await createSegment(org.id, { name: "All" });
+	await DB.batch([
+		DB.prepare(
+			`WITH RECURSIVE s(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM s WHERE i + 1 < ?2)
+			INSERT INTO contacts (id, organization_id, email, first_name, created_at, updated_at)
+			SELECT lower(hex(randomblob(16))), ?1, 'p' || i || '@cliente.test', 'P' || i, ?3, ?3 FROM s`,
+		).bind(org.id, n, iso(NOW)),
+		DB.prepare(
+			"INSERT INTO contact_segments (contact_id, segment_id, created_at) SELECT id, ?2, ?3 FROM contacts WHERE organization_id = ?1",
+		).bind(org.id, seg.id, iso(NOW)),
+	]);
+	const b = await createBroadcast(org.id, org.id, {
+		name: "News",
+		segment_id: seg.id,
+		from: `Hotel <news@${org.domain}>`,
+		subject,
+		html: "<p>Hi</p>",
+		reply_to: "desk@hotel.test",
+	});
+	await sendBroadcast(org.id, b.id, null, NOW);
+	return { org, seg, b };
+}
+
+const queuedFor = (id: string) =>
+	db.select().from(schema.emails).where(eq(schema.emails.broadcast_id, id));
+const broadcastRow = (id: string) =>
+	db.select().from(schema.broadcasts).where(eq(schema.broadcasts.id, id)).get();
+
+describe("queueing a broadcast", () => {
+	it("queues every chunk that fits in one run, each contact once", async () => {
+		const { org, b } = await broadcastTo(2600, "Hi {{{FIRST_NAME}}}");
+		expect(await runBroadcasts(NOW)).toBe(2600);
+		const rows = await queuedFor(b.id);
+		expect(new Set(rows.map((r) => r.recipient)).size).toBe(2600);
+		expect(rows).toHaveLength(2600);
+		expect(await broadcastRow(b.id)).toMatchObject({
+			status: "sent",
+			queued: 2600,
+			error: null,
+		});
+		// Each row is what the Dispatcher and the lists read.
+		const one = rows.find((r) => r.recipient === "p7@cliente.test");
+		expect(one).toMatchObject({
+			organization_id: org.id,
+			from: `Hotel <news@${org.domain}>`,
+			to: ["p7@cliente.test"],
+			reply_to: ["desk@hotel.test"],
+			subject: "Hi P7",
+			tags: [{ name: "broadcast", value: b.id }],
+			status: "queued",
+			source: "broadcast",
+			send_at: iso(NOW),
+			created_at: iso(NOW),
+			unsubscribe_group: "broadcasts",
+			attempts: 0,
+			open_count: 0,
+			variant: null,
+		});
+	});
+
+	it("queues one chunk when a send asks for its first", async () => {
+		const { b } = await broadcastTo(1500);
+		expect(await runBroadcasts(NOW, b.id)).toBe(1000);
+		expect(await broadcastRow(b.id)).toMatchObject({ status: "sending", queued: 1000 });
+		expect(await runBroadcasts(NOW)).toBe(500);
+		expect(await queuedFor(b.id)).toHaveLength(1500);
+	});
+
+	it("never queues a contact twice when runs overlap", async () => {
+		const { b } = await broadcastTo(2300);
+		await Promise.all([runBroadcasts(NOW), runBroadcasts(NOW), runBroadcasts(NOW)]);
+		await runBroadcasts(NOW);
+		const rows = await queuedFor(b.id);
+		expect(rows).toHaveLength(2300);
+		expect(new Set(rows.map((r) => r.recipient)).size).toBe(2300);
+		expect((await broadcastRow(b.id))?.queued).toBe(2300);
+	});
+
+	it("loses nobody when a chunk fails half way: the next run queues it whole", async () => {
+		const { b } = await broadcastTo(1200);
+		vi.spyOn(console, "error").mockImplementation(() => {});
+		// The last statement of the chunk (the cursor) refuses, after the emails went in.
+		await DB.prepare(
+			"CREATE TRIGGER test_no_cursor BEFORE UPDATE OF cursor ON broadcasts BEGIN SELECT RAISE(ABORT, 'worker died'); END",
+		).run();
+		try {
+			expect(await runBroadcasts(NOW)).toBe(0);
+		} finally {
+			await DB.prepare("DROP TRIGGER test_no_cursor").run();
+		}
+		expect(await queuedFor(b.id)).toHaveLength(0);
+		const stopped = await broadcastRow(b.id);
+		expect(stopped).toMatchObject({ cursor: null, queued: 0 });
+		expect(stopped?.error).toMatch(/worker died/);
+		expect(await runBroadcasts(NOW + 60_000)).toBe(1200);
+		expect(await queuedFor(b.id)).toHaveLength(1200);
+		expect((await broadcastRow(b.id))?.error).toBeNull();
+	});
+
+	it("leaves nothing waiting when it's canceled between chunks or while one goes in", async () => {
+		const waiting = async (id: string) =>
+			(await queuedFor(id)).filter((r) => r.status === "queued" || r.status === "scheduled");
+		const { org, b } = await broadcastTo(1500);
+		await runBroadcasts(NOW, b.id);
+		await cancelBroadcast(org.id, b.id, NOW);
+		expect(await runBroadcasts(NOW)).toBe(0);
+		expect(await queuedFor(b.id)).toHaveLength(1000);
+		expect(await waiting(b.id)).toEqual([]);
+
+		const two = await broadcastTo(2500);
+		await runBroadcasts(NOW, two.b.id);
+		await Promise.all([runBroadcasts(NOW), cancelBroadcast(two.org.id, two.b.id, NOW)]);
+		expect((await broadcastRow(two.b.id))?.status).toBe("canceled");
+		expect(await waiting(two.b.id)).toEqual([]);
+	});
+
+	it("gives every broadcast due a chunk before any gets its second", async () => {
+		const one = await broadcastTo(1100);
+		const two = await broadcastTo(3);
+		await runBroadcasts(NOW, undefined, 0);
+		expect(await queuedFor(one.b.id)).toHaveLength(1000);
+		expect(await queuedFor(two.b.id)).toHaveLength(3);
 	});
 });
