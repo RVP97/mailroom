@@ -2,6 +2,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { viewScope } from "@/server/brands";
+import { isExternalChannel } from "@/server/chat-delivery";
 import { conversationFor } from "@/server/conversations";
 import { db, schema } from "@/server/db";
 import { inboxFor, inboxView, logInbox, personOf } from "@/server/inboxes";
@@ -210,6 +211,8 @@ export const sendChatFileFn = createServerFn({ method: "POST" })
 			const actor = await personOf(context);
 			const { c: x } = await conversationFor(actor, data.conversation);
 			const chat = await import("@/server/chat");
+			if (isExternalChannel(x.channel))
+				throw (await import("@/server/omnichannel")).filesRefused(x.channel);
 			if (x.channel !== "chat")
 				throw new Response("Files go in website chats only", { status: 422 });
 			const m = /^data:([^;,]+)(?:;[^,]*)?;base64,(.*)$/s.exec(data.data);
@@ -227,6 +230,17 @@ export const sendChatFileFn = createServerFn({ method: "POST" })
 				client_id: data.client_id ?? null,
 			});
 			return { id: line.id };
+		}),
+	);
+
+/** A reply WhatsApp or Telegram didn't deliver: sent again, as the same line. */
+export const retryChatDeliveryFn = createServerFn({ method: "POST" })
+	.middleware([can("inbox:reply")])
+	.validator(z.object({ conversation: z.string(), line: z.string() }))
+	.handler(({ data, context }) =>
+		call(async () => {
+			const { retryDelivery } = await import("@/server/omnichannel");
+			return retryDelivery(await personOf(context), data.conversation, data.line);
 		}),
 	);
 

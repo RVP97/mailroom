@@ -12,6 +12,7 @@ import { replyMarkdownBlocks } from "@/lib/reply-markdown";
 import { bareAddress } from "./aws/mime";
 import { sha256Hex } from "./aws/sigv4";
 import { orgOf } from "./brands";
+import { deliveryView, isExternalChannel } from "./chat-delivery";
 import { pushToRoom } from "./chat-room";
 import {
 	deleteFiles,
@@ -52,7 +53,9 @@ import { iso } from "./time";
  */
 
 export type ChatWidget = typeof schema.chatWidgets.$inferSelect;
-export type ChatLine = typeof schema.chatMessages.$inferSelect;
+type Delivery = "delivery" | "delivery_error" | "delivery_at" | "external_id";
+type Line = typeof schema.chatMessages.$inferSelect;
+export type ChatLine = Omit<Line, Delivery> & Partial<Pick<Line, Delivery>>;
 type Conversation = typeof schema.conversations.$inferSelect;
 
 const cw = schema.chatWidgets;
@@ -1608,7 +1611,7 @@ export const visitorView = (
 });
 
 /** What the team sees (the dashboard, the API): who and how. */
-export const teamView = (line: ChatLine, links: Map<string, string>) => ({
+export const teamView = (line: ChatLine, links: Map<string, string>, now = Date.now()) => ({
 	type: "chat" as const,
 	id: line.id,
 	at: line.created_at,
@@ -1626,6 +1629,7 @@ export const teamView = (line: ChatLine, links: Map<string, string>) => ({
 		line.author !== "visitor" && line.notified_at && line.notified_at !== line.created_at
 			? line.notified_at
 			: null,
+	delivery: deliveryView(line, now),
 });
 
 /** A chat's lines, oldest first (after a line, or the newest `limit`). */
@@ -1671,7 +1675,7 @@ export async function linesFor(_view: "visitor", lines: ChatLine[], now = Date.n
 
 /** Lines as the team sees them (the dashboard, the API). */
 export async function teamLines(lines: ChatLine[], now = Date.now()) {
-	return Promise.all(lines.map(async (l) => teamView(l, await linkKey(l, now))));
+	return Promise.all(lines.map(async (l) => teamView(l, await linkKey(l, now), now)));
 }
 
 /** The team's last line the visitor has seen, for "Seen" under it. */
@@ -1723,6 +1727,11 @@ export async function teamSays(
 		const again = await lineByClientId(x.id, m.client_id);
 		if (again) return again;
 	}
+	const external = isExternalChannel(x.channel);
+	if (external) {
+		const { assertDeliverable } = await import("./omnichannel");
+		await assertDeliverable(x, { text, files: m.attachments?.length ?? 0 }, now);
+	}
 	const at = iso(now);
 	const draft = m.draft ?? null;
 	const author = draft
@@ -1746,6 +1755,7 @@ export async function teamSays(
 				: null,
 		notified_at: x.visitor_email ? null : at,
 		created_at: at,
+		...(external ? { delivery: "sending", delivery_at: at } : {}),
 	};
 	const readRow = actor.reader
 		? db
@@ -1785,21 +1795,12 @@ export async function teamSays(
 	// (a retry would then find no draft). Failures are reported instead.
 	try {
 		await afterTeamLine(actor, x, line, m, draft, now);
-		if ((x.channel === "whatsapp" || x.channel === "telegram") && text) {
-			const { sendOmnichannelReply } = await import("./omnichannel");
-			await sendOmnichannelReply(
-				x.organization_id,
-				x.channel,
-				x.visitor_context,
-				x.contact_address ?? "",
-				text,
-			);
-		}
 	} catch (error) {
 		console.error("chat: after a team line", error);
 		const { reportError } = await import("./sentry");
 		await reportError(error);
 	}
+	if (external) return (await import("./omnichannel")).deliverLine(x, line, now);
 	return line;
 }
 
@@ -1892,6 +1893,7 @@ export const lineAsReply = (line: ChatLine, x: Conversation) => ({
 	sent_at: line.created_at,
 	created_at: line.created_at,
 	updated_at: line.created_at,
+	delivery: deliveryView(line),
 });
 
 /** A line from Mailroom itself in the chat (both sides see it; nobody is emailed it). */

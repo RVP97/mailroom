@@ -74,3 +74,16 @@ CREATE TABLE `billing_pending` (
 CREATE INDEX `billing_pending_customer_idx` ON `billing_pending` (`connector_id`, `customer_id`);
 --> statement-breakpoint
 CREATE INDEX `billing_pending_created_idx` ON `billing_pending` (`created_at`);
+
+--> statement-breakpoint
+-- A line sent on by WhatsApp or Telegram: how that went. null: a website chat's or the portal's,
+-- which its reader gets from here.
+ALTER TABLE `chat_messages` ADD COLUMN `delivery` text;
+--> statement-breakpoint
+ALTER TABLE `chat_messages` ADD COLUMN `delivery_error` text;
+--> statement-breakpoint
+ALTER TABLE `chat_messages` ADD COLUMN `delivery_at` text;
+--> statement-breakpoint
+ALTER TABLE `chat_messages` ADD COLUMN `external_id` text;
+--> statement-breakpoint
+CREATE INDEX `chat_messages_external_idx` ON `chat_messages` (`external_id`) WHERE external_id IS NOT NULL;

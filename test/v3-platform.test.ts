@@ -206,7 +206,9 @@ describe("Mailroom 3.0 platform", () => {
 			const json = (await ok.json()) as { ok: boolean; conversation_id: string };
 			expect(json.ok).toBe(true);
 
-			vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json({ ok: true }));
+			vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+				Response.json({ ok: true, result: { message_id: 1366 } }),
+			);
 			const replied = await sendOmnichannelReply(
 				org.id,
 				"telegram",
@@ -214,7 +216,7 @@ describe("Mailroom 3.0 platform", () => {
 				"tg:987654",
 				"Sure thing Diego!",
 			);
-			expect(replied).toBe(true);
+			expect(replied).toEqual({ external_id: "1366" });
 		});
 	});
 

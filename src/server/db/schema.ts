@@ -711,8 +711,15 @@ export const chatMessages = sqliteTable(
 		 * visitor was emailed it (they had left). */
 		notified_at: text("notified_at"),
 		created_at: text("created_at").notNull(),
+		/** A team's line on WhatsApp or Telegram: "sending" | "sent" | "failed" (chat-delivery.ts);
+		 * why it failed; since when; and the message's id there. null on the other channels. */
+		delivery: text("delivery"),
+		delivery_error: text("delivery_error"),
+		delivery_at: text("delivery_at"),
+		external_id: text("external_id"),
 	},
 	(t) => [
+		index("chat_messages_external_idx").on(t.external_id).where(sql`external_id IS NOT NULL`),
 		index("chat_messages_conversation_idx").on(t.conversation_id, t.created_at),
 		uniqueIndex("chat_messages_client_uidx").on(t.conversation_id, t.client_id),
 		index("chat_messages_pending_idx").on(t.notified_at, t.author, t.created_at),

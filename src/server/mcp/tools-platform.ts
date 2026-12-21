@@ -24,7 +24,7 @@ import {
 	listConversationIssues,
 	unlinkConversationIssue,
 } from "../issue-links";
-import { listOmnichannelSettings } from "../omnichannel";
+import { listOmnichannelSettings, retryDelivery } from "../omnichannel";
 import {
 	COMPONENT_STATUSES,
 	createStatusIncident,
@@ -524,6 +524,26 @@ export const PLATFORM_TOOLS: Tool[] = [
 		run: async (a, ctx) => {
 			const org = orgFor(ctx, a.organization as string | undefined);
 			return listOmnichannelSettings(org.id);
+		},
+	},
+	{
+		name: "retry_chat_delivery",
+		title: "Send a WhatsApp or Telegram reply again",
+		description:
+			"Send again a reply WhatsApp or Telegram didn't deliver: in get_conversation, a chat line whose delivery.state is \"failed\" (delivery.error says why). It stays the same line. When the error says it may have arrived, sending it again can deliver it twice. WhatsApp takes replies only within 24 hours of the customer's last message.",
+		input: {
+			organization,
+			conversation_id: z.string(),
+			line_id: z.string().describe("The chat line's id."),
+		},
+		openWorld: true,
+		run: async (a, ctx) => {
+			const org = orgFor(ctx, a.organization as string | undefined, "inbox:reply");
+			return retryDelivery(
+				await personActor(org, ctx),
+				a.conversation_id as string,
+				a.line_id as string,
+			);
 		},
 	},
 	{

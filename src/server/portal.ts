@@ -2,6 +2,7 @@ import { env } from "cloudflare:workers";
 import { and, desc, eq, gt, gte, inArray, lt, or, sql } from "drizzle-orm";
 import { bareAddress } from "./aws/mime";
 import { sha256Hex } from "./aws/sigv4";
+import { conversationId, customerLine, firstInbox } from "./channel-inbound";
 import { portalCompanyFor } from "./companies";
 import { db, schema } from "./db";
 import { ApiError } from "./errors";
@@ -53,6 +54,12 @@ const esc = (s: string) =>
 function randomToken() {
 	const bytes = crypto.getRandomValues(new Uint8Array(24));
 	return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** As a website chat's (chat.ts): lowercase letters and digits, for an email address. */
+function chatKey() {
+	const letters = "abcdefghijkmnpqrstuvwxyz23456789";
+	return [...crypto.getRandomValues(new Uint8Array(12))].map((b) => letters[b % 32]).join("");
 }
 
 function readCookie(req: Request, name: string): string | null {
@@ -491,45 +498,28 @@ export async function handlePortalPage(request: Request, now = Date.now()): Prom
 			.slice(0, 8000);
 		if (!subject || !message)
 			return new Response("Subject and message required", { status: 400 });
-		const at = iso(now);
-		const defInbox = await db
-			.select({ id: schema.inboxes.id })
-			.from(schema.inboxes)
-			.where(eq(schema.inboxes.organization_id, org.id))
-			.limit(1)
-			.get();
-		const convId = `conv_${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`;
-		await db.insert(schema.conversations).values({
-			id: convId,
-			organization_id: org.id,
-			inbox_id: defInbox?.id ?? null,
-			channel: "chat",
-			subject,
-			contact: sess.email,
-			contact_address: sess.email,
-			visitor_email: sess.email,
-			status: "open",
-			messages: 1,
-			snippet: message.slice(0, 180),
-			last_message_at: at,
-			last_inbound_at: at,
-			created_at: at,
-			updated_at: at,
-		});
-		await db.insert(schema.chatMessages).values({
-			id: `cm_${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`,
-			organization_id: org.id,
-			conversation_id: convId,
-			inbox_id: defInbox?.id ?? null,
-			author: "visitor",
-			author_id: null,
-			author_name: sess.email,
-			text: message,
-			via: "widget",
-			created_at: at,
-		});
-		const { notifyInboxChange } = await import("./inbox-live");
-		await notifyInboxChange(org.id, { kind: "chat", conversation_id: convId });
+		const convId = conversationId();
+		await customerLine(
+			{
+				to: {
+					id: convId,
+					organization_id: org.id,
+					inbox_id: await firstInbox(org.id),
+					channel: "chat",
+					subject,
+					contact: sess.email,
+					contact_address: sess.email,
+					visitor_email: sess.email,
+					// The address its emails are answered at (chat.ts).
+					chat_key: chatKey(),
+				},
+				created: true,
+				text: message,
+				from: sess.email,
+				channel: "chat",
+			},
+			now,
+		);
 		return new Response(null, {
 			status: 302,
 			headers: { location: `${portalBase}/t/${convId}` },
@@ -557,32 +547,16 @@ export async function handlePortalPage(request: Request, now = Date.now()): Prom
 				.trim()
 				.slice(0, 8000);
 			if (message) {
-				const at = iso(now);
-				await db.insert(schema.chatMessages).values({
-					id: `cm_${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`,
-					organization_id: org.id,
-					conversation_id: conv.id,
-					inbox_id: conv.inbox_id ?? null,
-					author: "visitor",
-					author_id: null,
-					author_name: sess.email,
-					text: message,
-					via: "widget",
-					created_at: at,
-				});
-				await db
-					.update(schema.conversations)
-					.set({
-						status: "open",
-						messages: sql`${schema.conversations.messages} + 1`,
-						snippet: message.slice(0, 180),
-						last_message_at: at,
-						last_inbound_at: at,
-						updated_at: at,
-					})
-					.where(eq(schema.conversations.id, conv.id));
-				const { notifyInboxChange } = await import("./inbox-live");
-				await notifyInboxChange(org.id, { kind: "chat", conversation_id: conv.id });
+				await customerLine(
+					{
+						to: conv,
+						created: false,
+						text: message,
+						from: sess.email,
+						channel: "chat",
+					},
+					now,
+				);
 			}
 			return new Response(null, {
 				status: 302,

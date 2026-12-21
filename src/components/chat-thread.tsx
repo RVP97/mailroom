@@ -32,7 +32,7 @@ import { Confirm } from "@/components/confirm";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { sendChatFileFn } from "@/functions/chat";
+import { retryChatDeliveryFn, sendChatFileFn } from "@/functions/chat";
 import type { getConversationFn } from "@/functions/inboxes";
 import {
 	deleteConversationDraftFn,
@@ -331,9 +331,10 @@ export function ChatThread({
 		{ lines: fromProps, seenAt: c.visitor?.seen_at ?? null },
 		{
 			line: (l) => {
+				// The same line again: how its delivery went.
 				setLines((now) =>
 					now.some((x) => x.id === l.id)
-						? now
+						? now.map((x) => (x.id === l.id ? l : x))
 						: [...now, l].sort((a, b) => a.at.localeCompare(b.at)),
 				);
 				// Read here while it's on screen: the team isn't emailed about it.
@@ -481,10 +482,24 @@ export function ChatThread({
 							via: "dashboard",
 							sent_by: r.sent_by ?? null,
 							emailed_at: null,
+							delivery: r.delivery ?? null,
 						}
 					: undefined;
 			return { id: r.id, line };
 		});
+	};
+
+	/** Sends again what WhatsApp or Telegram didn't deliver. */
+	const resend = async (line: ChatLine) => {
+		const put = (l: ChatLine) => setLines((now) => now.map((x) => (x.id === l.id ? l : x)));
+		put({ ...line, delivery: { state: "sending", error: null, at: null } });
+		try {
+			const out = await retryChatDeliveryFn({ data: { conversation: c.id, line: line.id } });
+			if (out) put(out);
+		} catch (error) {
+			put(line);
+			toast.error(await errorMessage(error));
+		}
 	};
 
 	const drafts = c.timeline.filter(
@@ -589,6 +604,7 @@ export function ChatThread({
 									first={first}
 									last={last}
 									seen={seen && lastTeam?.id === it.line.id}
+									onResend={canReply ? resend : undefined}
 								/>
 							) : it.kind === "email" ? (
 								<EmailIn email={it.email} />
@@ -755,11 +771,13 @@ function Bubble({
 	first,
 	last,
 	seen,
+	onResend,
 }: {
 	line: ChatLine;
 	first: boolean;
 	last: boolean;
 	seen: boolean;
+	onResend?: (line: ChatLine) => void;
 }) {
 	if (l.author.type === "system")
 		return (
@@ -768,6 +786,7 @@ function Bubble({
 			</p>
 		);
 	const mine = l.author.type !== "visitor";
+	const undelivered = l.delivery?.state === "failed";
 	const name =
 		l.author.type === "visitor" ? (l.author.name ?? "Visitor") : (l.author.name ?? "Team");
 	return (
@@ -825,6 +844,28 @@ function Bubble({
 					files={l.files}
 					mine={mine}
 				/>
+				{undelivered && (
+					<div
+						role="status"
+						className="flex max-w-full flex-col items-end gap-0.5 px-1 text-right text-xs"
+					>
+						<span className="flex flex-wrap items-center justify-end gap-x-2 text-destructive">
+							Not delivered
+							{onResend && (
+								<button
+									type="button"
+									onClick={() => onResend(l)}
+									className="inline-flex items-center gap-1 py-1 font-medium underline underline-offset-2"
+								>
+									<RotateCcw className="size-3" /> Send again
+								</button>
+							)}
+						</span>
+						{l.delivery?.error && (
+							<span className="text-muted-foreground">{l.delivery.error}</span>
+						)}
+					</div>
+				)}
 				{last && (
 					<span className="flex flex-wrap items-center gap-1 px-1 text-[11px] text-muted-foreground tabular-nums">
 						{timeOf(l.at)}
@@ -841,7 +882,9 @@ function Bubble({
 								· <MailOpen className="size-3" /> also emailed
 							</span>
 						)}
+						{l.delivery?.state === "sending" && <span>· Sending…</span>}
 						{mine &&
+							(!l.delivery || l.delivery.state === "sent") &&
 							(seen ? (
 								<CheckCheck className="size-3.5 text-brand" />
 							) : (

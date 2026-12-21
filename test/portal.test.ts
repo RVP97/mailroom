@@ -349,3 +349,60 @@ describe("an email ticket", () => {
 		expect(html).not.toContain("What do we pay you");
 	});
 });
+
+describe("writing in the portal", () => {
+	it("goes through the inbox's rules and SLA, like an email or a chat", async () => {
+		const org = await portalOrg();
+		const inboxId = `inb_${uid()}`;
+		await db.insert(schema.inboxes).values({
+			id: inboxId,
+			organization_id: org.id,
+			name: "Support",
+			address: `support-${uid()}@acme.com`,
+			settings: { sla: { enabled: true } },
+			created_at: iso(),
+			updated_at: iso(),
+		} as typeof schema.inboxes.$inferInsert);
+		await db.insert(schema.inboxRules).values({
+			id: `rul_${uid()}`,
+			organization_id: org.id,
+			inbox_id: inboxId,
+			name: "Refunds",
+			position: 1,
+			enabled: true,
+			match: "all",
+			conditions: [{ field: "from", op: "is", value: "eva@initech.dev" }],
+			actions: [{ type: "add_tag", value: "initech" }],
+			created_at: iso(),
+			updated_at: iso(),
+		} as unknown as typeof schema.inboxRules.$inferInsert);
+		const cookie = await signIn(org, "eva@initech.dev");
+		const live = await import("@/server/inbox-live");
+		const told = vi.spyOn(live, "notifyInboxChange");
+		const res = await post(org, "/new", { subject: "Refund", message: "Please" }, cookie);
+		expect(res.status).toBe(302);
+		const id = (res.headers.get("location") ?? "").split("/").at(-1) ?? "";
+		const read = () =>
+			db.select().from(schema.conversations).where(eq(schema.conversations.id, id)).get();
+		const x = await read();
+		expect(x).toMatchObject({
+			channel: "chat",
+			subject: "Refund",
+			messages: 1,
+			tags: ["initech"],
+			// The address its notification emails are answered at.
+			chat_key: expect.stringMatching(/^[a-z0-9]{12}$/),
+		});
+		expect(x?.sla_first_due_at).toBeTruthy();
+		expect(told).toHaveBeenCalledWith(org.id, expect.objectContaining({ unread: true }));
+
+		await db
+			.update(schema.conversations)
+			.set({ status: "resolved", resolved_at: iso() })
+			.where(eq(schema.conversations.id, id));
+		told.mockClear();
+		await post(org, `/t/${id}/reply`, { message: "Any news?" }, cookie);
+		expect(await read()).toMatchObject({ status: "open", resolved_at: null, messages: 2 });
+		expect(told).toHaveBeenCalledWith(org.id, expect.objectContaining({ unread: true }));
+	});
+});
