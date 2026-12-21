@@ -324,20 +324,21 @@ function CreateKey({ domains }: { domains: { id: string; name: string }[] }) {
 	const [busy, setBusy] = useState(false);
 	const [token, setToken] = useState<string | null>(null);
 	const { copied, copy } = useCopy(2000);
+	// Closed any way (Done, Cancel, the ✕): the list gets the new key and the next one starts blank.
+	const change = (v: boolean) => {
+		setOpen(v);
+		if (v) return;
+		setToken(null);
+		setName("");
+		setPermission("sending");
+		setDomainId("all");
+		setTest(false);
+		void router.invalidate();
+	};
 	return (
 		<Dialog
 			open={open}
-			onOpenChange={(v) => {
-				setOpen(v);
-				if (!v) {
-					setToken(null);
-					setName("");
-					setPermission("sending");
-					setDomainId("all");
-					setTest(false);
-					void router.invalidate();
-				}
-			}}
+			onOpenChange={change}
 		>
 			<DialogTrigger asChild>
 				<Button>
@@ -379,7 +380,7 @@ function CreateKey({ domains }: { domains: { id: string; name: string }[] }) {
 							</p>
 						</DialogBody>
 						<DialogFooter>
-							<Button onClick={() => setOpen(false)}>Done</Button>
+							<Button onClick={() => change(false)}>Done</Button>
 						</DialogFooter>
 					</>
 				) : (
@@ -494,7 +495,7 @@ function CreateKey({ domains }: { domains: { id: string; name: string }[] }) {
 							<Button
 								type="button"
 								variant="ghost"
-								onClick={() => setOpen(false)}
+								onClick={() => change(false)}
 							>
 								Cancel
 							</Button>
