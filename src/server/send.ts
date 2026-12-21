@@ -23,6 +23,13 @@ import { inScope } from "./queries";
 import { advanceStatus } from "./status";
 import { dayOf, iso } from "./time";
 import { ownTracking, trackHtml, trackingBase } from "./tracking";
+import {
+	externalTransport,
+	isExternalId,
+	recordExternalSend,
+	sendThrough,
+	TransportError,
+} from "./transports";
 import { GROUP, unsubscribedAmong, withUnsubscribe } from "./unsubscribes";
 import { emitEvent } from "./webhooks";
 
@@ -137,6 +144,8 @@ export interface StoredContent {
 	attachments?: { filename: string; content: string; contentType?: string; contentId?: string }[];
 }
 
+export type Gate = (brandId: string, pace?: { key: string; perSecond: number }) => Promise<void>;
+
 export interface SendOptions {
 	source?: "api" | "dashboard" | "system" | "mcp" | "automation" | "agent";
 	apiKeyId?: string | null;
@@ -149,8 +158,9 @@ export interface SendOptions {
 	/** Skip the DNS checks (tests, the platform's own emails). */
 	skipDns?: boolean;
 	/** Waits for the account's rate before each SES call (the Dispatcher's gate), given the
-	 * brand (its organization may send through its own account, paced apart). */
-	gate?: (brandId: string) => Promise<void>;
+	 * brand (its organization may send through its own account, paced apart) or the pace of the
+	 * other provider it sends through. */
+	gate?: Gate;
 	/** Check only: nothing is recorded or sent (`sandbox: true`). */
 	sandbox?: boolean;
 }
@@ -642,12 +652,15 @@ async function replay(organizationId: string, key: string, hash: string, now: nu
 /** A value SES accepts as a tag (letters, numbers, _ and -). */
 const tagValue = (v: string) => v.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 256) || "_";
 
-/** Sends one recorded email through SES now; its SES message id. */
+/**
+ * Sends one recorded email now, through SES or the brand's other transport: its message id.
+ * `attempts` says whether an earlier try may have gone (the claim counts one a dead run left).
+ */
 export async function deliver(
 	ctx: OrgContext,
 	row: typeof schema.emails.$inferSelect,
 	content: StoredContent,
-	o: { gate?: (brandId: string) => Promise<void> } = {},
+	o: { gate?: Gate } = {},
 ): Promise<string> {
 	const { to, cc, bcc } = recipientsOf(row);
 	// The one-click link is the first recipient's: send one email per address with a group.
@@ -675,6 +688,26 @@ export async function deliver(
 				base: trackingBase(domain),
 			}),
 		};
+	// Optional pluggable transport (Resend / Postmark starter fallback) when enabled for this brand.
+	const transport = await externalTransport(ctx.id);
+	if (transport) {
+		await o.gate?.(ctx.id, transport.pace);
+		return sendThrough(transport, {
+			id: row.id,
+			attempts: row.attempts,
+			from: row.from,
+			to,
+			cc,
+			bcc,
+			reply_to: row.reply_to ?? undefined,
+			subject: row.subject,
+			html: body.html,
+			text: body.text,
+			headers: body.headers,
+			attachments: body.attachments,
+			tags: row.tags ?? undefined,
+		});
+	}
 	const raw = buildMime({
 		from: row.from,
 		to,
@@ -692,20 +725,6 @@ export async function deliver(
 		})),
 	});
 	await o.gate?.(ctx.id);
-	// Optional pluggable transport (Resend / Postmark starter fallback) when enabled for this brand.
-	const { sendViaExternalTransport } = await import("./transports");
-	const externalId = await sendViaExternalTransport(ctx.id, {
-		from: row.from,
-		to,
-		cc,
-		bcc,
-		reply_to: row.reply_to ?? undefined,
-		subject: row.subject,
-		html: body.html,
-		text: body.text,
-		headers: body.headers,
-	});
-	if (externalId) return externalId;
 	const messageId = await sendRaw(await awsFor(ctx.id), {
 		raw: utf8Base64(raw),
 		from: encodeAddress(row.from),
@@ -743,6 +762,10 @@ export async function markSent(emailId: string, messageId: string | null, now = 
 			})
 			.where(eq(e.id, emailId)),
 	);
+	if (messageId && isExternalId(messageId))
+		await recordExternalSend(emailId, messageId, now).catch((error) =>
+			console.error("send: sent through another transport but not counted", emailId, error),
+		);
 }
 
 /** Transient SES failures are retried by the Dispatcher this many times (backing off). */
@@ -762,24 +785,33 @@ export async function markRefused(
 	now = Date.now(),
 ): Promise<"retry" | "failed"> {
 	const e = schema.emails;
-	const transient = !(error instanceof SesError) || error.transient;
+	const transient =
+		error instanceof SesError
+			? error.transient
+			: !(error instanceof TransportError) || error.kind !== "refused";
 	const message = error instanceof Error ? error.message : String(error);
-	// The account's keys don't work: the email waits (attempts untouched) until they do, up to
-	// CREDENTIALS_WAIT_MS, and the admins hear of it once (aws-health.ts).
+	const credentials = error instanceof SesError && error.credentials;
+	// Resend's or Postmark's account (its key, quota or rate). Only when no earlier try may have
+	// gone: Resend forgets those after a day, so an email that has some gives up within the hour.
+	const account =
+		error instanceof TransportError && error.kind === "account" && !row.attempts ? error : null;
+	// The account's keys don't work (or its quota is spent): the email waits, attempts untouched,
+	// until they do, up to CREDENTIALS_WAIT_MS. Admins hear of SES's once (aws-health.ts); the
+	// transport's settings card shows the others'.
 	if (
-		error instanceof SesError &&
-		error.credentials &&
+		(credentials || account) &&
 		now - Date.parse(row.created_at ?? iso(now)) < CREDENTIALS_WAIT_MS
 	) {
-		await credentialsRefused(row.organization_id, message, now).catch((x) =>
-			console.error("send: credentials error not kept", x),
-		);
+		if (credentials)
+			await credentialsRefused(row.organization_id, message, now).catch((x) =>
+				console.error("send: credentials error not kept", x),
+			);
 		await db
 			.update(e)
 			.set({
 				status: "queued",
 				error: message.slice(0, 500),
-				send_at: iso(now + CREDENTIALS_RETRY_MS),
+				send_at: iso(now + (account?.retryAfterMs ?? CREDENTIALS_RETRY_MS)),
 				locked_until: null,
 			})
 			// Only from sending: a run that took it over meanwhile (and sent it) keeps its word.

@@ -2766,6 +2766,9 @@ export const brandTransports = sqliteTable("brand_transports", {
 	enabled: integer("enabled", { mode: "boolean" }).notNull().default(false),
 	/** What proves a webhook is the provider's: Resend's signing secret, or Postmark's password. */
 	webhook_secret_encrypted: text("webhook_secret_encrypted"),
+	/** Why the account refuses to send (a bad key, its quota); null once a send works. */
+	error: text("error"),
+	error_at: text("error_at"),
 	updated_by: text("updated_by"),
 	updated_at: text("updated_at").notNull(),
 });

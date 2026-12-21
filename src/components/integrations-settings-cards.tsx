@@ -430,11 +430,18 @@ export function IssueAndSlackSyncCard({ canEdit }: { canEdit: boolean }) {
 	);
 }
 
+/** The address to paste at the provider: Postmark's carries the password (HTTP Basic). */
+const postTo = (provider: TransportProvider, url: string) =>
+	provider === "postmark" ? url.replace("://", "://mailroom:PASSWORD@") : url;
+
 /** 3. Pluggable sending transport per brand (Amazon SES default, or Resend / Postmark starter). */
 export function SendingTransportCard({ canEdit }: { canEdit: boolean }) {
 	const [provider, setProvider] = useState<TransportProvider>("ses");
-	const [hint, setHint] = useState<string | null>(null);
+	const [saved, setSaved] = useState<Awaited<ReturnType<typeof getBrandTransportFn>> | null>(
+		null,
+	);
 	const [apiKey, setApiKey] = useState("");
+	const [webhookSecret, setWebhookSecret] = useState("");
 	const [busy, setBusy] = useState(false);
 
 	useEffect(() => {
@@ -442,12 +449,17 @@ export function SendingTransportCard({ canEdit }: { canEdit: boolean }) {
 		getBrandTransportFn()
 			.then((t) => {
 				setProvider(t.provider);
-				setHint(t.api_key_hint);
+				setSaved(t);
 			})
 			.catch(() => {});
 	}, [canEdit]);
 
 	if (!canEdit) return null;
+	const other = provider === "ses" ? null : provider;
+	// What's saved is of the provider it was saved with.
+	const current = saved?.provider === provider ? saved : null;
+	const hint = current?.api_key_hint;
+	const webhookUrl = current?.webhook_url;
 
 	return (
 		<Card>
@@ -457,9 +469,11 @@ export function SendingTransportCard({ canEdit }: { canEdit: boolean }) {
 					Email transport
 				</CardTitle>
 				<CardDescription>
-					Amazon SES is the default ($0.10 / 1,000 emails). Need to start sending in 2
-					minutes while waiting for SES production approval? Plug in a Resend or Postmark
-					key here — all templates, logs, tracking, and inbox features work identically.
+					Amazon SES is the default ($0.10 / 1,000 emails). While you wait for SES
+					production access, you can send with a Resend or Postmark key. Templates,
+					attachments, tags, open and click tracking, logs and the inbox work the same.
+					Deliveries, bounces and complaints reach Mailroom once you add its webhook
+					there.
 				</CardDescription>
 			</CardHeader>
 			<CardContent className="space-y-4">
@@ -468,7 +482,11 @@ export function SendingTransportCard({ canEdit }: { canEdit: boolean }) {
 						<FieldLabel htmlFor="tr-prov">Provider</FieldLabel>
 						<Select
 							value={provider}
-							onValueChange={(v) => setProvider(v as TransportProvider)}
+							onValueChange={(v) => {
+								setProvider(v as TransportProvider);
+								setApiKey("");
+								setWebhookSecret("");
+							}}
 						>
 							<SelectTrigger id="tr-prov">
 								<SelectValue />
@@ -501,6 +519,64 @@ export function SendingTransportCard({ canEdit }: { canEdit: boolean }) {
 						</Field>
 					)}
 				</div>
+				{current?.error && (
+					<p className="text-sm text-destructive">
+						Sending is on hold: {current.error} Emails wait up to 3 days and go out once
+						it's fixed.
+					</p>
+				)}
+				{other && !webhookUrl && (
+					<p className="text-sm text-muted-foreground">
+						Save the key first. The webhook's address shows here after.
+					</p>
+				)}
+				{other && webhookUrl && (
+					<div className="space-y-3 rounded-lg border p-3">
+						<div className="flex flex-wrap items-center justify-between gap-2">
+							<p className="text-sm font-medium">Webhook</p>
+							<Badge variant={current?.webhook_configured ? "secondary" : "outline"}>
+								{current?.webhook_configured ? "Secret saved" : "Not set up"}
+							</Badge>
+						</div>
+						<p className="text-sm text-muted-foreground">
+							{other === "resend"
+								? "In Resend, add a webhook with this address and the delivered, delivery delayed, bounced, complained, failed and suppressed events. Then paste its signing secret here."
+								: "Postmark doesn't sign its webhooks, so a password in the address proves they're real. Choose one and save it here. Then add the address in Postmark with the password in place of PASSWORD, for the delivery, bounce and spam complaint events."}
+						</p>
+						<div className="flex items-center gap-2">
+							<code className="min-w-0 flex-1 break-all rounded bg-muted px-2 py-1 text-xs">
+								{postTo(other, webhookUrl)}
+							</code>
+							<CopyUrlButton value={postTo(other, webhookUrl)} />
+						</div>
+						<Field>
+							<FieldLabel htmlFor="tr-hook">
+								{other === "resend" ? "Signing secret" : "Webhook password"}
+							</FieldLabel>
+							<Input
+								id="tr-hook"
+								type="password"
+								autoComplete="off"
+								value={webhookSecret}
+								onChange={(e) => setWebhookSecret(e.target.value)}
+								placeholder={
+									current?.webhook_configured
+										? "Saved. Paste to replace"
+										: other === "resend"
+											? "whsec_…"
+											: "16 or more letters, numbers, - and _"
+								}
+							/>
+						</Field>
+					</div>
+				)}
+				{other === "postmark" && (
+					<p className="text-xs text-muted-foreground">
+						Postmark takes attachments up to 10 MB in all, and keeps up to 9 of an
+						email's tags (names of 20 characters, values of 80). Mailroom keeps them
+						all.
+					</p>
+				)}
 				<Button
 					type="button"
 					size="sm"
@@ -508,15 +584,19 @@ export function SendingTransportCard({ canEdit }: { canEdit: boolean }) {
 					onClick={async () => {
 						setBusy(true);
 						try {
-							const saved = await saveBrandTransportFn({
+							const next = await saveBrandTransportFn({
 								data: {
 									provider,
-									...(apiKey.trim() ? { api_key: apiKey.trim() } : {}),
+									...(other && apiKey.trim() ? { api_key: apiKey.trim() } : {}),
+									...(other && webhookSecret.trim()
+										? { webhook_secret: webhookSecret.trim() }
+										: {}),
 									enabled: provider !== "ses",
 								},
 							});
-							setHint(saved.api_key_hint);
+							setSaved(next);
 							setApiKey("");
+							setWebhookSecret("");
 							toast.success(
 								provider === "ses"
 									? "Switched back to Amazon SES"

@@ -26,6 +26,7 @@ export const saveBrandTransportFn = createServerFn({ method: "POST" })
 			brand: z.string().optional(),
 			provider: z.enum(TRANSPORT_PROVIDERS),
 			api_key: z.string().max(500).optional(),
+			webhook_secret: z.string().max(500).optional(),
 			clear_key: z.boolean().optional(),
 			enabled: z.boolean().optional(),
 		}),

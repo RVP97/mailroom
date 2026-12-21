@@ -115,8 +115,8 @@ export class Dispatcher extends DurableObject {
 					(fromBroadcast && { content: fromBroadcast, attachments: [] });
 				if (!stored) throw new Error("The email's content is gone (past its retention)");
 				messageId = await deliver(ctx, row, stored.content, {
-					gate: async (brandId) => {
-						const pace = await paceFor(brandId);
+					gate: async (brandId, other) => {
+						const pace = other ?? (await paceFor(brandId));
 						const wait = await this.reserve(pace.key, pace.perSecond);
 						if (wait > 0) await sleep(wait);
 					},
@@ -244,7 +244,12 @@ export function claimQuery(now: number, limit: number) {
 	)}) ORDER BY tier, send_at LIMIT ${limit}`;
 	return db
 		.update(e)
-		.set({ status: "sending", locked_until: iso(now + CLAIM_MS) })
+		.set({
+			status: "sending",
+			locked_until: iso(now + CLAIM_MS),
+			// A claim that ran out was a try that may have gone: Postmark is asked before another.
+			attempts: sql`${e.attempts} + (${e.status} = 'sending')`,
+		})
 		.where(sql`${e.id} IN (${due})`)
 		.returning();
 }
@@ -303,9 +308,10 @@ export async function kickDispatcher(): Promise<void> {
 	}
 }
 
-/** Waits for one send's turn at the rate of the account the brand sends through. */
-export async function rateGate(brandId?: string) {
-	const pace = brandId ? await paceFor(brandId) : { key: "default", perSecond: maxSendRate() };
+/** Waits for one send's turn at the rate of the account the brand sends through (or `other`'s). */
+export async function rateGate(brandId?: string, other?: { key: string; perSecond: number }) {
+	const pace =
+		other ?? (brandId ? await paceFor(brandId) : { key: "default", perSecond: maxSendRate() });
 	const wait = await stub().reserve(pace.key, pace.perSecond);
 	if (wait > 0) await sleep(wait);
 }
