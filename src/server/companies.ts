@@ -39,6 +39,17 @@ export function domainFromEmail(email: string): string | null {
 	return dom;
 }
 
+/** For a contact's insert: the brand's company at their email domain, or null, in one statement. */
+export function companyIdFor(brandId: string, email: string) {
+	const domain = domainFromEmail(email);
+	const c = schema.companies;
+	return domain
+		? sql<
+				string | null
+			>`(SELECT ${c.id} FROM ${c} WHERE ${c.organization_id} = ${brandId} AND ${c.domain} = ${domain})`
+		: null;
+}
+
 function cleanDomain(raw: string | null | undefined): string | null {
 	if (!raw) return null;
 	const d = raw
@@ -252,7 +263,7 @@ export async function upsertCompany(
 		id: existing?.id ?? `cmp_${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`,
 		organization_id: brandId,
 		name: v.name,
-		domain: domain !== undefined ? domain : (existing?.domain ?? null),
+		domain: v.domain !== undefined ? domain : (existing?.domain ?? null),
 		plan: v.plan !== undefined ? v.plan || null : (existing?.plan ?? null),
 		mrr: v.mrr !== undefined ? v.mrr : (existing?.mrr ?? null),
 		seats: v.seats !== undefined ? v.seats : (existing?.seats ?? null),
