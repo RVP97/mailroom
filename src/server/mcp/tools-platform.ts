@@ -192,8 +192,8 @@ export const PLATFORM_TOOLS: Tool[] = [
 		},
 		readOnly: true,
 		run: async (a, ctx) => {
-			orgFor(ctx, a.organization as string | undefined);
-			return listConversationIssues(a.conversation_id as string);
+			const org = orgFor(ctx, a.organization as string | undefined);
+			return listConversationIssues(await personActor(org, ctx), a.conversation_id as string);
 		},
 	},
 	{
@@ -203,7 +203,6 @@ export const PLATFORM_TOOLS: Tool[] = [
 			"Attach a GitHub issue, Linear issue or external ticket URL to a conversation so closing the issue automatically posts an internal note and reopens the thread.",
 		input: {
 			organization,
-			brand: oneBrand,
 			conversation_id: z.string(),
 			url: z.string().url(),
 			title: z.string().max(200).optional(),
@@ -211,9 +210,8 @@ export const PLATFORM_TOOLS: Tool[] = [
 		},
 		run: async (a, ctx) => {
 			const org = orgFor(ctx, a.organization as string | undefined, "inbox:reply");
-			const brandId = await resolveBrand(org.id, a.brand as string | undefined);
 			return linkConversationIssue(
-				brandId,
+				await personActor(org, ctx),
 				a.conversation_id as string,
 				{
 					url: a.url,
@@ -235,8 +233,12 @@ export const PLATFORM_TOOLS: Tool[] = [
 		},
 		destructive: true,
 		run: async (a, ctx) => {
-			orgFor(ctx, a.organization as string | undefined, "inbox:reply");
-			return unlinkConversationIssue(a.conversation_id as string, a.issue_link_id as string);
+			const org = orgFor(ctx, a.organization as string | undefined, "inbox:reply");
+			return unlinkConversationIssue(
+				await personActor(org, ctx),
+				a.conversation_id as string,
+				a.issue_link_id as string,
+			);
 		},
 	},
 	{

@@ -1,6 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
-import { brandIn } from "@/server/brands";
+import { personOf } from "@/server/inboxes";
 import {
 	linkConversationIssue,
 	listConversationIssues,
@@ -14,13 +14,14 @@ import { call } from "./call";
 export const listConversationIssuesFn = createServerFn({ method: "GET" })
 	.middleware([orgMiddleware])
 	.validator(z.object({ conversationId: z.string() }))
-	.handler(({ data }) => call(() => listConversationIssues(data.conversationId)));
+	.handler(({ data, context }) =>
+		call(async () => listConversationIssues(await personOf(context), data.conversationId)),
+	);
 
 export const linkConversationIssueFn = createServerFn({ method: "POST" })
 	.middleware([can("inbox:reply")])
 	.validator(
 		z.object({
-			brand: z.string(),
 			conversationId: z.string(),
 			url: z.string().url(),
 			title: z.string().max(200).optional(),
@@ -28,21 +29,24 @@ export const linkConversationIssueFn = createServerFn({ method: "POST" })
 		}),
 	)
 	.handler(({ data, context }) =>
-		call(async () => {
-			const brand = await brandIn(context.organizationId, data.brand);
-			return linkConversationIssue(
-				brand,
+		call(async () =>
+			linkConversationIssue(
+				await personOf(context),
 				data.conversationId,
 				{ url: data.url, title: data.title, reopen_on_close: data.reopen_on_close },
 				context.userId,
-			);
-		}),
+			),
+		),
 	);
 
 export const unlinkConversationIssueFn = createServerFn({ method: "POST" })
 	.middleware([can("inbox:reply")])
 	.validator(z.object({ conversationId: z.string(), id: z.string() }))
-	.handler(({ data }) => call(() => unlinkConversationIssue(data.conversationId, data.id)));
+	.handler(({ data, context }) =>
+		call(async () =>
+			unlinkConversationIssue(await personOf(context), data.conversationId, data.id),
+		),
+	);
 
 export const listWebhookIntegrationsFn = createServerFn({ method: "GET" })
 	.middleware([can("settings:manage")])

@@ -96,7 +96,6 @@ export function CompanyAndIssuesCards({
 		try {
 			await linkConversationIssueFn({
 				data: {
-					brand: brandId,
 					conversationId,
 					url: url.trim(),
 					title: title.trim() || undefined,

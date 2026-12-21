@@ -4,6 +4,7 @@ import { db, schema } from "./db";
 import { retrying } from "./db/retry";
 import { baseUrl } from "./env";
 import { ApiError, notFound, validation } from "./errors";
+import type { InboxActor } from "./inboxes";
 import { decryptSecret, encryptSecret, organizationOf } from "./org-aws";
 import { iso } from "./time";
 import { busyResponse, once, recentTimestamp } from "./webhook-receipts";
@@ -49,7 +50,14 @@ export function parseIssueUrl(rawUrl: string): {
 	};
 }
 
-export async function listConversationIssues(conversationId: string) {
+/** The conversation, if this person or agent may see it: an id alone gives access to nothing. */
+async function conversationSeenBy(actor: InboxActor, id: string) {
+	const { conversationFor } = await import("./conversations");
+	return (await conversationFor(actor, id)).c;
+}
+
+export async function listConversationIssues(actor: InboxActor, conversationId: string) {
+	await conversationSeenBy(actor, conversationId);
 	return db
 		.select()
 		.from(schema.conversationIssues)
@@ -58,7 +66,7 @@ export async function listConversationIssues(conversationId: string) {
 }
 
 export async function linkConversationIssue(
-	brandId: string,
+	actor: InboxActor,
 	conversationId: string,
 	raw: unknown,
 	userId: string | null = null,
@@ -66,10 +74,11 @@ export async function linkConversationIssue(
 ) {
 	const v = linkInput.parse(raw ?? {});
 	const parsed = parseIssueUrl(v.url);
+	const conversation = await conversationSeenBy(actor, conversationId);
 	const row: IssueLinkRow = {
 		id: `isl_${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`,
-		organization_id: brandId,
-		conversation_id: conversationId,
+		organization_id: conversation.organization_id,
+		conversation_id: conversation.id,
 		provider: parsed.provider,
 		external_id: parsed.external_id,
 		title: v.title?.trim() || parsed.defaultTitle,
@@ -84,7 +93,12 @@ export async function linkConversationIssue(
 	return row;
 }
 
-export async function unlinkConversationIssue(conversationId: string, id: string) {
+export async function unlinkConversationIssue(
+	actor: InboxActor,
+	conversationId: string,
+	id: string,
+) {
+	await conversationSeenBy(actor, conversationId);
 	const [removed] = await db
 		.delete(schema.conversationIssues)
 		.where(
@@ -309,7 +323,12 @@ export async function handleIssueWebhook(
 			await db
 				.update(schema.conversations)
 				.set({ status: "open", snoozed_until: null, updated_at: iso(now) })
-				.where(eq(schema.conversations.id, link.conversation_id));
+				.where(
+					and(
+						eq(schema.conversations.id, link.conversation_id),
+						eq(schema.conversations.organization_id, link.organization_id),
+					),
+				);
 		}
 		await notifyInboxChange(link.organization_id, {
 			kind: "updated",

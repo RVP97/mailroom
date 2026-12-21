@@ -23,6 +23,7 @@ import { importContacts, upsertContact } from "../src/server/contacts";
 import { db, schema } from "../src/server/db";
 import { listArticles } from "../src/server/help-center";
 import { importContactsBundle, importHelpArticlesBundle } from "../src/server/importers";
+import { memberActor } from "../src/server/inboxes";
 import {
 	handleIssueWebhook,
 	handleSlackInboundWebhook,
@@ -59,6 +60,16 @@ async function hmacHex(secret: string, payload: string): Promise<string> {
 	const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(payload));
 	return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
+
+const person = (organizationId: string) =>
+	memberActor({
+		organizationId,
+		brands: [organizationId],
+		userId: uid(),
+		name: "Pat",
+		canReply: true,
+		masked: false,
+	});
 
 describe("platform expansion", () => {
 	afterEach(() => {
@@ -285,11 +296,24 @@ describe("platform expansion", () => {
 				updated_at: now,
 			});
 
-			const link = await linkConversationIssue(org.id, convId, {
+			const pat = person(org.id);
+			const link = await linkConversationIssue(pat, convId, {
 				url: "https://github.com/acme/app/issues/42",
 				title: "Fix SAML callback",
 			});
-			expect((await listConversationIssues(convId)).length).toBe(1);
+			expect((await listConversationIssues(pat, convId)).length).toBe(1);
+
+			// Someone in another organization who knows the ids can do nothing with them.
+			const stranger = person((await seedOrg()).id);
+			const url = "https://github.com/evil/app/issues/1";
+			await expect(listConversationIssues(stranger, convId)).rejects.toThrow(/not found/i);
+			await expect(linkConversationIssue(stranger, convId, { url })).rejects.toThrow(
+				/not found/i,
+			);
+			await expect(unlinkConversationIssue(stranger, convId, link.id)).rejects.toThrow(
+				/not found/i,
+			);
+			expect((await listConversationIssues(pat, convId)).length).toBe(1);
 
 			// Configure GitHub webhook secret and deliver a closed-issue event
 			const ghSecret = `ghs_${uid()}`;
@@ -324,7 +348,7 @@ describe("platform expansion", () => {
 				.where(eq(schema.conversations.id, convId))
 				.get();
 			expect(updatedConv?.status).toBe("open");
-			expect((await listConversationIssues(convId))[0]?.status).toBe("closed");
+			expect((await listConversationIssues(pat, convId))[0]?.status).toBe("closed");
 
 			// Configure Slack signing secret: verify url_verification & two-way note reply
 			const slackSecret = `slk_${uid()}`;
@@ -365,8 +389,8 @@ describe("platform expansion", () => {
 				conversation_id: convId,
 			});
 
-			await unlinkConversationIssue(convId, link.id);
-			expect((await listConversationIssues(convId)).length).toBe(0);
+			await unlinkConversationIssue(pat, convId, link.id);
+			expect((await listConversationIssues(pat, convId)).length).toBe(0);
 		});
 	});
 
