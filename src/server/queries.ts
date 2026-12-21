@@ -8,6 +8,7 @@ import {
 	inArray,
 	like,
 	lt,
+	lte,
 	or,
 	type SQL,
 	sql,
@@ -66,6 +67,13 @@ export interface EmailFilter {
 }
 
 export async function listEmails(scope: Scope, f: EmailFilter = {}, max = 100) {
+	const { query, limit } = await listQuery(scope, f, max);
+	const rows = await query;
+	return { data: rows.slice(0, limit), has_more: rows.length > limit };
+}
+
+/** The Emails list's statement (its page cursor looked up first). */
+export async function listQuery(scope: Scope, f: EmailFilter = {}, max = 100) {
 	const limit = Math.min(Math.max(f.limit ?? 50, 1), max);
 	const conds = emailConditions(scope, f);
 	if (f.after) {
@@ -75,14 +83,22 @@ export async function listEmails(scope: Scope, f: EmailFilter = {}, max = 100) {
 			.where(eq(e.id, f.after))
 			.get();
 		if (cursor)
+			// A range on created_at first, so the index starts at the cursor.
 			conds.push(
-				or(
-					lt(e.created_at, cursor.created_at),
-					and(eq(e.created_at, cursor.created_at), lt(e.id, f.after)),
-				) as never,
+				lte(e.created_at, cursor.created_at),
+				or(lt(e.created_at, cursor.created_at), lt(e.id, f.after)) as never,
 			);
 	}
-	const rows = await db
+	// A whole organization: each brand's newest page by its own index, then the newest of those.
+	// One condition over every brand would read and sort all of the organization's emails.
+	const where =
+		typeof scope === "string"
+			? and(...conds)
+			: sql`${e.id} IN (SELECT x.id FROM (SELECT ${scope.org} AS id UNION ALL SELECT organization_id FROM managed_organizations WHERE parent_id = ${scope.org}) AS b CROSS JOIN emails AS x WHERE x.rowid IN (SELECT emails.rowid FROM emails WHERE ${and(
+					sql`${e.organization_id} = b.id`,
+					...conds.slice(1),
+				)} ORDER BY ${e.created_at} DESC, ${e.id} DESC LIMIT ${limit + 1}))`;
+	const query = db
 		.select({
 			id: e.id,
 			organization_id: e.organization_id,
@@ -106,13 +122,13 @@ export async function listEmails(scope: Scope, f: EmailFilter = {}, max = 100) {
 			click_count: e.click_count,
 		})
 		.from(e)
-		.where(and(...conds))
+		.where(where)
 		.orderBy(desc(e.created_at), desc(e.id))
 		.limit(limit + 1);
-	return { data: rows.slice(0, limit), has_more: rows.length > limit };
+	return { query, limit };
 }
 
-/** The conditions a filter puts on the emails (all but the page cursor). */
+/** The conditions a filter puts on the emails (all but the page cursor); the first is the scope. */
 function emailConditions(scope: Scope, f: EmailFilter): SQL[] {
 	const conds = [inScope(e.organization_id, scope)];
 	if (f.status) conds.push(statusCondition(f.status));

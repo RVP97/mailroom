@@ -73,6 +73,7 @@ export async function saveBrandTransport(
 		api_key_encrypted: encrypted,
 		api_key_hint: hint,
 		enabled,
+		webhook_secret_encrypted: prev?.webhook_secret_encrypted ?? null,
 		updated_by: userId,
 		updated_at: iso(now),
 	};

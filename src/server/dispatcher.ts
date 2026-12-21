@@ -1,5 +1,5 @@
 import { DurableObject, env } from "cloudflare:workers";
-import { and, asc, eq, inArray, isNotNull, lte, or, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { bareAddress } from "./aws/mime";
 import { broadcastContent } from "./broadcasts";
 import { db, schema } from "./db";
@@ -170,29 +170,44 @@ async function stoppedBroadcasts(rows: { broadcast_id: string | null }[]): Promi
 	return new Set(ids.filter((id) => !going.has(id)));
 }
 
-/** Claims due emails (queued or scheduled, or left claimed by a dead run) in one statement. */
-export async function claimDue(now: number, limit: number) {
+/**
+ * Of each claim, what broadcasts keep even when other mail could fill it, so a long run of
+ * transactional email slows a broadcast down but never stops it.
+ */
+const BROADCAST_SHARE = 0.2;
+
+/**
+ * The claim: due emails (queued or scheduled) and those a dead run left claimed, in one statement,
+ * so two runs never take the same one. Everything but broadcasts goes first (a password reset
+ * doesn't wait behind a newsletter), up to all but BROADCAST_SHARE of the claim; then claims that
+ * ran out and broadcasts, oldest first; then the rest of the first lane when there's room left.
+ *
+ * Each part reads its own partial index in order and stops at its LIMIT. The statuses are written
+ * out, not bound: SQLite only uses a partial index when it can see its condition in the query.
+ */
+export function claimQuery(now: number, limit: number) {
 	const e = schema.emails;
-	const due = db
-		.select({ id: e.id })
-		.from(e)
-		.where(
-			and(
-				or(
-					sql`${e.status} IN ('queued', 'scheduled')`,
-					sql`${e.status} = 'sending' AND ${e.locked_until} < ${iso(now)}`,
-				),
-				isNotNull(e.send_at),
-				lte(e.send_at, iso(now)),
-			),
-		)
-		.orderBy(asc(e.send_at))
-		.limit(limit);
+	const at = iso(now);
+	const kept = Math.floor(limit * BROADCAST_SHARE);
+	const lane = (tier: 0 | 1 | 2, broadcasts: 0 | 1, count: number, skip = 0) =>
+		sql`SELECT * FROM (SELECT id, ${sql.raw(String(tier))} AS tier, send_at FROM emails WHERE status IN ('queued', 'scheduled') AND (broadcast_id IS NOT NULL) = ${sql.raw(String(broadcasts))} AND send_at <= ${at} ORDER BY send_at LIMIT ${count} OFFSET ${skip})`;
+	const left = sql`SELECT * FROM (SELECT id, 1 AS tier, send_at FROM emails WHERE status = 'sending' AND locked_until < ${at} AND send_at <= ${at} ORDER BY locked_until LIMIT ${limit})`;
+	const due = sql`SELECT id FROM (${sql.join(
+		[lane(0, 0, limit - kept), left, lane(1, 1, limit), lane(2, 0, kept, limit - kept)],
+		sql` UNION ALL `,
+	)}) ORDER BY tier, send_at LIMIT ${limit}`;
 	return db
 		.update(e)
 		.set({ status: "sending", locked_until: iso(now + CLAIM_MS) })
-		.where(inArray(e.id, due))
+		.where(sql`${e.id} IN (${due})`)
 		.returning();
+}
+
+/** Claims due emails, in the order they're to go (SQLite returns them in any). */
+export async function claimDue(now: number, limit: number) {
+	const rows = await claimQuery(now, limit);
+	const rank = (r: (typeof rows)[number]) => `${r.broadcast_id ? 1 : 0}${r.send_at}`;
+	return rows.sort((a, b) => (rank(a) < rank(b) ? -1 : rank(a) > rank(b) ? 1 : 0));
 }
 
 /** When the next scheduled email is due (null: nothing waiting). */

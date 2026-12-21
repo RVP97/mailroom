@@ -1,4 +1,4 @@
-import { and, eq, isNotNull, isNull, lt, lte, or, sql } from "drizzle-orm";
+import { and, eq, isNull, lt, or, sql } from "drizzle-orm";
 import { runAutomations } from "./automations";
 import { runBroadcasts } from "./broadcasts";
 import { db, schema } from "./db";
@@ -97,23 +97,7 @@ export async function runCron(scheduledTime: number) {
  * a due email, avoiding 1,440 idle DO alarms per day when the queue is empty.
  */
 export async function kickDispatcherIfDue(now: number, kick?: () => Promise<void>) {
-	const e = schema.emails;
-	const due = await db
-		.select({ id: e.id })
-		.from(e)
-		.where(
-			and(
-				or(
-					sql`${e.status} IN ('queued', 'scheduled')`,
-					sql`${e.status} = 'sending' AND ${e.locked_until} < ${iso(now)}`,
-				),
-				isNotNull(e.send_at),
-				lte(e.send_at, iso(now)),
-			),
-		)
-		.limit(1)
-		.get();
-	if (!due) return false;
+	if (!(await db.get(dueQuery(now)))) return false;
 	if (kick) await kick();
 	else {
 		const { kickDispatcher } = await import("./dispatcher");
@@ -122,21 +106,31 @@ export async function kickDispatcherIfDue(now: number, kick?: () => Promise<void
 	return true;
 }
 
+/** One due email, if any: queued or scheduled, or left claimed by a dead run (each by its index). */
+export const dueQuery = (now: number) =>
+	sql`SELECT * FROM (SELECT id FROM emails WHERE status IN ('queued', 'scheduled') AND send_at <= ${iso(now)} LIMIT 1) UNION ALL SELECT * FROM (SELECT id FROM emails WHERE status = 'sending' AND locked_until < ${iso(now)} AND send_at IS NOT NULL LIMIT 1) LIMIT 1`;
+
 /**
  * A send (not queued) whose Worker died between recording it and hearing back from SES: it can't
  * be known whether SES took it, so it's marked failed rather than sent twice; SES's Send event,
  * if it comes, still moves it on.
  */
 async function settleInterrupted(now: number) {
+	await settleQuery(now);
+}
+
+export function settleQuery(now: number) {
 	const e = schema.emails;
-	await db
+	return db
 		.update(e)
 		.set({ status: "failed", error: "Interrupted before SES answered; check the events" })
 		.where(
 			and(
-				eq(e.status, "sending"),
+				// Read by the index of claims under way (few rows): the status is written out so SQLite
+				// can use it, and the + keeps it off message_id's, where the whole queue is NULL.
+				sql`${e.status} = 'sending'`,
 				isNull(e.send_at),
-				isNull(e.message_id),
+				sql`+${e.message_id} IS NULL`,
 				lt(e.created_at, iso(now - 10 * 60_000)),
 			),
 		);

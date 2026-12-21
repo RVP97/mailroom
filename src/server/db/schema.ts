@@ -346,6 +346,12 @@ export const emails = sqliteTable(
 		uniqueIndex("emails_idempotency_uidx").on(t.organization_id, t.idempotency_key),
 		// The dispatcher's queue: only waiting emails are in this index.
 		index("emails_queue_idx").on(t.send_at).where(sql`status IN ('queued', 'scheduled')`),
+		// Its two lanes: everything but broadcasts, then broadcasts (dispatcher.ts, claimQuery).
+		index("emails_lane_idx")
+			.on(sql`(broadcast_id IS NOT NULL)`, t.send_at)
+			.where(sql`status IN ('queued', 'scheduled')`),
+		// Claims under way, by when they run out.
+		index("emails_sending_idx").on(t.locked_until).where(sql`status = 'sending'`),
 		index("emails_broadcast_idx").on(t.broadcast_id).where(sql`broadcast_id IS NOT NULL`),
 		index("emails_recipient_idx").on(t.organization_id, t.recipient, t.created_at),
 		index("emails_org_sent_idx").on(t.organization_id, t.sent_at),
@@ -2758,6 +2764,8 @@ export const brandTransports = sqliteTable("brand_transports", {
 	api_key_encrypted: text("api_key_encrypted"),
 	api_key_hint: text("api_key_hint"),
 	enabled: integer("enabled", { mode: "boolean" }).notNull().default(false),
+	/** What proves a webhook is the provider's: Resend's signing secret, or Postmark's password. */
+	webhook_secret_encrypted: text("webhook_secret_encrypted"),
 	updated_by: text("updated_by"),
 	updated_at: text("updated_at").notNull(),
 });
