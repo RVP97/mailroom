@@ -268,6 +268,7 @@ describe("a reply to WhatsApp or Telegram", () => {
 		const t = await setup();
 		await t.telegram("Hi", 1);
 		const x = await t.conversation("telegram");
+		const reported = vi.spyOn(await import("@/server/sentry"), "reportError");
 		const net = fetches().mockResolvedValueOnce(
 			Response.json(
 				{
@@ -279,6 +280,7 @@ describe("a reply to WhatsApp or Telegram", () => {
 			),
 		);
 		const failed = await t.reply(x.id, { text: "Hi Diego" });
+		expect(reported).not.toHaveBeenCalled();
 		const view = await getConversation(t.actor, x.id, { markRead: false });
 		const line = view.timeline.find((l) => l.id === failed.id);
 		expect(line).toMatchObject({
@@ -324,11 +326,14 @@ describe("a reply to WhatsApp or Telegram", () => {
 		const t = await setup();
 		await t.telegram("Hi", 1);
 		const x = await t.conversation("telegram");
+		const reported = vi.spyOn(await import("@/server/sentry"), "reportError");
 		fetches().mockRejectedValueOnce(new Error("https://api.telegram.org/bot123456:ABC failed"));
 		const out = await t.reply(x.id, { text: "Hi" });
 		expect(out.delivery?.state).toBe("failed");
 		expect(out.delivery?.error).toContain("may have arrived");
 		expect(out.delivery?.error).not.toContain("123456");
+		// The provider failing is worth an alert; a customer who blocked the bot isn't.
+		expect(reported).toHaveBeenCalledOnce();
 	});
 
 	it("left behind while sending shows as not delivered after a while", async () => {

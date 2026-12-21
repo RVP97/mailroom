@@ -559,7 +559,8 @@ function refused(channel: OmnichannelKind, status: number, e: WhatsAppError) {
 		);
 	const why = e.error_data?.details ?? e.message ?? e.title ?? `error ${status}`;
 	return new ApiError(
-		502,
+		// Telegram's 403: they blocked the bot or left. Nothing here is broken.
+		channel === "telegram" && status === 403 ? 409 : 502,
 		`${channel}_send_failed`,
 		`${EXTERNAL_CHANNELS[channel]} refused it: ${why.slice(0, 300)}`,
 	);
@@ -684,8 +685,8 @@ export async function deliverLine(x: Conversation, line: ChatLine, now = Date.no
 	} catch (error) {
 		const known = error instanceof ApiError;
 		console.error("omnichannel: reply not delivered", line.id, error);
-		// Theirs to fix (the 24 hours, a blocked bot, a token): the line says so.
-		if (!known) {
+		// The customer's side of it (the 24 hours, a blocked bot) only shows on the line.
+		if (!known || error.status >= 500) {
 			const { reportError } = await import("./sentry");
 			await reportError(error);
 		}
