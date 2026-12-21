@@ -15,7 +15,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
-import { ApiDrawer, type Call } from "@/components/api-drawer";
+import { ApiDrawer } from "@/components/api-drawer";
 import { CopyValue } from "@/components/copy";
 import { Page } from "@/components/page";
 import { Fact, Facts, IdChip, RecordHeader } from "@/components/record";
@@ -37,6 +37,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { getReceivedFn, receivedReportFn, replyReceivedFn } from "@/functions/received";
+import type { Call } from "@/lib/api-snippets";
 import { errorMessage } from "@/lib/errors";
 import { formatDateTime } from "@/lib/format";
 import { useMe } from "@/lib/me";

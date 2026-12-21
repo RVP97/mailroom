@@ -2,7 +2,7 @@ import { createFileRoute, Link, useRouter } from "@tanstack/react-router";
 import { ArrowUpRight, KeyRound, RotateCw } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
-import { Method } from "@/components/api-drawer";
+import { Method } from "@/components/api-method";
 import { ApiPlayground } from "@/components/api-playground";
 import { BrandFilter } from "@/components/brand-filter";
 import { CodeBlock, CodeTabs } from "@/components/code-block";
@@ -19,6 +19,7 @@ import {
 	sendingStatusFn,
 	smtpCredentialsFn,
 } from "@/functions/settings";
+import { API_GROUPS } from "@/lib/api-operations";
 import { errorMessage } from "@/lib/errors";
 import { formatRelative } from "@/lib/format";
 import { useMe } from "@/lib/me";
@@ -59,324 +60,6 @@ function DocsSketch() {
 		</Sketch>
 	);
 }
-
-type Endpoint = [method: "GET" | "POST" | "PATCH" | "DELETE", path: string, does: string];
-
-/** Every endpoint, one method to a row, grouped by what it acts on (as Resend's reference is). */
-const ENDPOINTS: [group: string, Endpoint[]][] = [
-	[
-		"Emails",
-		[
-			[
-				"POST",
-				"/emails",
-				"Send an email, now or at scheduled_at. Takes an Idempotency-Key header, and template: { id, variables } instead of html and text.",
-			],
-			[
-				"POST",
-				"/emails/batch",
-				"Send up to 100 emails in one call, queued at the account's rate.",
-			],
-			[
-				"GET",
-				"/emails",
-				"List emails (status, day, domain, provider, search, after, limit). status: delivered, opened, clicked, complained, sent, delivery_delayed, scheduled, queued, bounced (hard bounce), soft_bounced, failed, suppressed, firewall, unsubscribed, or not_delivered for every way it didn't arrive.",
-			],
-			["GET", "/emails/:id", "An email with its body and every event."],
-			["PATCH", "/emails/:id", "Reschedule a scheduled email."],
-			["POST", "/emails/:id/cancel", "Cancel a scheduled email."],
-		],
-	],
-	[
-		"Templates",
-		[
-			["GET", "/templates", "List templates."],
-			[
-				"POST",
-				"/templates",
-				"Create one: name, html, and optionally alias, from, subject, reply_to, text, variables (key, type, fallback_value), publish.",
-			],
-			["GET", "/templates/:id", "A template by id or alias, with its draft."],
-			["PATCH", "/templates/:id", "Change its draft (sends keep the published version)."],
-			["POST", "/templates/:id/publish", "Make the draft what sends use."],
-			["POST", "/templates/:id/duplicate", "Copy it as a new draft."],
-			["DELETE", "/templates/:id", "Delete it."],
-		],
-	],
-	[
-		"Broadcasts",
-		[
-			["GET", "/broadcasts", "List broadcasts (brand to see one brand's)."],
-			[
-				"POST",
-				"/broadcasts",
-				"Create a draft: segment_id, from, subject, html or template { id, variables }, and optionally topic_id, preview_text, reply_to, text; send: true (with scheduled_at) sends it.",
-			],
-			["GET", "/broadcasts/:id", "A broadcast with its content and email counts."],
-			["PATCH", "/broadcasts/:id", "Change a draft."],
-			[
-				"POST",
-				"/broadcasts/:id/send",
-				"Send it now, or at scheduled_at (up to 30 days ahead).",
-			],
-			[
-				"POST",
-				"/broadcasts/:id/cancel",
-				"Unschedule it (back to draft), or stop one that's sending.",
-			],
-			["DELETE", "/broadcasts/:id", "Delete a draft or scheduled broadcast."],
-		],
-	],
-	[
-		"Deliverability",
-		[
-			[
-				"POST",
-				"/emails/check",
-				"Check content before sending (subject, html, text, marketing): Gmail clipping, all-caps subjects, image-only bodies, URL shorteners and more.",
-			],
-			[
-				"GET",
-				"/domains/:id/health",
-				"The daily check of the domain's DNS against what SES needs, and the domain blocklists.",
-			],
-			["POST", "/domains/:id/health", "Check the domain's DNS and blocklists now."],
-		],
-	],
-	[
-		"Archive",
-		[
-			[
-				"GET",
-				"/archive",
-				"The brand's long-term archive in R2 (kind: emails, bodies, received or chats; cursor): what retention took, as gzip NDJSON by day.",
-			],
-			["GET", "/archive/file?key=…", "Download one archive file."],
-		],
-	],
-	[
-		"Inbound rules",
-		[
-			["GET", "/inbound-rules", "List inbound rules, in the order they're checked."],
-			[
-				"POST",
-				"/inbound-rules",
-				"Create one: name, match_to (address, *@domain, name@* or *), match_from, match_subject, action (forward with forward_to, or drop), continue, enabled.",
-			],
-			["GET", "/inbound-rules/:id", "A rule."],
-			["PATCH", "/inbound-rules/:id", "Change a rule."],
-			["DELETE", "/inbound-rules/:id", "Delete a rule."],
-		],
-	],
-	[
-		"Automations",
-		[
-			[
-				"POST",
-				"/events",
-				"An event about a contact (event, email or contact_id, data): automations listening for it start.",
-			],
-			["GET", "/automations", "List automations."],
-			[
-				"POST",
-				"/automations",
-				"Create one: name, trigger (contact.created, segment.joined or event), steps (wait, send, condition), status.",
-			],
-			["GET", "/automations/:id", "An automation."],
-			["PATCH", "/automations/:id", "Change it, or turn it on (status: active) or pause it."],
-			["GET", "/automations/:id/runs", "How many runs are in each state, and the latest."],
-			["DELETE", "/automations/:id", "Delete it (runs under way stop)."],
-		],
-	],
-	[
-		"Contacts",
-		[
-			[
-				"GET",
-				"/contacts",
-				"List a brand's contacts (segment_id, search, unsubscribed, after).",
-			],
-			[
-				"POST",
-				"/contacts",
-				"Add a contact, or update the one with that address: names, unsubscribed, properties, segments, topics.",
-			],
-			["GET", "/contacts/:id", "A contact by id or address."],
-			["PATCH", "/contacts/:id", "Change a contact."],
-			["DELETE", "/contacts/:id", "Delete a contact."],
-			["POST", "/contacts/:id/segments/:segment_id", "Add a contact to a segment."],
-			["DELETE", "/contacts/:id/segments/:segment_id", "Take a contact out of a segment."],
-			["GET", "/contacts/:id/topics", "Each topic and whether the contact gets it."],
-			["PATCH", "/contacts/:id/topics", "Opt a contact in or out: [{ id, subscription }]."],
-			["GET", "/segments", "List segments with their contact counts (/audiences works too)."],
-			["POST", "/segments", "Create a segment."],
-			["DELETE", "/segments/:id", "Delete a segment (its contacts stay)."],
-			["GET", "/topics", "List topics."],
-			[
-				"POST",
-				"/topics",
-				"Create a topic: name, description, default_subscription, visibility.",
-			],
-			["DELETE", "/topics/:id", "Delete a topic."],
-			["GET", "/contact-properties", "List contact properties."],
-			["POST", "/contact-properties", "Create one: key, type, fallback_value."],
-			["DELETE", "/contact-properties/:id", "Delete one."],
-			["GET", "/signup-forms", "List the brand's sign-up forms."],
-			[
-				"POST",
-				"/signup-forms",
-				"Create one: name, title, from, segment_id, topic_id, website, redirect_url, ask_name, design (button, description, success, accent, background, text, layout, radius, font…). Answers with its html and hosted url.",
-			],
-			[
-				"GET",
-				"/signup-forms/:id",
-				"A form with its embed html and whether Turnstile guards it.",
-			],
-			["PATCH", "/signup-forms/:id", "Change a form, or turn it off (enabled: false)."],
-			["DELETE", "/signup-forms/:id", "Delete a form (contacts it added stay)."],
-			[
-				"POST",
-				"/signup-forms/:id/signups",
-				"Send email and optionally name, utm_source, turnstile (visitor token) and ip (visitor IP for rate limiting). One confirmation per address per form every 24 hours. API limit defaults to 60 per form per hour (429).",
-			],
-		],
-	],
-	[
-		"Domains",
-		[
-			["GET", "/domains", "List domains."],
-			["POST", "/domains", "Add a domain."],
-			["GET", "/domains/:id", "A domain with its DNS records."],
-			[
-				"PATCH",
-				"/domains/:id",
-				"Change its purpose (transactional or marketing), pause it, or turn tracking on or off.",
-			],
-			["DELETE", "/domains/:id", "Remove a domain."],
-			["POST", "/domains/:id/verify", "Check its verification now."],
-		],
-	],
-	[
-		"API keys",
-		[
-			["GET", "/api-keys", "List API keys."],
-			["POST", "/api-keys", "Create an API key."],
-			["DELETE", "/api-keys/:id", "Delete an API key."],
-		],
-	],
-	[
-		"Webhooks",
-		[
-			["GET", "/webhooks", "List webhook endpoints."],
-			["POST", "/webhooks", "Add an endpoint."],
-			["PATCH", "/webhooks/:id", "Change an endpoint."],
-			["DELETE", "/webhooks/:id", "Delete an endpoint."],
-			[
-				"POST",
-				"/webhooks/:id/replay_failed",
-				"Send again what it gave up on in the last 7 days.",
-			],
-		],
-	],
-	[
-		"Suppressions",
-		[
-			["GET", "/suppressions", "List suppressed addresses."],
-			[
-				"GET",
-				"/suppressions/:email",
-				"Retrieve one (the newest brand's; ?brand= picks one).",
-			],
-			["POST", "/suppressions", "Suppress an address."],
-			["DELETE", "/suppressions/:email", "Send to an address again."],
-		],
-	],
-	[
-		"Unsubscribes",
-		[
-			["GET", "/unsubscribes", "List people who left an unsubscribe group (group, search)."],
-			["POST", "/unsubscribes", "Take someone out of a group."],
-			[
-				"DELETE",
-				"/unsubscribes/:group/:email",
-				"Put someone back in a group, when they ask.",
-			],
-		],
-	],
-	[
-		"Brands",
-		[
-			["GET", "/brands", "List brands (the organization's own first)."],
-			[
-				"POST",
-				"/brands",
-				"Add a brand (name, external_id): its own SES tenant and suppression list.",
-			],
-			["GET", "/brands/:id", "A brand by id, slug or external_id."],
-			["PATCH", "/brands/:id", "Rename it, or pause and resume its sending."],
-			["DELETE", "/brands/:id?move_domains_to=:id", "Remove it, moving its domains."],
-		],
-	],
-	[
-		"Recipients",
-		[
-			[
-				"GET",
-				"/recipients/:email",
-				"Can they get email and why not, their unsubscribes and last 50 emails. Logged.",
-			],
-		],
-	],
-	[
-		"Firewall",
-		[
-			[
-				"GET",
-				"/firewall",
-				"A brand's firewall (?brand=, or the organization's own): which checks are on, and the never and always lists.",
-			],
-			[
-				"PATCH",
-				"/firewall",
-				"brand, block_disposable, block_free, block_plus, never, always: each optional.",
-			],
-		],
-	],
-	[
-		"Companies",
-		[
-			["GET", "/companies", "List B2B companies (search, plan, limit)."],
-			[
-				"POST",
-				"/companies",
-				"Create or update a company by domain (name, domain, plan, mrr, seats, renewal_at, website, notes, properties). Auto-links contacts with matching corporate domains.",
-			],
-			["GET", "/companies/:id", "A company with its members and recent conversations."],
-			["PATCH", "/companies/:id", "Update a company's plan, MRR, seats, or metadata."],
-			["DELETE", "/companies/:id", "Delete a company (its contacts stay)."],
-		],
-	],
-	[
-		"Status and stats",
-		[
-			[
-				"GET",
-				"/openapi.json",
-				"Public OpenAPI 3.1 specification for SDK generation and API clients.",
-			],
-			[
-				"GET",
-				"/status",
-				"Can each brand send now, and why not; paused domains and webhooks down.",
-			],
-			[
-				"GET",
-				"/stats?days=30",
-				"Counts by day, bounce and complaint rates, and by mailbox provider.",
-			],
-		],
-	],
-];
 
 /** A tab's sections, with a hairline between them. */
 const PANEL =
@@ -452,12 +135,12 @@ function Docs() {
 							asChild
 						>
 							<a
-								href="/api/openapi.json"
+								href="/developers"
 								target="_blank"
 								rel="noreferrer"
 							>
 								<ArrowUpRight />
-								OpenAPI 3.1 JSON
+								Guides and reference
 							</a>
 						</Button>
 						<Button
@@ -517,6 +200,7 @@ function Docs() {
 							/>
 						</Card>
 						<CodeTabs
+							data
 							title="POST /emails"
 							tabs={[
 								{
@@ -619,37 +303,42 @@ function Docs() {
 						title="Every endpoint"
 						description={
 							<>
-								All under <C>/api</C>, with the same API key.
+								All under <C>/api</C>, with the same API key. Each opens its fields
+								and examples in the reference.
 							</>
 						}
 					>
 						<TableCard>
-							{ENDPOINTS.map(([group, rows]) => (
+							{API_GROUPS.map((g) => (
 								<div
-									key={group}
+									key={g.slug}
 									className="border-t border-border/70 first:border-t-0"
 								>
 									<h3 className="bg-muted/50 px-5 py-2 text-[11px] font-medium tracking-[0.07em] text-faint uppercase">
-										{group}
+										{g.name}
 									</h3>
 									<ul className="divide-y divide-border/70 border-t border-border/70">
-										{rows.map(([m, p, d]) => (
-											<li
-												key={`${m}${p}`}
-												className="grid gap-x-6 gap-y-1 px-5 py-2.5 text-sm md:grid-cols-[minmax(0,17rem)_minmax(0,1fr)] md:items-center"
-											>
-												<span className="flex min-w-0 items-center gap-2.5">
-													<Method m={m} />
-													<code
-														className="min-w-0 truncate font-mono text-xs"
-														title={p}
-													>
-														{p}
-													</code>
-												</span>
-												<span className="text-muted-foreground text-pretty">
-													{d}
-												</span>
+										{g.operations.map((o) => (
+											<li key={o.id}>
+												<a
+													href={`/developers/api/${g.slug}#${o.id}`}
+													target="_blank"
+													rel="noreferrer"
+													className="grid gap-x-6 gap-y-1 px-5 py-2.5 text-sm transition-colors hover:bg-accent md:grid-cols-[minmax(0,22rem)_minmax(0,1fr)] md:items-center"
+												>
+													<span className="flex min-w-0 items-center gap-2.5">
+														<Method m={o.method} />
+														<code
+															className="min-w-0 truncate font-mono text-xs"
+															title={o.path}
+														>
+															{o.path}
+														</code>
+													</span>
+													<span className="text-muted-foreground text-pretty">
+														{o.summary}
+													</span>
+												</a>
 											</li>
 										))}
 									</ul>

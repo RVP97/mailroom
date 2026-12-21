@@ -138,6 +138,7 @@ const QUERY: Record<string, string> = {
 	"DELETE /suppressions/{email} brand": "Only off this brand's list. Every brand's by default.",
 	"DELETE /unsubscribes/{group}/{email} brand": "Only for this brand. Every brand by default.",
 };
+const OF_BRAND = "The brand it's for: its id, slug or external id.";
 /** Lists that only go on to older items: they refuse `before`. */
 const NO_BEFORE = new Set(["GET /emails/receiving", "GET /suppressions"]);
 
@@ -243,7 +244,9 @@ const pathParameter = (path: string, name: string): OpenApiParameter => {
 };
 
 function queryParameter(key: string, name: string, type: string): OpenApiParameter {
-	const description = QUERY[`${key} ${name}`] ?? QUERY[name];
+	const description =
+		QUERY[`${key} ${name}`] ??
+		(name === "brand" && !key.startsWith("GET ") ? OF_BRAND : QUERY[name]);
 	if (!description) throw new Error(`${key}: no description for ?${name}=`);
 	return {
 		name,
