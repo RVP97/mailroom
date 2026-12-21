@@ -142,6 +142,7 @@ function ArticlePage() {
 					title={form.title || "Article"}
 					variables={[]}
 					surveys={false}
+					conditions={false}
 					onClose={() => setBuilding(false)}
 					actions={
 						<>

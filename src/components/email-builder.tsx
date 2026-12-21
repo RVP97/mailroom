@@ -42,6 +42,7 @@ import {
 	type CSSProperties,
 	createContext,
 	type DragEvent,
+	type KeyboardEvent as ReactKeyboardEvent,
 	type ReactNode,
 	useContext,
 	useEffect,
@@ -91,6 +92,14 @@ import { deleteSectionFn, saveSectionFn, sectionsFn } from "@/functions/collab";
 import { uploadMediaFn } from "@/functions/media";
 import { surveyChoicesFn } from "@/functions/surveys";
 import { type BrandKit, kitSwatches, kitTheme } from "@/lib/brand-kit";
+import {
+	changeKey,
+	type EditHistory,
+	newHistory,
+	record,
+	redo as redoStep,
+	undo as undoStep,
+} from "@/lib/edit-history";
 import {
 	type Align,
 	type Block,
@@ -307,6 +316,28 @@ function moveBlock(blocks: Block[], id: string, to: Spot): Block[] {
 	return insertBlock(removeBlock(blocks, id), { ...to, index }, from.block);
 }
 
+/** Every block in reading order, those in columns after their columns block. */
+const inOrder = (blocks: Block[]) =>
+	blocks.flatMap((b): Block[] => (b.type === "columns" ? [b, ...b.columns.flat()] : [b]));
+
+/** "Heading, 2 of 7", or its place in its column. */
+function placeOf(blocks: Block[], id: string) {
+	const at = locate(blocks, id);
+	if (!at) return "";
+	const where = at.parent === null ? "" : at.col ? " in the right column" : " in the left column";
+	return `${LABEL[at.block.type]}, ${at.index + 1} of ${listAt(blocks, at).length}${where}`;
+}
+
+const shellOf = (id: string) =>
+	document.querySelector<HTMLElement>(`[data-block="${CSS.escape(id)}"] > [data-shell]`);
+/** Puts the keyboard on a block, once what moved or added it is drawn. */
+const focusBlock = (id: string) => {
+	// Now, so the next key (they come fast) goes on from it; and once it's drawn, for one that's
+	// new or was moved.
+	shellOf(id)?.focus();
+	requestAnimationFrame(() => shellOf(id)?.focus());
+};
+
 // ── Shared state ────────────────────────────────────────────────────────────
 
 type Ctx = {
@@ -327,6 +358,14 @@ type Ctx = {
 	onComment?: (id: string, label: string) => void;
 	/** Save a block as a team section. */
 	saveSection: (b: Block) => void;
+	undo: () => void;
+	redo: () => void;
+	/** The keys of a block that has the keyboard: pick, move, copy, delete, edit. */
+	onBlockKey: (e: ReactKeyboardEvent<HTMLElement>, id: string) => void;
+	/** Read out to screen readers: what a key just did. */
+	said: string;
+	/** Offer showing a block only to some contacts (emails, not help articles). */
+	conditions: boolean;
 };
 const BuilderCtx = createContext<Ctx | null>(null);
 const useB = () => useContext(BuilderCtx) as Ctx;
@@ -349,6 +388,7 @@ export function EmailBuilder({
 	polls = false,
 	surveys = true,
 	kit = null,
+	conditions = true,
 	onComment,
 	focus = null,
 }: {
@@ -368,6 +408,8 @@ export function EmailBuilder({
 	surveys?: boolean;
 	/** The brand's kit: its colors first in pickers, its fonts, "Apply brand kit". */
 	kit?: BrandKit | null;
+	/** Offer showing a block only to some contacts (not where there's no contact: help articles). */
+	conditions?: boolean;
 	onComment?: (id: string, label: string) => void;
 	/** A block to open selected (one a comment is on). */
 	focus?: string | null;
@@ -383,6 +425,9 @@ export function EmailBuilder({
 		if (focus)
 			document.querySelector(`[data-block="${focus}"]`)?.scrollIntoView({ block: "center" });
 	}, [focus]);
+	// It covers the page: Tab starts here, not in what's behind it.
+	const root = useRef<HTMLDivElement>(null);
+	useEffect(() => root.current?.focus({ preventScroll: true }), []);
 	const [drop, setDrop] = useState<Spot | null>(null);
 	const [phone, setPhone] = useState(false);
 	const [mode, setMode] = useState<"edit" | "preview">("edit");
@@ -391,38 +436,43 @@ export function EmailBuilder({
 	const sections = useSections();
 	const docRef = useRef(doc);
 	docRef.current = doc;
-	const historyRef = useRef<{ past: EmailDoc[]; future: EmailDoc[] }>({ past: [], future: [] });
+	const history = useRef<EditHistory<EmailDoc>>(newHistory());
 	const [, bumpHistory] = useState(0);
-	const commit = (next: EmailDoc) => {
-		historyRef.current.past = [
-			...historyRef.current.past.slice(-59),
-			structuredClone(docRef.current),
-		];
-		historyRef.current.future = [];
+	const show = (next: EmailDoc) => {
+		docRef.current = next;
 		bumpHistory((n) => n + 1);
 		onChange(next);
 	};
-	const canUndo = historyRef.current.past.length > 0;
-	const canRedo = historyRef.current.future.length > 0;
-	const undo = () => {
-		const prev = historyRef.current.past.pop();
-		if (!prev) return;
-		historyRef.current.future.push(structuredClone(docRef.current));
-		bumpHistory((n) => n + 1);
-		onChange(prev);
+	/** A change to keep a step for; ones with the same key close together are one (typing). */
+	const commit = (next: EmailDoc, key: string | null = null) => {
+		history.current = record(history.current, docRef.current, key);
+		show(next);
 	};
-	const redo = () => {
-		const next = historyRef.current.future.pop();
-		if (!next) return;
-		historyRef.current.past.push(structuredClone(docRef.current));
-		bumpHistory((n) => n + 1);
-		onChange(next);
+	const canUndo = history.current.past.length > 0;
+	const canRedo = history.current.future.length > 0;
+	const step = (go: typeof undoStep) => {
+		const to = go(history.current, docRef.current);
+		if (!to) return;
+		history.current = to.history;
+		show(to.doc);
 	};
-	const setBlocks = (fn: (b: Block[]) => Block[]) =>
-		commit({ ...docRef.current, blocks: fn(docRef.current.blocks) });
-	const patch = (id: string, p: Partial<Block>) => setBlocks((b) => updateBlock(b, id, p));
+	const undo = () => step(undoStep);
+	const redo = () => step(redoStep);
+	const setBlocks = (fn: (b: Block[]) => Block[], key: string | null = null) => {
+		const blocks = fn(docRef.current.blocks);
+		// Nothing changed (moving the first block up): no step for it.
+		if (blocks !== docRef.current.blocks) commit({ ...docRef.current, blocks }, key);
+	};
+	const patch = (id: string, p: Partial<Block>) => {
+		const was = locate(docRef.current.blocks, id)?.block as Record<string, unknown> | undefined;
+		if (!was || Object.entries(p).every(([k, v]) => was[k] === v)) return;
+		setBlocks((b) => updateBlock(b, id, p), changeKey(id, p));
+	};
 	const setTheme = (p: Partial<Theme>) =>
-		commit({ ...docRef.current, theme: { ...docRef.current.theme, ...p } });
+		commit(
+			{ ...docRef.current, theme: { ...docRef.current.theme, ...p } },
+			changeKey("theme", p),
+		);
 
 	const onDrop = (e: DragEvent, spot: Spot) => {
 		e.preventDefault();
@@ -453,9 +503,69 @@ export function EmailBuilder({
 		select(b.id);
 	};
 
+	const [said, say] = useState("");
+	const panel = useRef<HTMLElement>(null);
+	const onBlockKey = (e: ReactKeyboardEvent<HTMLElement>, id: string) => {
+		// Only the block itself, not the text or buttons in it (nor a block in its columns).
+		if (e.target !== e.currentTarget) return;
+		const at = locate(docRef.current.blocks, id);
+		if (!at) return;
+		const mod = e.metaKey || e.ctrlKey;
+		const go = (to: string | undefined) => {
+			if (!to) return;
+			select(to);
+			focusBlock(to);
+		};
+		const order = inOrder(docRef.current.blocks).map((b) => b.id);
+		const dir = e.key === "ArrowUp" ? -1 : e.key === "ArrowDown" ? 1 : 0;
+		if (dir && !mod && !e.shiftKey) {
+			if (e.altKey) {
+				const to = at.index + dir;
+				if (to >= 0 && to < listAt(docRef.current.blocks, at).length)
+					setBlocks((l) => moveBlock(l, id, { ...at, index: dir > 0 ? to + 1 : to }));
+				say(`Moved: ${placeOf(docRef.current.blocks, id)}`);
+				go(id);
+			} else go(order[order.indexOf(id) + dir]);
+		} else if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "d") {
+			const copy = cloneBlock(at.block);
+			setBlocks((l) => insertBlock(l, { ...at, index: at.index + 1 }, copy));
+			say(`Duplicated: ${placeOf(docRef.current.blocks, copy.id)}`);
+			go(copy.id);
+		} else if (e.key === "Backspace" || e.key === "Delete") {
+			setBlocks((l) => removeBlock(l, id));
+			say(`${LABEL[at.block.type]} deleted`);
+			// The keyboard goes on from the block that took its place, or the one before.
+			const left = new Set(inOrder(docRef.current.blocks).map((b) => b.id));
+			const i = order.indexOf(id);
+			const next = [...order.slice(i + 1), ...order.slice(0, i).reverse()].find((x) =>
+				left.has(x),
+			);
+			if (next) go(next);
+			else select(null);
+		} else if (e.key === "Enter" && !mod) {
+			const text = e.currentTarget.querySelector<HTMLElement>('[role="textbox"]');
+			if (at.block.type === "columns") go(at.block.columns.flat()[0]?.id);
+			else if (text) {
+				text.focus();
+				window.getSelection()?.selectAllChildren(text);
+				window.getSelection()?.collapseToEnd();
+			} else {
+				select(id);
+				// Its settings: beside the email, or in a sheet on small screens.
+				if (panel.current?.offsetParent)
+					panel.current.querySelector<HTMLElement>("input, textarea, button")?.focus();
+				else setMobileSheet("inspector");
+			}
+		} else return;
+		e.preventDefault();
+		e.stopPropagation();
+	};
+
 	useEffect(() => {
 		const onKey = (e: KeyboardEvent) => {
 			const target = e.target as HTMLElement | null;
+			// Keys in a dialog over the editor are the dialog's.
+			if (target?.closest("[role=dialog],[role=alertdialog]")) return;
 			const editing =
 				target?.isContentEditable ||
 				/^(INPUT|TEXTAREA|SELECT)$/.test(target?.tagName ?? "");
@@ -498,6 +608,11 @@ export function EmailBuilder({
 		kit,
 		onComment,
 		saveSection: setSaving,
+		undo,
+		redo,
+		onBlockKey,
+		said,
+		conditions,
 	};
 	const current = selected ? locate(doc.blocks, selected)?.block : null;
 	const [mobileSheet, setMobileSheet] = useState<"blocks" | "inspector" | null>(null);
@@ -580,8 +695,9 @@ export function EmailBuilder({
 						))}
 					</div>
 					<div className="mt-auto border-t border-border/70 px-4 py-3 text-xs leading-relaxed text-muted-foreground">
-						Select a block to change it. Delete removes it, Esc goes back to the email's
-						style.
+						Select a block to change it. With the keyboard: ↑ ↓ picks a block, Enter
+						edits it, Alt+↑ ↓ moves it, ⌘D or Ctrl+D duplicates it, Delete removes it,
+						Esc goes back.
 					</div>
 				</>
 			)}
@@ -603,7 +719,11 @@ export function EmailBuilder({
 
 	return (
 		<BuilderCtx.Provider value={ctx}>
-			<div className="fixed inset-0 z-50 flex flex-col bg-background">
+			<div
+				ref={root}
+				tabIndex={-1}
+				className="fixed inset-0 z-50 flex flex-col bg-background outline-none"
+			>
 				<header className="flex min-h-14 shrink-0 flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-border/70 px-2.5 py-2 sm:px-4 lg:h-14 lg:flex-nowrap lg:py-0">
 					<Button
 						variant="ghost"
@@ -769,7 +889,10 @@ export function EmailBuilder({
 						)}
 					</main>
 					{mode === "edit" && (
-						<aside className="hidden w-[320px] shrink-0 flex-col overflow-y-auto border-l border-border/70 lg:flex">
+						<aside
+							ref={panel}
+							className="hidden w-[320px] shrink-0 flex-col overflow-y-auto border-l border-border/70 lg:flex"
+						>
 							{inspectorContent}
 						</aside>
 					)}
@@ -843,7 +966,7 @@ function PreviewFrame({ doc, phone }: { doc: EmailDoc; phone: boolean }) {
 // ── The canvas ──────────────────────────────────────────────────────────────
 
 function Canvas({ subject, previewText }: { subject?: string; previewText?: string }) {
-	const { doc, phone, drop, setDrop, onDrop, brand, variables } = useB();
+	const { doc, phone, drop, setDrop, onDrop, brand, variables, said } = useB();
 	const t = doc.theme;
 	const pad = phone ? 24 : t.padding;
 	const layout = layoutOf(doc.blocks, { ...t, padding: pad });
@@ -975,6 +1098,19 @@ function Canvas({ subject, previewText }: { subject?: string; previewText?: stri
 				</div>
 			</div>
 			<AddMenuButton />
+			<p
+				id="eb-keys"
+				className="sr-only"
+			>
+				Arrow keys pick a block, Enter edits it, Alt with the arrow keys moves it, Command
+				or Control D duplicates it, Delete removes it.
+			</p>
+			<p
+				aria-live="polite"
+				className="sr-only"
+			>
+				{said}
+			</p>
 		</div>
 	);
 }
@@ -1058,8 +1194,21 @@ function BlockShell({
 	/** Its band's color and corners. */
 	band?: { bg: string; radius: string } | null;
 }) {
-	const { selected, select, drop, setDrop, onDrop, setBlocks, onComment, saveSection } = useB();
+	const {
+		doc,
+		selected,
+		select,
+		drop,
+		setDrop,
+		onDrop,
+		setBlocks,
+		onComment,
+		saveSection,
+		onBlockKey,
+	} = useB();
 	const on = selected === block.id;
+	// One stop for Tab in the whole canvas: the selected block, or the first.
+	const stop = selected ? on : doc.blocks[0]?.id === block.id;
 	const [dragging, setDragging] = useState(false);
 	const sameList = (s: Spot | null) =>
 		!!s &&
@@ -1093,13 +1242,23 @@ function BlockShell({
 			}}
 			onDrop={(e) => drop && sameList(drop) && onDrop(e, drop)}
 		>
-			{/* biome-ignore lint/a11y/useKeyWithClickEvents: the panel is the keyboard way */}
+			{/* biome-ignore lint/a11y/useSemanticElements: a block of the email, not a form's fieldset */}
 			<div
+				data-shell
+				role="group"
+				tabIndex={stop ? 0 : -1}
+				aria-label={placeOf(doc.blocks, block.id)}
+				aria-current={on || undefined}
+				aria-describedby="eb-keys"
 				onClick={(e) => {
 					e.stopPropagation();
 					select(block.id);
 				}}
-				className={cn("group/block relative", !nested && "mx-0")}
+				onFocus={(e) => {
+					if (e.target === e.currentTarget) select(block.id);
+				}}
+				onKeyDown={(e) => onBlockKey(e, block.id)}
+				className={cn("group/block relative outline-none", !nested && "mx-0")}
 				style={{ padding: nested ? 0 : `0 ${pad}px` }}
 			>
 				<div
@@ -1107,7 +1266,7 @@ function BlockShell({
 						"pointer-events-none absolute z-10 rounded-[6px] transition-shadow",
 						nested ? "-inset-1.5" : "inset-x-2 -inset-y-1.5",
 						on
-							? "shadow-[0_0_0_2px_#3b82f6]"
+							? "shadow-[0_0_0_2px_#3b82f6] group-focus-visible/block:shadow-[0_0_0_3px_#3b82f6,0_0_0_6px_rgba(59,130,246,.3)]"
 							: "group-hover/block:shadow-[0_0_0_1px_rgba(59,130,246,.55)]",
 					)}
 				/>
@@ -1527,8 +1686,10 @@ function Rich({
 	placeholder: string;
 	linkColor?: string;
 }) {
-	const { selected, variables } = useB();
+	const { selected, variables, undo, redo } = useB();
 	const ref = useRef<HTMLDivElement>(null);
+	/** An undo is on its way in: the text changes under the cursor, for once. */
+	const undoing = useRef(false);
 	const [focused, setFocused] = useState(false);
 	const [chip, setChip] = useState<HTMLElement | null>(null);
 	const range = useRef<Range | null>(null);
@@ -1539,10 +1700,16 @@ function Rich({
 	};
 	useEffect(() => {
 		const el = ref.current;
-		if (el && document.activeElement !== el && htmlWithTags(el) !== html)
-			el.innerHTML = chipsHtml(html, variables);
+		if (!el || htmlWithTags(el) === html) return;
+		const writing = document.activeElement === el;
+		if (writing && !undoing.current) return;
+		undoing.current = false;
+		const was = el.textContent ?? "";
+		el.innerHTML = chipsHtml(html, variables);
+		if (writing) cursorAtChange(el, was);
 	}, [html, variables]);
 	const emit = () => {
+		undoing.current = false;
 		if (ref.current) onChange(htmlWithTags(ref.current));
 	};
 	const on = selected === id;
@@ -1596,7 +1763,8 @@ function Rich({
 			<div
 				ref={ref}
 				role="textbox"
-				tabIndex={0}
+				// Tab goes to the text of the block picked; the arrows go from block to block.
+				tabIndex={on ? 0 : -1}
 				aria-multiline={!single}
 				aria-label={placeholder}
 				contentEditable
@@ -1625,6 +1793,19 @@ function Rich({
 				}}
 				onKeyDown={(e) => {
 					if (single && e.key === "Enter") e.preventDefault();
+					// Undo goes through the whole email's steps: the browser's own knows only this text,
+					// and what it takes back would be one more step here.
+					const key = e.key.toLowerCase();
+					if ((e.metaKey || e.ctrlKey) && !e.altKey && (key === "z" || key === "y")) {
+						e.preventDefault();
+						undoing.current = true;
+						if (key === "y" || e.shiftKey) redo();
+						else undo();
+					}
+					if (e.key === "Escape") {
+						e.stopPropagation();
+						focusBlock(id);
+					}
 				}}
 				onPaste={(e) => {
 					// Text only: what's pasted takes the email's look (its variables as chips).
@@ -1647,6 +1828,37 @@ function Rich({
 			/>
 		</div>
 	);
+}
+
+/** The cursor where an undo changed the text, rather than back at its start. */
+function cursorAtChange(el: HTMLElement, was: string) {
+	const now = el.textContent ?? "";
+	// What's the same before it first: a word added at the end can end like the one before it.
+	const most = Math.min(was.length, now.length);
+	let head = 0;
+	while (head < most && was[head] === now[head]) head++;
+	let tail = 0;
+	while (tail < most - head && was[was.length - 1 - tail] === now[now.length - 1 - tail]) tail++;
+	let left = now.length - tail;
+	const range = document.createRange();
+	range.selectNodeContents(el);
+	range.collapse(false);
+	const texts = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+	for (let n = texts.nextNode(); n; n = texts.nextNode()) {
+		const length = n.textContent?.length ?? 0;
+		if (left <= length) {
+			// Never inside a variable's chip: after it.
+			const chip = n.parentElement?.closest(`.${CHIP}`);
+			if (chip) range.setStartAfter(chip);
+			else range.setStart(n, left);
+			range.collapse(true);
+			break;
+		}
+		left -= length;
+	}
+	const sel = window.getSelection();
+	sel?.removeAllRanges();
+	sel?.addRange(range);
 }
 
 /** Bold, italic, links, lists and merge tags for the text being written. */
@@ -2035,7 +2247,7 @@ async function shrink(f: File): Promise<string> {
 }
 
 function BlockPanel({ block: b }: { block: Block }) {
-	const { patch, select, kit, doc } = useB();
+	const { patch, select, kit, doc, conditions } = useB();
 	const set = (p: Record<string, unknown>) => patch(b.id, p as Partial<Block>);
 	const head = (
 		<PanelHead
@@ -2218,7 +2430,7 @@ function BlockPanel({ block: b }: { block: Block }) {
 				<Group title="Settings">
 					{b.links.map((l, i) => (
 						<div
-							key={`${i}-${l.label}`}
+							key={i}
 							className="flex flex-col gap-1.5 rounded-lg border border-border/70 p-2.5"
 						>
 							<div className="flex gap-1.5">
@@ -2542,10 +2754,12 @@ function BlockPanel({ block: b }: { block: Block }) {
 					)}
 				</Group>
 			)}
-			<BlockVisibilityControl
-				condition={b.show_if}
-				onChange={(show_if) => set({ show_if })}
-			/>
+			{(conditions || b.show_if) && (
+				<BlockVisibilityControl
+					condition={b.show_if}
+					onChange={(show_if) => set({ show_if })}
+				/>
+			)}
 			{back}
 		</>
 	);
