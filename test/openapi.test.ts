@@ -177,11 +177,11 @@ describe("the API's answers", () => {
 			permission: "full",
 		});
 		const checked: string[] = [];
-		const call = async (key: string, params: Record<string, string> = {}, body?: unknown) => {
+		const call = async (key: string, params: Record<string, unknown> = {}, body?: unknown) => {
 			const [method, path] = key.split(" ") as [string, string];
 			const res = await handleApi(
 				new Request(
-					`https://mailroom.test/api${path.replace(/\{(\w+)\}/g, (_m, n) => encodeURIComponent(params[n] as string))}`,
+					`https://mailroom.test/api${path.replace(/\{(\w+)\}/g, (_m, n) => encodeURIComponent(String(params[n])))}`,
 					{
 						method,
 						headers: {
