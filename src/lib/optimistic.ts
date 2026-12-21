@@ -16,7 +16,7 @@ const HAND_OVER_MS = 10_000;
  * (the router can resolve its reload a frame before the new data reaches the page). `saved` must
  * keep its identity until the server sends new data: pass loader data, not an object built in
  * render. If the save
- * fails the change is dropped and a toast says why.
+ * fails the change is dropped and a toast says why (`failed` says it instead, when given).
  *
  * Only for changes whose outcome the page can predict (a switch, a rename, a row going away).
  * Sending, verifying DNS or creating something that gets a server id still waits on the server.
@@ -49,7 +49,11 @@ export function useOptimisticState<T, C>(
 	);
 
 	const save = useCallback(
-		async (change: C, write: () => Promise<unknown>): Promise<boolean> => {
+		async (
+			change: C,
+			write: () => Promise<unknown>,
+			failed?: (message: string) => void,
+		): Promise<boolean> => {
 			const id = ++nextId.current;
 			setPending((list) => [...list, { id, change, doneAt: null }]);
 			try {
@@ -57,7 +61,9 @@ export function useOptimisticState<T, C>(
 				await (reload ? reload() : router.invalidate());
 			} catch (error) {
 				drop(id);
-				toast.error(await errorMessage(error));
+				const message = await errorMessage(error);
+				if (failed) failed(message);
+				else toast.error(message);
 				return false;
 			}
 			const doneAt = changes.current;

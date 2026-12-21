@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { gather } from "@/components/inbox/rows";
 import { ORG_PARAM, tabHandle } from "@/lib/tab-org";
 
 export interface TeamViewer {
@@ -19,15 +20,29 @@ export interface InboxChangeEvent {
 }
 
 /**
+ * The conversations a group of events is about. `all`: something they don't name one by one (a
+ * merge takes others away, a reconnection missed what came in between). A bulk change says so after
+ * naming each of its own.
+ */
+export function changedIds(events: readonly InboxChangeEvent[]) {
+	const named = events.filter((e) => e.kind !== "bulk");
+	return {
+		ids: [...new Set(named.flatMap((e) => (e.conversation_id ? [e.conversation_id] : [])))],
+		all: named.some((e) => !e.conversation_id || e.kind === "merged"),
+	};
+}
+
+/**
  * Connects to `/inbox-live` for org-wide real-time updates (new emails/chats, triage changes)
  * and teammate collision detection ("Ana is viewing" / "Ana is replying").
+ * `onChange` gets the events in groups, all of them: a burst is one call.
  * Safe during SSR (WebSocket only opens inside useEffect).
  */
 export function useInboxLive(
 	opts: {
 		enabled?: boolean;
 		viewing?: string | null;
-		onChange?: (ev: InboxChangeEvent) => void;
+		onChange?: (events: InboxChangeEvent[]) => void;
 	} = {},
 ) {
 	const { enabled = true, viewing = null, onChange } = opts;
@@ -50,7 +65,8 @@ export function useInboxLive(
 		let tries = 0;
 		let ping: ReturnType<typeof setInterval> | undefined;
 		let again: ReturnType<typeof setTimeout> | undefined;
-		let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+		let connectedBefore = false;
+		const changes = gather((events: InboxChangeEvent[]) => onChangeRef.current?.(events));
 
 		const open = () => {
 			const handle = tabHandle();
@@ -60,6 +76,9 @@ export function useInboxLive(
 			s.onopen = () => {
 				tries = 0;
 				setConnected(true);
+				// What happened while it was away was never told here.
+				if (connectedBefore) changes.add({ kind: "reconnected" });
+				connectedBefore = true;
 				if (viewingRef.current)
 					s.send(JSON.stringify({ type: "view", conversation: viewingRef.current }));
 				ping = setInterval(() => {
@@ -86,8 +105,7 @@ export function useInboxLive(
 						);
 						notifyBrowserOfInboxEvent(change);
 					}
-					clearTimeout(refreshTimer);
-					refreshTimer = setTimeout(() => onChangeRef.current?.(change), 250);
+					changes.add(change);
 				}
 			};
 			s.onclose = (e) => {
@@ -104,7 +122,7 @@ export function useInboxLive(
 			stop = true;
 			clearInterval(ping);
 			clearTimeout(again);
-			clearTimeout(refreshTimer);
+			changes.cancel();
 			ws.current?.close(1000);
 		};
 	}, [enabled]);

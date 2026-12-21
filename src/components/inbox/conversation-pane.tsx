@@ -40,8 +40,10 @@ import { Confirm } from "@/components/confirm";
 import { CompanyAndIssuesCards } from "@/components/inbox/company-and-issues-cards";
 import { EmailHtmlFrame } from "@/components/inbox/email-html-frame";
 import { MergeConversationDialog } from "@/components/inbox/inbox-dialogs";
+import type { Row, RowsChange, Triage } from "@/components/inbox/rows";
 import { announceSend, UnifiedComposer } from "@/components/inbox/unified-composer";
 import type { TeamViewer } from "@/components/inbox/use-inbox-live";
+import type { RunTriage, TriageOptions } from "@/components/inbox/use-triage";
 import {
 	AssigneeMenu,
 	Avatar,
@@ -114,7 +116,20 @@ const remember = (key: string, open: boolean) => {
 	} catch {}
 };
 
-type Patch = Omit<Parameters<typeof updateConversationFn>[0]["data"], "id">;
+export const RESOLVE: TriageOptions = { done: "Resolved", undo: true, failed: "Not resolved" };
+export const REOPEN: TriageOptions = { done: "Reopened", failed: "Not reopened" };
+
+/** The conversation with a triage action on it (and as the server saved it, once it has). */
+export function withChange(
+	data: ConversationData,
+	change: RowsChange,
+	saved?: Row | null,
+): ConversationData {
+	const c = data.conversation;
+	const set = change.set[c.id];
+	if (!set) return data;
+	return { ...data, conversation: { ...c, ...set, ...(saved?.id === c.id ? saved : {}) } };
+}
 
 const nameOf = (from: string) => /^(.+?)\s*<[^>]+>$/.exec(from)?.[1]?.replace(/^"|"$/g, "") ?? from;
 
@@ -137,19 +152,22 @@ export function ConversationPane({
 	viewers = [],
 	embedded = false,
 	onReload,
+	onTriage,
+	onMessageUnread,
 	onSelectConversation,
-	onBack,
-	onAfterResolve,
 	onTypingChange,
 }: {
 	data: ConversationData;
 	viewers?: TeamViewer[];
 	/** Inside the 3-pane desktop Inbox split view. */
 	embedded?: boolean;
-	onReload: () => Promise<void> | void;
+	/** Something here changed: load it again. `list`: other conversations changed too (a merge). */
+	onReload: (o?: { list?: boolean }) => Promise<void> | void;
+	/** Resolve, snooze, assign, priority, tags, unread: shown at once (useTriage). */
+	onTriage: RunTriage;
+	/** One of its messages was marked unread: leave it that way. */
+	onMessageUnread: () => void;
 	onSelectConversation?: (id: string) => void;
-	onBack?: () => void;
-	onAfterResolve?: () => void;
 	onTypingChange?: (typing: boolean) => void;
 }) {
 	const router = useRouter();
@@ -256,28 +274,25 @@ export function ConversationPane({
 		subject: c.subject,
 	};
 
-	const update = async (patch: Patch, key: string, done?: string) => {
-		setBusy(key);
+	const update = (patch: Triage, o: TriageOptions) => void onTriage([c], patch, o);
+	const resolve = () => update({ status: "resolved" }, RESOLVE);
+	const reopen = () => update({ status: "open" }, REOPEN);
+	const markUnread = () =>
+		update({ read: false }, { done: "Marked unread", failed: "Not marked unread" });
+
+	const release = async () => {
+		setBusy("release");
 		try {
-			await updateConversationFn({ data: { id: c.id, ...patch } });
-			if (patch.read === false) {
-				toast.success("Marked unread");
-				await onReload();
-				onBack?.();
-				return;
-			}
-			if (done) toast.success(done);
+			await updateConversationFn({
+				data: { id: c.id, release_held: true, held_seen: c.held_at ?? undefined },
+			});
+			toast.success("Agents can see it now");
 			await onReload();
 		} catch (error) {
 			toast.error(await errorMessage(error));
 		} finally {
 			setBusy(null);
 		}
-	};
-
-	const resolve = async () => {
-		await update({ status: "resolved" }, "status", "Resolved");
-		onAfterResolve?.();
 	};
 
 	const loadOlder = async () => {
@@ -314,7 +329,8 @@ export function ConversationPane({
 	const onKey = useRef<(e: KeyboardEvent) => void>(() => {});
 	const lastG = useRef(0);
 	onKey.current = (e) => {
-		if (e.metaKey || e.ctrlKey || e.altKey) return;
+		// The list took it (Resolve for the selected ones).
+		if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
 		if (e.key === "g") {
 			lastG.current = Date.now();
 			return;
@@ -337,12 +353,8 @@ export function ConversationPane({
 		const act: Record<string, () => void> = {
 			r: () => canReply && setAsk((a) => ({ mode: "reply", n: a.n + 1 })),
 			n: () => canReply && setAsk((a) => ({ mode: "note", n: a.n + 1 })),
-			e: () =>
-				canReply &&
-				(c.status === "open"
-					? void resolve()
-					: void update({ status: "open" }, "status", "Reopened")),
-			u: () => void update({ read: false }, "unread"),
+			e: () => canReply && (c.status === "open" ? resolve() : reopen()),
+			u: markUnread,
 			a: () => openMenu("assignee"),
 			p: () => openMenu("priority"),
 			t: () => openMenu("tags"),
@@ -351,7 +363,7 @@ export function ConversationPane({
 			...(panelOver ? { Escape: () => togglePanelOver(false) } : {}),
 		};
 		const run = act[e.key];
-		if (!run || busy) return;
+		if (!run) return;
 		e.preventDefault();
 		run();
 	};
@@ -381,16 +393,19 @@ export function ConversationPane({
 						holder={c.assignee}
 						people={people}
 						me={data.me}
-						disabled={!canReply || busy !== null}
+						disabled={!canReply}
 						onChange={(reader) =>
-							void update(
+							update(
 								{ assignee: reader },
-								"assignee",
-								reader
-									? reader === data.me
-										? "Assigned to you"
-										: `Assigned to ${nameOfReader(reader) ?? "them"}`
-									: "Unassigned",
+								{
+									done: reader
+										? reader === data.me
+											? "Assigned to you"
+											: `Assigned to ${nameOfReader(reader) ?? "them"}`
+										: "Unassigned",
+									undo: true,
+									failed: reader ? "Not assigned" : "Not unassigned",
+								},
 							)
 						}
 					/>
@@ -401,8 +416,10 @@ export function ConversationPane({
 						open={menu === "priority"}
 						onOpenChange={(o) => setMenu(o ? "priority" : null)}
 						priority={c.priority}
-						disabled={!canReply || busy !== null}
-						onChange={(priority) => void update({ priority }, "priority")}
+						disabled={!canReply}
+						onChange={(priority) =>
+							update({ priority }, { failed: "Priority not changed" })
+						}
 					/>
 				</Detail>
 				<Detail label="Tags">
@@ -412,8 +429,8 @@ export function ConversationPane({
 						onOpenChange={(o) => setMenu(o ? "tags" : null)}
 						tags={c.tags}
 						catalog={workflow.tags}
-						disabled={!canReply || busy !== null}
-						onChange={(tags) => void update({ tags }, "tags")}
+						disabled={!canReply}
+						onChange={(tags) => update({ tags }, { failed: "Tags not changed" })}
 					/>
 				</Detail>
 				{c.status === "open" && (
@@ -423,12 +440,17 @@ export function ConversationPane({
 							open={menu === "snooze"}
 							onOpenChange={(o) => setMenu(o ? "snooze" : null)}
 							until={c.snoozed_until}
-							disabled={!canReply || busy !== null}
+							disabled={!canReply}
 							onChange={(until) =>
-								void update(
+								update(
 									{ snooze_until: until },
-									"snooze",
-									until ? `Snoozed until ${formatDateTime(until)}` : "Unsnoozed",
+									{
+										done: until
+											? `Snoozed until ${formatDateTime(until)}`
+											: "Unsnoozed",
+										undo: true,
+										failed: until ? "Not snoozed" : "Not unsnoozed",
+									},
 								)
 							}
 						/>
@@ -743,10 +765,9 @@ export function ConversationPane({
 								size="icon-sm"
 								className="hidden sm:inline-flex"
 								aria-label="Mark unread"
-								disabled={busy !== null}
-								onClick={() => void update({ read: false }, "unread")}
+								onClick={markUnread}
 							>
-								{busy === "unread" ? <Spinner /> : <Mail className="size-4" />}
+								<Mail className="size-4" />
 							</Button>
 						</TooltipTrigger>
 						<TooltipContent>
@@ -757,23 +778,21 @@ export function ConversationPane({
 					{c.status === "open" ? (
 						<Button
 							size="sm"
-							disabled={busy !== null}
 							aria-label="Resolve conversation"
 							title="Resolve (E)"
-							onClick={() => void resolve()}
+							onClick={resolve}
 						>
-							{busy === "status" ? <Spinner /> : <CircleCheck className="size-3.5" />}
+							<CircleCheck className="size-3.5" />
 							<span className="hidden sm:inline">Resolve</span>
 						</Button>
 					) : (
 						<Button
 							size="sm"
 							variant="outline"
-							disabled={busy !== null}
 							aria-label="Reopen conversation"
-							onClick={() => void update({ status: "open" }, "status", "Reopened")}
+							onClick={reopen}
 						>
-							{busy === "status" ? <Spinner /> : <RotateCcw className="size-3.5" />}
+							<RotateCcw className="size-3.5" />
 							<span className="hidden sm:inline">Reopen</span>
 						</Button>
 					)}
@@ -823,8 +842,7 @@ export function ConversationPane({
 					<MoreMenu>
 						<DropdownMenuItem
 							className="sm:hidden"
-							disabled={busy !== null}
-							onSelect={() => void update({ read: false }, "unread")}
+							onSelect={markUnread}
 						>
 							<Mail />
 							Mark unread
@@ -969,16 +987,7 @@ export function ConversationPane({
 										size="sm"
 										variant="outline"
 										disabled={busy !== null}
-										onClick={() =>
-											void update(
-												{
-													release_held: true,
-													held_seen: c.held_at ?? undefined,
-												},
-												"release",
-												"Agents can see it now",
-											)
-										}
+										onClick={() => void release()}
 									>
 										{busy === "release" ? <Spinner /> : <ShieldCheck />}
 										Release to agents
@@ -997,6 +1006,7 @@ export function ConversationPane({
 							embedded
 							notes={notes}
 							onLive={setLive}
+							onReload={onReload}
 							onDeleteNote={async (noteId) => {
 								try {
 									await deleteNoteFn({
@@ -1015,6 +1025,7 @@ export function ConversationPane({
 									ctx={ctx}
 									ask={ask}
 									onReload={onReload}
+									onTriage={update}
 									onTypingChange={onTypingChange}
 									onChatSendText={sendText}
 									onChatSendFile={sendFile}
@@ -1055,6 +1066,7 @@ export function ConversationPane({
 												item={item}
 												canReply={canReply}
 												onReload={onReload}
+												onUnread={onMessageUnread}
 											/>
 										</div>
 									))}
@@ -1096,6 +1108,7 @@ export function ConversationPane({
 													draft={item}
 													lastInbound={lastInbound}
 													onReload={onReload}
+													onTriage={update}
 													onDone={() => setEditingDraft(null)}
 												/>
 											</Card>
@@ -1123,6 +1136,7 @@ export function ConversationPane({
 									lastInbound={lastInbound}
 									ask={ask}
 									onReload={onReload}
+									onTriage={update}
 									onTypingChange={onTypingChange}
 								/>
 							)}
@@ -1174,7 +1188,7 @@ export function ConversationPane({
 				keepId={c.id}
 				keepSubject={c.subject}
 				candidates={data.contact?.others ?? []}
-				onMerged={onReload}
+				onMerged={() => onReload({ list: true })}
 			/>
 
 			{isChat && canReply && (
@@ -1211,7 +1225,10 @@ export function ConversationPane({
 								["J / K", "Next / previous conversation"],
 								["R", "Focus reply composer"],
 								["N", "Switch to internal note"],
-								["E", "Resolve / reopen"],
+								["X", "Select it, or take it out of the selection"],
+								["Shift J / K", "Select down / up the list"],
+								["E", "Resolve / reopen, or resolve the selected"],
+								["Esc", "Clear the selection, or close the details"],
 								["U", "Mark unread"],
 								["A", "Assign owner"],
 								["P", "Set priority"],
@@ -1252,13 +1269,14 @@ function EmailTimelineCard({
 	item: t,
 	canReply,
 	onReload,
+	onUnread,
 }: {
 	conversationId: string;
 	item: Item;
 	canReply: boolean;
 	onReload: () => Promise<void> | void;
+	onUnread: () => void;
 }) {
-	const router = useRouter();
 	const [showQuoted, setShowQuoted] = useState(false);
 	const [preferHtml, setPreferHtml] = useState(
 		t.type === "inbound" && Boolean(t.html) && !(t.new_text || t.text)?.trim(),
@@ -1387,7 +1405,7 @@ function EmailTimelineCard({
 								try {
 									await markMessageFn({ data: { id: t.id, read: false } });
 									toast.success("Marked unread");
-									await router.navigate({ to: "/received" });
+									onUnread();
 								} catch (error) {
 									toast.error(await errorMessage(error));
 								}

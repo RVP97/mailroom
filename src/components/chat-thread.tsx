@@ -274,6 +274,7 @@ export function ChatThread({
 	conversation: c,
 	canReply,
 	onLive,
+	onReload,
 	embedded = false,
 	notes = [],
 	onDeleteNote,
@@ -282,6 +283,8 @@ export function ChatThread({
 	conversation: Conversation;
 	canReply: boolean;
 	onLive?: (live: Live) => void;
+	/** Loads the conversation again (the route, unless whoever shows it holds it). */
+	onReload?: () => Promise<void> | void;
 	/** Fill parent flex container (used inside the 3-pane Inbox workspace). */
 	embedded?: boolean;
 	/** Internal notes interleaved chronologically in the chat stream. */
@@ -295,6 +298,12 @@ export function ChatThread({
 	}) => ReactNode;
 }) {
 	const router = useRouter();
+	const reloadRef = useRef(onReload);
+	reloadRef.current = onReload;
+	const reload = useCallback(
+		async () => (reloadRef.current ? reloadRef.current() : router.invalidate()),
+		[router],
+	);
 	const navigate = useNavigate();
 	const sketching = useSketching();
 	const fromProps = useMemo(
@@ -344,7 +353,7 @@ export function ChatThread({
 					}, 1500);
 				}
 			},
-			status: () => void router.invalidate(),
+			status: () => void reload(),
 			deleted: () => {
 				toast("This chat was deleted");
 				void navigate({ to: "/received" });
@@ -420,7 +429,7 @@ export function ChatThread({
 							),
 						);
 						// File upload without an inline ChatLine: fall back to router refresh if WS is down.
-						if (!live.connected) void router.invalidate();
+						if (!live.connected) void reload();
 						setTimeout(() => {
 							setPending((now) => now.filter((x) => x.client_id !== p.client_id));
 						}, 6000);
@@ -432,7 +441,7 @@ export function ChatThread({
 							error.status === 409 &&
 							p.client_id.startsWith("draft:")
 						) {
-							setTimeout(() => void router.invalidate(), 2500);
+							setTimeout(() => void reload(), 2500);
 							setTimeout(() => {
 								setPending((now) => now.filter((x) => x.client_id !== p.client_id));
 							}, 6000);
@@ -448,7 +457,7 @@ export function ChatThread({
 			};
 			attempt();
 		},
-		[live.connected, router],
+		[live.connected, reload],
 	);
 
 	// Drafts being sent from here: their card goes at once and can't be sent twice.
@@ -464,7 +473,7 @@ export function ChatThread({
 			const r = await sendConversationReplyFn({
 				data: { conversation: c.id, text, client_id, ...(draft ? { draft } : {}) },
 			});
-			if (draft) void router.invalidate();
+			if (draft) void reload();
 			const line: ChatLine | undefined =
 				"channel" in r && r.channel === "chat" && r.author
 					? {
@@ -660,6 +669,7 @@ export function ChatThread({
 							draft={d}
 							canReply={canReply}
 							onSend={(text) => sendText(text, d.id)}
+							onReload={reload}
 						/>
 					))}
 				</div>
@@ -941,12 +951,13 @@ function DraftRow({
 	draft: d,
 	canReply,
 	onSend,
+	onReload,
 }: {
 	draft: Draft;
 	canReply: boolean;
 	onSend: (text: string) => void;
+	onReload: () => Promise<void>;
 }) {
-	const router = useRouter();
 	const [editing, setEditing] = useState(false);
 	const [text, setText] = useState(d.text ?? "");
 	return (
@@ -1011,7 +1022,7 @@ function DraftRow({
 							try {
 								await deleteConversationDraftFn({ data: { id: d.id } });
 								toast.success("Draft discarded");
-								await router.invalidate();
+								await onReload();
 							} catch (error) {
 								toast.error(await errorMessage(error));
 							}
