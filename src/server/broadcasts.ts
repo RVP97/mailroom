@@ -1,6 +1,7 @@
-import { and, asc, desc, eq, gt, inArray, notExists, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, lt, notExists, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { hasBlockConditions, parseDoc, renderEmail } from "../lib/email-doc";
+import { parseWhen, WHEN_HELP } from "../lib/schedule-time";
 import { fill, fillOnly, htmlToText } from "../lib/template-fill";
 import { LOCAL, localSpan, validZone, zonedInstant } from "../lib/zoned";
 import { bareAddress } from "./aws/mime";
@@ -142,6 +143,43 @@ export async function listBroadcasts(brands: string[], o: { limit?: number } = {
 		.where(inArray(b.organization_id, brands))
 		.orderBy(desc(b.created_at))
 		.limit(Math.min(o.limit ?? 100, 200));
+}
+
+/** One page of broadcasts, newest first, with id cursors (the API's list, as Resend's). */
+export async function pageBroadcasts(
+	brands: string[],
+	o: { limit?: number; after?: string | null; before?: string | null } = {},
+) {
+	const limit = Math.min(Math.max(o.limit ?? 100, 1), 200);
+	const back = !o.after && !!o.before;
+	const from = o.after ?? o.before;
+	const mine = inArray(b.organization_id, brands);
+	const cursor = from
+		? await db
+				.select({ at: b.created_at })
+				.from(b)
+				.where(and(eq(b.id, from), mine))
+				.get()
+		: null;
+	const past = back ? gt : lt;
+	const rows = await db
+		.select()
+		.from(b)
+		.where(
+			and(
+				mine,
+				cursor && from
+					? or(
+							past(b.created_at, cursor.at),
+							and(eq(b.created_at, cursor.at), past(b.id, from)),
+						)
+					: undefined,
+			),
+		)
+		.orderBy(...(back ? [asc(b.created_at), asc(b.id)] : [desc(b.created_at), desc(b.id)]))
+		.limit(limit + 1);
+	const data = rows.slice(0, limit);
+	return { data: back ? data.reverse() : data, has_more: rows.length > limit };
 }
 
 /** As a broadcast escapes each contact value for its HTML (tests send the same way). */
@@ -452,8 +490,9 @@ export async function sendBroadcast(
 		when = first;
 		if (when > now + 30 * 86_400_000) throw validation("local_time can be up to 30 days ahead");
 	} else if (at) {
-		when = Date.parse(at);
-		if (Number.isNaN(when)) throw validation("scheduled_at must be an ISO 8601 date");
+		const named = parseWhen(at, now);
+		if (named === null) throw validation(`scheduled_at must be ${WHEN_HELP}`);
+		when = named;
 		if (when > now + 30 * 86_400_000)
 			throw validation("scheduled_at can be up to 30 days ahead");
 	}

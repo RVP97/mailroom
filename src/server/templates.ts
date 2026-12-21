@@ -418,7 +418,11 @@ export async function applyTemplate(
 	// send names one.
 	const wantsLink = PLACEHOLDERS.some((ph) => r.html.includes(ph) || r.text?.includes(ph));
 	const group =
-		wantsLink && send.unsubscribe_group === undefined && send.unsubscribeGroup === undefined
+		wantsLink &&
+		send.unsubscribe_group === undefined &&
+		send.unsubscribeGroup === undefined &&
+		// A topic's emails already carry its own unsubscribe link.
+		!(send.topic_id ?? send.topicId)
 			? { unsubscribe_group: `template:${t.alias ?? t.id}` }
 			: {};
 	return {

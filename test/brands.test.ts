@@ -170,6 +170,38 @@ describe("brands", () => {
 		).toBe(401);
 	});
 
+	it("sends and keeps companies for the brand in `?brand=`, never for another organization's", async () => {
+		const p = await organization();
+		const b = await brandOf(p.id);
+		const aws = fakeOutside();
+		const email = { from: `x@${b.domain}`, to: "ana@cliente.test", subject: "s", text: "t" };
+		const sent = (await (
+			await call(p.token, "POST", `/emails?brand=${b.id}`, email)
+		).json()) as { id: string };
+		const row = await db
+			.select()
+			.from(schema.emails)
+			.where(eq(schema.emails.id, sent.id))
+			.get();
+		expect(row?.organization_id).toBe(b.id);
+		expect(aws.sends).toHaveLength(1);
+		const company = (await (
+			await call(p.token, "POST", `/companies?brand=${b.id}`, { name: "Acme" })
+		).json()) as { id: string };
+		const kept = await db
+			.select()
+			.from(schema.companies)
+			.where(eq(schema.companies.id, company.id))
+			.get();
+		expect(kept?.organization_id).toBe(b.id);
+
+		const other = await organization();
+		expect((await call(other.token, "POST", `/emails?brand=${b.id}`, email)).status).toBe(404);
+		expect(
+			(await call(other.token, "GET", `/companies/${company.id}?brand=${b.id}`)).status,
+		).toBe(404);
+	});
+
 	it("opens a brand's suppression from the organization, never from another one", async () => {
 		const p = await seedOrg();
 		const b = await brandOf(p.id);

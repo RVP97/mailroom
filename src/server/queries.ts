@@ -4,6 +4,7 @@ import {
 	asc,
 	desc,
 	eq,
+	gt,
 	gte,
 	inArray,
 	like,
@@ -62,23 +63,28 @@ export interface EmailFilter {
 	days?: number | null;
 	/** Cursor: the last id of the previous page. */
 	after?: string | null;
+	/** Cursor: the first id of the page after it, to go back (without `after`). */
+	before?: string | null;
 	limit?: number;
 }
 
 export async function listEmails(scope: Scope, f: EmailFilter = {}, max = 100) {
 	const limit = Math.min(Math.max(f.limit ?? 50, 1), max);
 	const conds = emailConditions(scope, f);
-	if (f.after) {
+	const back = !f.after && !!f.before;
+	const from = f.after ?? f.before;
+	if (from) {
 		const cursor = await db
 			.select({ created_at: e.created_at })
 			.from(e)
-			.where(eq(e.id, f.after))
+			.where(eq(e.id, from))
 			.get();
+		const past = back ? gt : lt;
 		if (cursor)
 			conds.push(
 				or(
-					lt(e.created_at, cursor.created_at),
-					and(eq(e.created_at, cursor.created_at), lt(e.id, f.after)),
+					past(e.created_at, cursor.created_at),
+					and(eq(e.created_at, cursor.created_at), past(e.id, from)),
 				) as never,
 			);
 	}
@@ -107,9 +113,10 @@ export async function listEmails(scope: Scope, f: EmailFilter = {}, max = 100) {
 		})
 		.from(e)
 		.where(and(...conds))
-		.orderBy(desc(e.created_at), desc(e.id))
+		.orderBy(...(back ? [asc(e.created_at), asc(e.id)] : [desc(e.created_at), desc(e.id)]))
 		.limit(limit + 1);
-	return { data: rows.slice(0, limit), has_more: rows.length > limit };
+	const data = rows.slice(0, limit);
+	return { data: back ? data.reverse() : data, has_more: rows.length > limit };
 }
 
 /** The conditions a filter puts on the emails (all but the page cursor). */
@@ -439,10 +446,13 @@ export async function listSuppressions(
 		reason?: SuppressionReason | null;
 		limit?: number;
 		offset?: number;
+		/** The address the last page ended at (instead of an offset). */
+		after?: string | null;
 	} = {},
 ) {
 	const sp = schema.suppressions;
 	const q = o.search?.trim().toLowerCase();
+	const [cursor] = o.after ? await suppressionsOf(scope, o.after) : [];
 	const rows = await db
 		.select()
 		.from(sp)
@@ -451,9 +461,18 @@ export async function listSuppressions(
 				inScope(sp.organization_id, scope),
 				o.reason ? eq(sp.reason, o.reason) : undefined,
 				q ? like(sp.address, `%${q.replace(/[%_]/g, "")}%`) : undefined,
+				cursor
+					? or(
+							lt(sp.created_at, cursor.created_at),
+							and(
+								eq(sp.created_at, cursor.created_at),
+								lt(sp.address, cursor.address),
+							),
+						)
+					: undefined,
 			),
 		)
-		.orderBy(desc(sp.created_at))
+		.orderBy(desc(sp.created_at), desc(sp.address))
 		.limit((o.limit ?? 100) + 1)
 		.offset(o.offset ?? 0);
 	return { data: rows.slice(0, o.limit ?? 100), has_more: rows.length > (o.limit ?? 100) };

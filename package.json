@@ -112,6 +112,7 @@
 		"@vitejs/plugin-react": "^6.1.1",
 		"drizzle-kit": "^0.31.11",
 		"playwright": "1.63.0",
+		"resend": "^6.50.1",
 		"shadcn": "^4.1.1",
 		"sql.js": "1.13.0",
 		"tailwindcss": "^4.2.2",

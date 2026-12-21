@@ -1,6 +1,7 @@
 import { and, eq, inArray, type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 import { refuseFile } from "../lib/file-safety";
+import { parseWhen, WHEN_HELP } from "../lib/schedule-time";
 import { suppressedAmong, undeliverable } from "./address-checks";
 import { bareAddress, buildMime, encodeAddress, utf8Base64 } from "./aws/mime";
 import { SesError, sendRaw } from "./aws/ses";
@@ -101,6 +102,9 @@ export const sendSchema = z
 		/** Adds a one-click unsubscribe from this group (src/server/unsubscribes.ts). */
 		unsubscribe_group: z.string().regex(GROUP, GROUP_MESSAGE).optional(),
 		unsubscribeGroup: z.string().regex(GROUP, GROUP_MESSAGE).optional(),
+		/** Only to people who get this topic (Resend's); its unsubscribe link opts out of it. */
+		topic_id: z.string().max(100).nullish(),
+		topicId: z.string().max(100).nullish(),
 		/** The brand it's from (id, slug or external id); without it, the From domain's brand. */
 		brand: z.string().trim().min(1).max(200).optional(),
 		/** Runs every check and answers what would happen, without recording or sending. */
@@ -108,7 +112,14 @@ export const sendSchema = z
 		/** Set by applyTemplate (src/server/templates.ts): the template it was made from. */
 		template_id: z.string().max(200).optional(),
 	})
-	.refine((v) => v.html !== undefined || v.text !== undefined, "html or text is required");
+	.refine((v) => v.html !== undefined || v.text !== undefined, "html or text is required")
+	.refine(
+		(v) => !topicIn(v) || !(v.unsubscribe_group ?? v.unsubscribeGroup),
+		"topic_id and unsubscribe_group both say who may get it: give one",
+	);
+
+const topicIn = (v: { topic_id?: string | null; topicId?: string | null }) =>
+	v.topic_id ?? v.topicId ?? null;
 
 type Parsed = z.output<typeof sendSchema>;
 
@@ -228,8 +239,8 @@ function refuseAttachment(
 
 function parseSchedule(value: string | undefined, now: number): number | null {
 	if (!value) return null;
-	const at = Date.parse(value);
-	if (Number.isNaN(at)) throw validation("scheduled_at must be an ISO 8601 date");
+	const at = parseWhen(value, now);
+	if (at === null) throw validation(`scheduled_at must be ${WHEN_HELP}`);
 	if (at > now + MAX_SCHEDULE_MS) throw validation("scheduled_at can be up to 30 days ahead");
 	return at <= now ? null : at;
 }
@@ -321,6 +332,7 @@ export async function prepare(ctx: OrgContext, input: Parsed, o: SendOptions): P
 			unsubscribe_group:
 				input.unsubscribe_group ??
 				input.unsubscribeGroup ??
+				(topicIn(input) ? `topic:${topicIn(input)}` : null) ??
 				(domain.purpose === "marketing" ? MARKETING_GROUP : null),
 			template_id: input.template_id ?? null,
 		},
@@ -393,8 +405,13 @@ async function dropRecipients(ctx: OrgContext, prepared: Prepared[], o: SendOpti
 	const why = { ...rejected, ...dead, ...walled, ...suppressed };
 	// Who left each email's unsubscribe group (only that group's emails skip them).
 	const left = new Map<string, Set<string>>();
-	for (const g of new Set(prepared.map((p) => p.row.unsubscribe_group).filter(Boolean)))
-		left.set(g as string, await unsubscribedAmong(ctx.id, g as string, bare));
+	for (const g of new Set(prepared.map((p) => p.row.unsubscribe_group).filter(Boolean))) {
+		const out = await unsubscribedAmong(ctx.id, g as string, bare);
+		if (g?.startsWith("topic:"))
+			for (const a of await (await import("./contacts")).notOptedIn(ctx.id, g, bare))
+				out.add(a);
+		left.set(g as string, out);
+	}
 	if (!Object.keys(why).length && ![...left.values()].some((l) => l.size)) return;
 	for (const p of prepared) {
 		const gone = left.get(p.row.unsubscribe_group ?? "") ?? new Set<string>();
@@ -823,6 +840,8 @@ export async function createEmails(
 			});
 		}
 	}
+	for (const topic of new Set(inputs.map(topicIn)))
+		if (topic) await (await import("./contacts")).topicOf(organizationId, topic);
 	const prepared: Prepared[] = [];
 	for (const [i, input] of inputs.entries()) {
 		const p = await prepare(ctx, input, { ...o, now, queue: o.queue || inputs.length > 1 });
