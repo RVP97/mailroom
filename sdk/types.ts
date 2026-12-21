@@ -765,6 +765,8 @@ export type BroadcastRequest = {
 	planned_on?: string | null;
 	/** Send or schedule it now instead of keeping a draft. */
 	send?: boolean;
+	/** The `updated_at` you last read: if someone changed it since, it's refused with 409 `edit_conflict`. */
+	if_updated_at?: string | null;
 	/** The brand it's for: its id, slug or external id. `?brand=` says the same. */
 	brand?: string;
 };
@@ -2542,6 +2544,8 @@ export type TemplateRequest = {
 	}>;
 	/** Blocks from the visual editor. The HTML is made from them. */
 	design?: unknown | null;
+	/** The `updated_at` you last read: if someone changed it since, it's refused with 409 `edit_conflict`. */
+	if_updated_at?: string | null;
 	/** Publish it right away. */
 	publish?: boolean;
 };
@@ -2826,6 +2830,8 @@ export type UpdateBroadcastRequest = {
 	planned_on?: string | null;
 	/** Send or schedule it now instead of keeping a draft. */
 	send?: boolean;
+	/** The `updated_at` you last read: if someone changed it since, it's refused with 409 `edit_conflict`. */
+	if_updated_at?: string | null;
 	/** The brand it's for: its id, slug or external id. `?brand=` says the same. */
 	brand?: string;
 };
@@ -3055,6 +3061,8 @@ export type UpdateTemplateRequest = {
 	}>;
 	/** Blocks from the visual editor. The HTML is made from them. */
 	design?: unknown | null;
+	/** The `updated_at` you last read: if someone changed it since, it's refused with 409 `edit_conflict`. */
+	if_updated_at?: string | null;
 	/** Publish it right away. */
 	publish?: boolean;
 };

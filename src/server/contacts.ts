@@ -975,18 +975,6 @@ export async function unsubscribeSync(brand: string, group: string, address: str
 	}
 }
 
-/** contactValues for the brand's contact at this address, or null when it isn't one (test sends). */
-export async function contactValuesAt(brand: string, address: string) {
-	const email = bareAddress(address).trim().toLowerCase();
-	if (!email) return null;
-	const c = await db
-		.select()
-		.from(ct)
-		.where(and(eq(ct.organization_id, brand), eq(ct.email, email)))
-		.get();
-	return c ? contactValues(brand, c) : null;
-}
-
 /** The values a contact fills in a template: FIRST_NAME, LAST_NAME, EMAIL and contact.<key>. */
 export async function contactValues(brand: string, c: Contact) {
 	const props = await listProperties(brand);

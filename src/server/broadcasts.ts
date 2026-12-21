@@ -12,11 +12,12 @@ import {
 	sql,
 } from "drizzle-orm";
 import { z } from "zod";
-import { hasBlockConditions, parseDoc, renderEmail } from "../lib/email-doc";
+import { parseDoc, renderEmail } from "../lib/email-doc";
 import { parseWhen, WHEN_HELP } from "../lib/schedule-time";
 import { fill, fillOnly, htmlToText } from "../lib/template-fill";
 import { LOCAL, localSpan, validZone, zonedInstant } from "../lib/zoned";
 import { bareAddress } from "./aws/mime";
+import { htmlFor } from "./block-conditions";
 import {
 	ALL_BROADCASTS_GROUP,
 	type Contact,
@@ -102,6 +103,13 @@ export const broadcastInput = z.object({
 		.nullish(),
 	/** Send (or schedule) right away instead of keeping a draft. */
 	send: z.boolean().optional(),
+	if_updated_at: z
+		.string()
+		.max(40)
+		.nullish()
+		.describe(
+			"The `updated_at` you last read: if someone changed it since, it's refused with 409 `edit_conflict`.",
+		),
 });
 
 export const broadcastView = (x: Broadcast) => ({
@@ -405,13 +413,22 @@ export async function updateBroadcast(
 		throw new ApiError(409, "not_draft", "Only a draft broadcast can be changed");
 	const v = broadcastInput.partial().parse(raw ?? {});
 	const fields = await fieldsOf(organizationId, brand, v);
-	// Only while it's still a draft: a send or schedule in between wins.
+	// Only while it's still a draft: a send or schedule in between wins. And only over the version
+	// the change was made on, when it says which.
+	const base = v.if_updated_at;
 	const [row] = await db
 		.update(b)
 		.set({ ...fields, updated_at: iso(now), ...(by ? { updated_by: by } : {}) })
-		.where(and(eq(b.id, id), eq(b.status, "draft")))
+		.where(and(eq(b.id, id), eq(b.status, "draft"), base ? eq(b.updated_at, base) : undefined))
 		.returning();
-	if (!row) throw new ApiError(409, "not_draft", "Only a draft broadcast can be changed");
+	if (!row) {
+		const is = await getBroadcast(brand, id);
+		if (base && is.status === "draft") {
+			const { sameOr } = await import("./edit-conflicts");
+			return sameOr(organizationId, { type: "broadcast", id }, is, fields);
+		}
+		throw new ApiError(409, "not_draft", "Only a draft broadcast can be changed");
+	}
 	const saved = row as Broadcast;
 	// An approval holds for what was approved: a change to what people get asks again.
 	const { contentHash } = await import("./reviews");
@@ -978,28 +995,7 @@ export async function broadcastContent(email: {
 	const escaped = Object.fromEntries(
 		Object.entries(values).map(([k, v]) => [k, v == null ? v : escapeHtml(String(v))]),
 	);
-	let baseHtml = x.html;
-	if (x.design && hasBlockConditions(x.design)) {
-		const contactSegments = contact
-			? (
-					await db
-						.select({
-							id: schema.contactSegments.segment_id,
-							name: schema.segments.name,
-						})
-						.from(schema.contactSegments)
-						.innerJoin(
-							schema.segments,
-							eq(schema.segments.id, schema.contactSegments.segment_id),
-						)
-						.where(eq(schema.contactSegments.contact_id, contact.id))
-				).flatMap((r) => [r.id, r.name])
-			: [];
-		baseHtml = renderEmail(x.design, {
-			title: x.subject,
-			context: { values, segments: contactSegments },
-		});
-	}
+	const baseHtml = await htmlFor(x, { values, contact, title: x.subject });
 	let html = baseHtml ? fill(baseHtml, escaped) : undefined;
 	if (html && x.campaign_id) {
 		const { tagLinks, utmOf } = await import("./campaigns");

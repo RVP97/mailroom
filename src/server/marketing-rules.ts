@@ -11,7 +11,8 @@ import { iso } from "./time";
  *   that's behind them. Support first, marketing after.
  *
  *   Frequency cap: at most N broadcasts per person in D days. Automation emails count toward it
- *   but always go (a welcome or a receipt-like follow-up shouldn't wait).
+ *   (someone at the cap from them sits the next broadcast out) but always go themselves (a
+ *   welcome or a receipt-like follow-up shouldn't wait).
  *
  * Neither ever touches transactional email (the API, SMTP, replies): only broadcasts and
  * automations' email steps look here.
@@ -79,9 +80,10 @@ function quietWhere(brand: string, address: SQL | string, now: number) {
 	return sql`SELECT 1 FROM conversations AS qc WHERE qc.organization_id = ${brand} AND qc.contact_address = ${address} AND ((qc.status <> 'resolved' AND qc.priority = 'urgent') OR (qc.csat_rating IS NOT NULL AND qc.csat_rating <= ${QUIET_RATING} AND qc.csat_at > ${since}))`;
 }
 
+/** The promotional emails someone got in the window: broadcasts and automations' alike. */
 function capCount(brand: string, address: SQL | string, days: number, now: number) {
 	const since = iso(now - days * 86_400_000);
-	return sql`(SELECT count(*) FROM emails AS fc WHERE fc.organization_id = ${brand} AND fc.recipient = ${address} AND fc.source = 'broadcast' AND fc.created_at > ${since} AND fc.status NOT IN ('canceled', 'failed', 'suppressed'))`;
+	return sql`(SELECT count(*) FROM emails AS fc WHERE fc.organization_id = ${brand} AND fc.recipient = ${address} AND fc.source IN ('broadcast', 'automation') AND fc.created_at > ${since} AND fc.status NOT IN ('canceled', 'failed', 'suppressed'))`;
 }
 
 /** Days between broadcasts for a contact's own pace (the preferences page). */

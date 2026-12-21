@@ -266,6 +266,13 @@ function orgFor(ctx: McpContext, ref: unknown, need: "member" | "manage" | "supp
 const events = z.array(z.enum(WEBHOOK_EVENTS)).optional();
 
 /** Starting an email's design from one of Mailroom's ready-made designs. */
+/** The dashboard's warning before writing over a colleague's work, for an assistant. */
+const IF_UPDATED_AT = z
+	.string()
+	.optional()
+	.describe(
+		"The updated_at you last read: the change is refused, saying who changed it, if someone saved since. Leave it out to write over whatever is there",
+	);
 const STARTER_INPUT = {
 	starter: z
 		.string()
@@ -1486,6 +1493,7 @@ export const TOOLS: Tool[] = [
 				)
 				.optional(),
 			publish: z.boolean().optional(),
+			if_updated_at: IF_UPDATED_AT,
 		},
 		run: async (a, ctx) => {
 			const org = orgFor(ctx, a.organization, "manage");
@@ -1518,7 +1526,7 @@ export const TOOLS: Tool[] = [
 				userId: ctx.userId,
 				snapshot: snapshotOf({ ...t.draft, design: t.draft.design ?? null }),
 			});
-			if (publish) t = await publishTemplate(org.id, t.id);
+			if (publish) t = await publishTemplate(org.id, t.id, Date.now(), t.updated_at);
 			await logged(
 				ctx,
 				org,
@@ -1795,6 +1803,7 @@ export const TOOLS: Tool[] = [
 				.nullable()
 				.optional()
 				.describe("A draft's day on the content calendar (YYYY-MM-DD); null takes it off"),
+			if_updated_at: IF_UPDATED_AT,
 		},
 		run: async (a, ctx) => {
 			const org = orgFor(ctx, a.organization, "manage");

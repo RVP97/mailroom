@@ -39,7 +39,7 @@ import { brandLooks, logoBackgrounds } from "@/server/signup-forms";
 import { listTemplates, templateView } from "@/server/templates";
 import { sendBroadcastTest } from "@/server/test-sends";
 import { recordVersion, snapshotOf } from "@/server/versions";
-import { call } from "./call";
+import { call, saving } from "./call";
 
 /** The Broadcasts pages. */
 
@@ -285,15 +285,22 @@ async function ownBroadcast(organizationId: string, id: string) {
 
 export const saveBroadcastFn = createServerFn({ method: "POST" })
 	.middleware([can("broadcasts:edit")])
-	.validator(z.object({ id: z.string(), fields }))
+	.validator(
+		z.object({
+			id: z.string(),
+			fields,
+			/** The updated_at of the version it was edited from. */
+			seen: z.string().optional(),
+		}),
+	)
 	.handler(({ data, context }) =>
-		call(async () => {
+		saving(context.userId, async () => {
 			const x = await ownBroadcast(context.organizationId, data.id);
 			const row = await updateBroadcast(
 				context.organizationId,
 				x.organization_id,
 				x.id,
-				fromForm(data.fields),
+				{ ...fromForm(data.fields), if_updated_at: data.seen },
 				Date.now(),
 				context.userId,
 			);
@@ -321,8 +328,19 @@ export const applyTemplateFn = createServerFn({ method: "POST" })
 	.handler(({ data, context }) =>
 		call(async () => {
 			const x = await ownBroadcast(context.organizationId, data.id);
-			await updateBroadcast(context.organizationId, x.organization_id, x.id, {
-				template: { id: data.template },
+			const row = await updateBroadcast(
+				context.organizationId,
+				x.organization_id,
+				x.id,
+				{ template: { id: data.template } },
+				Date.now(),
+				context.userId,
+			);
+			await logActivity({
+				organizationId: context.organizationId,
+				userId: context.userId,
+				action: "broadcast.edited",
+				subject: { type: "broadcast", id: row.id, name: row.name || row.subject },
 			});
 			return { ok: true };
 		}),
