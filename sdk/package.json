@@ -1,7 +1,6 @@
 {
-	"name": "mailroom-sdk",
+	"name": "mailroom-email",
 	"version": "1.0.0",
-	"private": true,
 	"description": "TypeScript client for a Mailroom deployment: email, contacts, broadcasts, webhooks and the chat widget for React.",
 	"license": "MIT",
 	"repository": {

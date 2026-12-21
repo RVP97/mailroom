@@ -577,7 +577,7 @@ export async function POST(request) {
 					{
 						label: "Mailroom SDK",
 						lang: "js",
-						code: `import { verifyWebhook } from "./sdk";
+						code: `import { verifyWebhook } from "mailroom-email";
 
 // Throws when the signature is wrong or the delivery is older than 5 minutes.
 const event = await verifyWebhook({
@@ -760,13 +760,13 @@ const Sdk: Guide = ({ url }) => (
 		>
 			<p>
 				It covers the whole API with types, has no dependencies, and runs in Node 20+, Bun,
-				Deno and Cloudflare Workers. It isn't on npm: copy the{" "}
-				<Out href="https://github.com/RVP97/mailroom/tree/main/sdk">sdk folder</Out> into
-				your project.
+				Deno and Cloudflare Workers. Its code is in the{" "}
+				<Out href="https://github.com/RVP97/mailroom/tree/main/sdk">sdk folder</Out>.
 			</p>
 			<CodeBlock
 				lang="js"
-				code={`import { Mailroom } from "./sdk";
+				code={`// npm install mailroom-email
+import { Mailroom } from "mailroom-email";
 
 const mailroom = new Mailroom({
   url: "${url}",

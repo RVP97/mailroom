@@ -2,10 +2,14 @@
 
 A typed client for your Mailroom deployment: email, templates, contacts, companies, events, broadcasts, automations, inboxes, domains and webhooks. It has no dependencies and runs in Node 20+, Bun, Deno, Cloudflare Workers and browsers. Keep API keys on your server: in a browser, anyone can read them.
 
-It isn't on npm yet. Copy this folder into your project and import it from there.
+```sh
+npm install mailroom-email
+```
+
+Packages with similar names (`mailroom`, `mailroom-sdk`, `@mailroom/sdk`) are other people's projects.
 
 ```ts
-import { Mailroom } from "./sdk";
+import { Mailroom } from "mailroom-email";
 
 const mailroom = new Mailroom({
   url: "https://mail.example.com", // your deployment
@@ -49,7 +53,7 @@ await labs.companies.upsert({ name: "Globex", domain: "globex.com", plan: "Enter
 ## Webhooks
 
 ```ts
-import { verifyWebhook } from "./sdk";
+import { verifyWebhook } from "mailroom-email";
 
 export async function POST(request: Request) {
   const event = await verifyWebhook({
@@ -81,7 +85,7 @@ Types are written from the API's OpenAPI spec, which your deployment serves at `
 ## Chat widget for React
 
 ```tsx
-import { MailroomChat, useMailroomChat } from "./sdk/react";
+import { MailroomChat, useMailroomChat } from "mailroom-email/react";
 
 export function Layout({ user }: { user?: { email: string; name: string } }) {
   const chat = useMailroomChat();

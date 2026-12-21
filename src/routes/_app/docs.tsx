@@ -211,7 +211,7 @@ function Docs() {
 								{
 									label: "Mailroom TS SDK",
 									lang: "js",
-									code: `import { Mailroom } from "./sdk";\n\nconst mr = new Mailroom({\n  url: "${base.replace(/\/api$/, "")}",\n  apiKey: process.env.MAILROOM_API_KEY!,\n});\n\nawait mr.emails.send({\n  from: "${SEND.from}",\n  to: ${SEND.to},\n  subject: "${SEND.subject}",\n  html: "${SEND.html}",\n  idempotencyKey: "order-1234-receipt",\n});`,
+									code: `// npm install mailroom-email\nimport { Mailroom } from "mailroom-email";\n\nconst mr = new Mailroom({\n  url: "${base.replace(/\/api$/, "")}",\n  apiKey: process.env.MAILROOM_API_KEY!,\n});\n\nawait mr.emails.send({\n  from: "${SEND.from}",\n  to: ${SEND.to},\n  subject: "${SEND.subject}",\n  html: "${SEND.html}",\n  idempotencyKey: "order-1234-receipt",\n});`,
 								},
 								{
 									label: "Node.js (Resend)",
