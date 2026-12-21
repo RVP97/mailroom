@@ -511,6 +511,30 @@ describe("triage", () => {
 		).toHaveLength(1);
 	});
 
+	it("puts the reply's due time back when a resolve is undone, not on an old reopen", async () => {
+		const { org, support } = await setUp();
+		await updateSettings(support, {
+			sla: { enabled: true, targets: { normal: { reply: 30, resolve: null } } },
+		});
+		const fake = fakeAws();
+		const to = [support.address];
+		await arrive(fake, mail({ to, id: `u-${uid()}@guest.test` }), to);
+		const pat = person(org.id);
+		const id = (await firstConversation(support.id))?.id as string;
+		const due = async () => (await firstConversation(support.id))?.sla_first_due_at;
+		const before = await due();
+		expect(before).toBeTruthy();
+
+		await updateConversation(pat, id, { status: "resolved" }, clock);
+		expect(await due()).toBeNull();
+		await updateConversation(pat, id, { status: "open" }, clock + 5_000);
+		expect(await due()).toBe(before);
+
+		await updateConversation(pat, id, { status: "resolved" }, clock);
+		await updateConversation(pat, id, { status: "open" }, clock + 86_400_000);
+		expect(await due()).toBeNull();
+	});
+
 	it("counts business hours only", () => {
 		const hours = { timezone: "UTC", days: [1, 2, 3, 4, 5], start: "09:00", end: "17:00" };
 		// Friday 16:00 UTC + 2 hours of business time: Monday 10:00.

@@ -968,6 +968,9 @@ export const conversationUpdate = z.object({
 	hand_off: z.literal(true).optional(),
 });
 
+/** Reopened within this of being resolved, it's an undo: its reply is due when it was before. */
+const UNDO_RESOLVE_MS = 10 * 60_000;
+
 export async function updateConversation(
 	actor: InboxActor,
 	id: string,
@@ -1035,7 +1038,11 @@ export async function updateConversation(
 				"A new message came in or it changed meanwhile: look at it again",
 			);
 		if (v.status === "resolved") await slaResolved(x, now);
-		else await planSla({ ...x, status: "open", sla_resolve_due_at: null }, now);
+		else
+			await planSla({ ...x, status: "open", sla_resolve_due_at: null }, now, {
+				// Undone right away: the customer still waits for the reply they were waiting for.
+				inbound: !!x.resolved_at && now - Date.parse(x.resolved_at) < UNDO_RESOLVE_MS,
+			});
 		await logInbox(actor, {
 			brandId: x.organization_id,
 			inboxId: x.inbox_id,
