@@ -1,0 +1,38 @@
+# Publishes sdk/ to npm as mailroom-email when a tag sdk-v<version> is pushed:
+#
+#   git tag sdk-v1.0.1 && git push origin sdk-v1.0.1     # the version in sdk/package.json
+#
+# Trusted publishing: npm checks this workflow's identity, so there's no token to keep. The package
+# trusts this file by its name (npm trust list mailroom-email): renaming it stops releases.
+name: SDK release
+
+on:
+  push:
+    tags: ["sdk-v*"]
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  npm:
+    # Forks have no package to publish.
+    if: github.repository == 'RVP97/mailroom'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - name: The tag is the package's version
+        run: test "sdk-v$(node -p 'require("./sdk/package.json").version')" = "$GITHUB_REF_NAME"
+      - run: bun run api:check
+      - run: bun run test test/sdk.test.ts test/openapi.test.ts
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      # Trusted publishing needs npm 11.5.1 or newer.
+      - run: npm install -g npm@11
+      # Builds first (prepack). Provenance comes with trusted publishing.
+      - run: npm publish --access public
+        working-directory: sdk
