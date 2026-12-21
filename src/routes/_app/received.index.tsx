@@ -2,8 +2,8 @@ import { createFileRoute, Link, useRouter } from "@tanstack/react-router";
 import {
 	AlertTriangle,
 	BarChart3,
-	Bot,
 	CheckCheck,
+	ChevronDown,
 	CircleCheck,
 	Clock,
 	Filter,
@@ -27,8 +27,9 @@ import { toast } from "sonner";
 import { z } from "zod";
 import { BrandFilter } from "@/components/brand-filter";
 import { type ConversationData, ConversationPane } from "@/components/inbox/conversation-pane";
+import { InboxFolders, PRIORITIES, type Queue, VIEWS, type View } from "@/components/inbox/folders";
 import { NewConversationDialog } from "@/components/inbox/inbox-dialogs";
-import { InboxNotificationToggle, SavedViewsSection } from "@/components/inbox/saved-views-rail";
+import { InboxNotificationToggle } from "@/components/inbox/saved-views-rail";
 import { broadcastUnreadCount, useInboxLive } from "@/components/inbox/use-inbox-live";
 import { Avatar, PriorityFlag, SlaText, Stars, TagChip } from "@/components/inbox-triage";
 import { CopyText, TablePager } from "@/components/page";
@@ -89,19 +90,6 @@ import {
 import { cn } from "@/lib/utils";
 
 const STATUSES = ["open", "resolved", "all"] as const;
-const VIEWS = [
-	"open",
-	"mine",
-	"unassigned",
-	"snoozed",
-	"overdue",
-	"held",
-	"resolved",
-	"all",
-] as const;
-type View = (typeof VIEWS)[number];
-const PRIORITIES = ["urgent", "high", "normal", "low"] as const;
-
 const viewQuery = (view: View) =>
 	({
 		open: { status: "open" as const },
@@ -335,6 +323,7 @@ function InboxWorkspace() {
 		error: string | null;
 	}>({ id: "", data: null, loading: false, error: null });
 	const [composeOpen, setComposeOpen] = useState(false);
+	const [foldersOpen, setFoldersOpen] = useState(false);
 
 	// Bulk selection
 	const [checked, setChecked] = useState<Set<string>>(() => new Set());
@@ -562,14 +551,7 @@ function InboxWorkspace() {
 	const now = Date.now();
 	const filtered = Boolean(search.q || activeFilterCount > 0 || view !== "open");
 
-	const queues: {
-		id: View;
-		label: string;
-		icon: typeof Inbox;
-		count?: number;
-		tone?: "danger" | "warn";
-		hideWhenZero?: boolean;
-	}[] = [
+	const queues: Queue[] = [
 		{ id: "open", label: "All open", icon: Inbox, count: page.views.open },
 		{ id: "mine", label: "Mine", icon: UserCheck, count: page.views.mine },
 		{ id: "unassigned", label: "Unassigned", icon: UserX, count: page.views.unassigned },
@@ -594,10 +576,30 @@ function InboxWorkspace() {
 		{ id: "all", label: "All", icon: MailOpen },
 	];
 
+	const folders = (
+		<InboxFolders
+			queues={queues}
+			view={view}
+			search={search}
+			inboxes={page.inboxes}
+			tags={page.tags}
+			filtered={filtered}
+			canAgents={canAgents}
+			onChange={(patch) => {
+				setFoldersOpen(false);
+				void to(patch);
+			}}
+		/>
+	);
+
 	return (
-		<div className="flex min-h-[calc(100dvh-3rem)] w-full overflow-x-clip lg:h-[calc(100svh-1rem)] lg:overflow-hidden lg:rounded-xl">
-			{/* PANE 1: Compact Queue / Inbox / Tag Rail (desktop xl+) */}
-			<aside className="hidden w-52 shrink-0 flex-col border-r border-border bg-muted/15 p-3 xl:flex">
+		<div className="@container/inbox flex min-h-[calc(100dvh-3rem)] w-full overflow-x-clip lg:h-[calc(100svh-1rem)] lg:overflow-hidden lg:rounded-xl">
+			{/* PANE 1: Folders, when there's room for them beside the list, the conversation and its
+			    details; below that they're the button at the top of the list. */}
+			<aside
+				aria-label="Folders"
+				className="hidden w-52 shrink-0 flex-col border-r border-border bg-muted/15 p-3 @min-[87.5rem]/inbox:flex"
+			>
 				<div className="flex items-center justify-between gap-2 px-1 pb-2.5">
 					<div className="flex items-center gap-1.5">
 						<h1 className="text-base font-semibold tracking-tight">Inbox</h1>
@@ -623,236 +625,52 @@ function InboxWorkspace() {
 						)}
 					</div>
 				</div>
-
-				<div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">
-					{/* Queues */}
-					<div className="flex flex-col gap-0.5">
-						{queues
-							.filter((q) => !q.hideWhenZero || (q.count ?? 0) > 0 || view === q.id)
-							.map((q) => {
-								const activeQueue = view === q.id;
-								return (
-									<button
-										key={q.id}
-										type="button"
-										onClick={() =>
-											to({
-												view: q.id === "open" ? undefined : q.id,
-												status: undefined,
-												...(q.id === "mine" || q.id === "unassigned"
-													? { assignee: undefined }
-													: {}),
-											})
-										}
-										className={cn(
-											"flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-sm transition-colors",
-											activeQueue
-												? "bg-background font-medium text-foreground shadow-button dark:bg-white/[0.08]"
-												: "text-muted-foreground hover:bg-accent hover:text-foreground",
-										)}
-									>
-										<q.icon
-											className={cn(
-												"size-3.5 shrink-0",
-												q.tone === "danger"
-													? "text-destructive"
-													: q.tone === "warn"
-														? "text-warning"
-														: activeQueue
-															? "text-foreground"
-															: "text-faint",
-											)}
-										/>
-										<span className="min-w-0 flex-1 truncate">{q.label}</span>
-										{q.count !== undefined && q.count > 0 && (
-											<span
-												className={cn(
-													"text-xs tabular-nums",
-													q.tone === "danger"
-														? "font-medium text-destructive"
-														: "text-muted-foreground",
-												)}
-											>
-												<Ph>{q.count}</Ph>
-											</span>
-										)}
-									</button>
-								);
-							})}
-					</div>
-
-					{/* Custom saved views */}
-					{!sketching && (
-						<SavedViewsSection
-							currentFilters={{
-								view: view !== "open" ? view : undefined,
-								brand: search.brand,
-								inbox: search.inbox,
-								tag: search.tag,
-								priority: search.priority,
-								assignee: search.assignee,
-								unread: search.unread,
-								q: search.q,
-							}}
-							hasActiveFilters={filtered}
-							onApply={(f) =>
-								to({
-									view: (f.view as View | undefined) ?? undefined,
-									status: undefined,
-									brand: f.brand,
-									inbox: f.inbox,
-									tag: f.tag,
-									priority: f.priority as (typeof PRIORITIES)[number] | undefined,
-									assignee: f.assignee,
-									unread: f.unread,
-									q: f.q,
-								})
-							}
-						/>
-					)}
-
-					{/* Inboxes */}
-					{page.inboxes.length > 0 && (
-						<div className="flex flex-col gap-0.5">
-							<p className="eyebrow px-2 pb-1">Inboxes</p>
-							<button
-								type="button"
-								onClick={() => to({ inbox: undefined })}
-								className={cn(
-									"flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-xs transition-colors",
-									!search.inbox
-										? "bg-muted font-medium text-foreground"
-										: "text-muted-foreground hover:bg-accent hover:text-foreground",
-								)}
-							>
-								<span className="truncate">All inboxes</span>
-							</button>
-							{page.inboxes.map((i) => (
-								<button
-									key={i.id}
-									type="button"
-									onClick={() =>
-										to({ inbox: search.inbox === i.id ? undefined : i.id })
-									}
-									className={cn(
-										"flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-xs transition-colors",
-										search.inbox === i.id
-											? "bg-muted font-medium text-foreground"
-											: "text-muted-foreground hover:bg-accent hover:text-foreground",
-									)}
-								>
-									<Bot className="size-3 shrink-0 text-faint" />
-									<span className="min-w-0 flex-1 truncate">{i.name}</span>
-								</button>
-							))}
-						</div>
-					)}
-
-					{/* Tags */}
-					{page.tags.length > 0 && (
-						<div className="flex flex-col gap-1">
-							<p className="eyebrow px-2">Tags</p>
-							<div className="flex flex-wrap gap-1 px-1">
-								{page.tags.slice(0, 12).map((t) => (
-									<button
-										key={t.name}
-										type="button"
-										onClick={() =>
-											to({ tag: search.tag === t.name ? undefined : t.name })
-										}
-										className={cn(
-											"rounded-md transition-opacity",
-											search.tag && search.tag !== t.name && "opacity-50",
-										)}
-									>
-										<TagChip
-											tag={t.name}
-											catalog={page.tags}
-										/>
-									</button>
-								))}
-							</div>
-						</div>
-					)}
-				</div>
-
-				{/* Manage links neatly anchored at bottom */}
-				<div className="mt-2 flex flex-col gap-0.5 border-t border-border pt-2">
-					<p className="eyebrow px-2 pb-1">Configure</p>
-					{[
-						{
-							to: "/received/inboxes" as const,
-							label: canAgents ? "Agent inboxes" : "Inboxes",
-							icon: Bot,
-						},
-						{
-							to: "/received/chat" as const,
-							label: "Website chat",
-							icon: MessageCircle,
-						},
-						{ to: "/received/rules" as const, label: "Rules", icon: RouteIcon },
-						{ to: "/received/replies" as const, label: "Saved replies", icon: Zap },
-						{ to: "/received/reports" as const, label: "Reports", icon: BarChart3 },
-					].map((item) => (
-						<Link
-							key={item.to}
-							to={item.to}
-							className="flex h-7 items-center gap-2 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-						>
-							<item.icon className="size-3.5 shrink-0 text-faint" />
-							<span className="truncate">{item.label}</span>
-						</Link>
-					))}
-				</div>
+				{folders}
 			</aside>
 
 			{/* PANE 2: Live Conversation List */}
 			<section
 				aria-label="Conversations"
-				className="flex min-h-0 w-full shrink-0 flex-col border-border lg:w-80 lg:border-r xl:w-[22.5rem]"
+				className="flex min-h-0 w-full shrink-0 flex-col border-border lg:w-72 lg:border-r @min-[64rem]/inbox:w-80 @min-[92rem]/inbox:w-[22.5rem]"
 			>
 				{/* Top List Toolbar */}
 				<div className="flex shrink-0 flex-col gap-2 border-b border-border px-3 py-2.5">
 					<div className="flex items-center gap-1.5 sm:gap-2">
-						{/* Mobile / narrow desktop queue selector */}
-						<div className="flex min-w-0 shrink-0 items-center gap-2 xl:hidden">
-							<Select
-								value={view}
-								onValueChange={(v) =>
-									to({
-										view: v === "open" ? undefined : (v as View),
-										status: undefined,
-									})
-								}
+						{/* The folders as one button, where they have no column of their own */}
+						<Popover
+							open={foldersOpen}
+							onOpenChange={setFoldersOpen}
+						>
+							<PopoverTrigger asChild>
+								<Button
+									size="sm"
+									variant="outline"
+									className="h-8 max-w-36 shrink-0 gap-1.5 px-2.5 text-xs @min-[87.5rem]/inbox:hidden"
+									title="Folders, inboxes and tags"
+								>
+									<span className="truncate">
+										{queues.find((q) => q.id === view)?.label}
+									</span>
+									<ChevronDown className="size-3.5 opacity-60" />
+								</Button>
+							</PopoverTrigger>
+							<PopoverContent
+								align="start"
+								collisionPadding={8}
+								className="flex max-h-(--radix-popover-content-available-height) w-60 flex-col p-2"
 							>
-								<SelectTrigger className="h-8 w-auto min-w-24 max-w-[9rem] text-xs font-medium sm:min-w-28 sm:max-w-none">
-									<SelectValue />
-								</SelectTrigger>
-								<SelectContent>
-									{queues
-										.filter(
-											(q) =>
-												!q.hideWhenZero ||
-												(q.count ?? 0) > 0 ||
-												view === q.id,
-										)
-										.map((q) => (
-											<SelectItem
-												key={q.id}
-												value={q.id}
-											>
-												{q.label}
-												{q.count ? ` (${q.count})` : ""}
-											</SelectItem>
-										))}
-								</SelectContent>
-							</Select>
-						</div>
+								<div className="flex items-center justify-between gap-2 px-2 pb-1.5">
+									<p className="text-sm font-semibold">Inbox</p>
+									<InboxNotificationToggle />
+								</div>
+								{folders}
+							</PopoverContent>
+						</Popover>
 
 						<SearchBox
 							value={search.q ?? ""}
 							onChange={(q) => to({ q: q || undefined })}
-							placeholder="Search inbox…"
+							placeholder="Search…"
 							className="h-8 flex-1 text-xs"
 						/>
 
@@ -1009,7 +827,7 @@ function InboxWorkspace() {
 							<Button
 								size="icon-sm"
 								variant="outline"
-								className="shrink-0 xl:hidden"
+								className="shrink-0 @min-[87.5rem]/inbox:hidden"
 								aria-label="New conversation"
 								onClick={() => setComposeOpen(true)}
 							>
@@ -1050,13 +868,13 @@ function InboxWorkspace() {
 							</button>
 							<Link
 								to="/received/inboxes"
-								className="rounded-md px-1.5 py-0.5 hover:bg-muted hover:text-foreground xl:hidden"
+								className="rounded-md px-1.5 py-0.5 hover:bg-muted hover:text-foreground lg:hidden"
 							>
 								Inboxes
 							</Link>
 							<Link
 								to="/received/chat"
-								className="rounded-md px-1.5 py-0.5 hover:bg-muted hover:text-foreground xl:hidden"
+								className="rounded-md px-1.5 py-0.5 hover:bg-muted hover:text-foreground lg:hidden"
 							>
 								Chat
 							</Link>
@@ -1064,7 +882,7 @@ function InboxWorkspace() {
 								<DropdownMenuTrigger asChild>
 									<button
 										type="button"
-										className="rounded-md px-1.5 py-0.5 hover:bg-muted hover:text-foreground xl:hidden"
+										className="rounded-md px-1.5 py-0.5 hover:bg-muted hover:text-foreground lg:hidden"
 									>
 										More
 									</button>

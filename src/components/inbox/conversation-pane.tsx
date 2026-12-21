@@ -31,7 +31,7 @@ import {
 	Workflow,
 	X,
 } from "lucide-react";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { AnswerMenu } from "@/components/answer-menu";
 import { ApiDrawer } from "@/components/api-drawer";
@@ -104,7 +104,15 @@ type Draft = Extract<Item, { type: "reply" | "draft" }>;
 type Note = Extract<Item, { type: "note" }>;
 
 const ACTIVITY_KEY = "mailroom:inbox-activity";
+/** The details panel, open or closed: beside the conversation, and over it on a narrow pane. */
 const PANEL_KEY = "mailroom:inbox-panel";
+const PANEL_OVER_KEY = "mailroom:inbox-panel-over";
+
+const remember = (key: string, open: boolean) => {
+	try {
+		localStorage.setItem(key, open ? "shown" : "hidden");
+	} catch {}
+};
 
 type Patch = Omit<Parameters<typeof updateConversationFn>[0]["data"], "id">;
 
@@ -151,9 +159,22 @@ export function ConversationPane({
 	const isChat = c.channel === "chat" || c.channel === "whatsapp" || c.channel === "telegram";
 
 	const [busy, setBusy] = useState<string | null>(null);
-	const [showPanel, setShowPanel] = useState(true);
+	// Which of the two shows is the pane's width (container queries below), so it holds with the
+	// sidebar open or collapsed; each remembers its own choice.
+	const [panelBeside, setPanelBeside] = useState(true);
+	const [panelOver, setPanelOver] = useState(false);
+	/** A shortcut opened a menu of the panel: the panel shows while the menu does. */
+	const [panelForMenu, setPanelForMenu] = useState(false);
+	const [panelUsed, setPanelUsed] = useState(false);
+	const hideForMenu = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 	const [mobilePanelOpen, setMobilePanelOpen] = useState(false);
-	const [menu, setMenu] = useState<"assignee" | "priority" | "tags" | "snooze" | null>(null);
+	const [menu, setMenuOpen] = useState<"assignee" | "priority" | "tags" | "snooze" | null>(null);
+	const setMenu = (m: typeof menu) => {
+		setMenuOpen(m);
+		clearTimeout(hideForMenu.current);
+		// After the menu's exit: it's anchored to the panel.
+		if (!m) hideForMenu.current = setTimeout(() => setPanelForMenu(false), 200);
+	};
 	const [keysOpen, setKeysOpen] = useState(false);
 	const [mergeOpen, setMergeOpen] = useState(false);
 	const [deletingNow, setDeletingNow] = useState(false);
@@ -169,20 +190,23 @@ export function ConversationPane({
 	} | null>(null);
 	const [summarizing, setSummarizing] = useState(false);
 
-	useEffect(() => {
+	// Before the first paint, so a closed panel doesn't flash.
+	useLayoutEffect(() => {
 		try {
 			setShowActivity(localStorage.getItem(ACTIVITY_KEY) === "shown");
-			if (localStorage.getItem(PANEL_KEY) === "hidden") setShowPanel(false);
+			if (localStorage.getItem(PANEL_KEY) === "hidden") setPanelBeside(false);
+			if (localStorage.getItem(PANEL_OVER_KEY) === "shown") setPanelOver(true);
 		} catch {}
+		return () => clearTimeout(hideForMenu.current);
 	}, []);
 
-	const togglePanel = () => {
-		setShowPanel((v) => {
-			try {
-				localStorage.setItem(PANEL_KEY, v ? "hidden" : "shown");
-			} catch {}
-			return !v;
-		});
+	const togglePanelBeside = () => {
+		remember(PANEL_KEY, !panelBeside);
+		setPanelBeside(!panelBeside);
+	};
+	const togglePanelOver = (open = !panelOver) => {
+		remember(PANEL_OVER_KEY, open);
+		setPanelOver(open);
 	};
 
 	const toggleActivity = () => {
@@ -306,7 +330,8 @@ export function ConversationPane({
 			return;
 		const openMenu = (m: NonNullable<typeof menu>) => {
 			if (!canReply) return;
-			setShowPanel(true);
+			setPanelUsed(true);
+			setPanelForMenu(true);
 			setMenu(m);
 		};
 		const act: Record<string, () => void> = {
@@ -323,6 +348,7 @@ export function ConversationPane({
 			t: () => openMenu("tags"),
 			s: () => c.status === "open" && openMenu("snooze"),
 			"?": () => setKeysOpen(true),
+			...(panelOver ? { Escape: () => togglePanelOver(false) } : {}),
 		};
 		const run = act[e.key];
 		if (!run || busy) return;
@@ -600,7 +626,7 @@ export function ConversationPane({
 	return (
 		<div
 			className={cn(
-				"flex min-h-0 flex-1 flex-col bg-background",
+				"@container/pane flex min-h-0 flex-1 flex-col bg-background",
 				!embedded && "h-dvh lg:h-[calc(100svh-1rem)]",
 			)}
 		>
@@ -752,15 +778,31 @@ export function ConversationPane({
 						</Button>
 					)}
 
+					{/* One button per place the details can be: beside, over, or a sheet on phones */}
 					<Tooltip>
 						<TooltipTrigger asChild>
 							<Button
-								variant={showPanel ? "secondary" : "ghost"}
+								variant={panelBeside ? "secondary" : "ghost"}
 								size="icon-sm"
-								className="hidden md:inline-flex"
+								className="hidden @min-[53rem]/pane:inline-flex"
 								aria-label="Toggle details sidebar"
-								aria-pressed={showPanel}
-								onClick={togglePanel}
+								aria-pressed={panelBeside}
+								onClick={togglePanelBeside}
+							>
+								<PanelRight className="size-4" />
+							</Button>
+						</TooltipTrigger>
+						<TooltipContent>Contact &amp; details</TooltipContent>
+					</Tooltip>
+					<Tooltip>
+						<TooltipTrigger asChild>
+							<Button
+								variant={panelOver ? "secondary" : "ghost"}
+								size="icon-sm"
+								className="hidden md:inline-flex @min-[53rem]/pane:hidden"
+								aria-label="Toggle details"
+								aria-pressed={panelOver}
+								onClick={() => togglePanelOver()}
 							>
 								<PanelRight className="size-4" />
 							</Button>
@@ -859,8 +901,8 @@ export function ConversationPane({
 				</div>
 			</header>
 
-			{/* Body: Center Thread + Collapsible Right Context Rail */}
-			<div className="flex min-h-0 flex-1 overflow-hidden">
+			{/* Body: the thread, and its details beside it or over it */}
+			<div className="relative flex min-h-0 flex-1 overflow-hidden">
 				<div className="flex min-h-0 min-w-0 flex-1 flex-col">
 					{/* AI Summary Card */}
 					{activeSummary && (
@@ -1088,11 +1130,19 @@ export function ConversationPane({
 					)}
 				</div>
 
-				{/* Collapsible Right Context Rail (Triage + Person + Previous Conversations + Metadata) */}
-				{showPanel && (
+				{/* Details: beside the thread once the thread keeps 560px (35rem) next to them,
+				    a slide-over on top of it below that. */}
+				{(panelBeside || panelOver || panelUsed) && (
 					<aside
 						aria-label="Conversation details"
-						className="hidden w-72 shrink-0 flex-col gap-5 overflow-y-auto border-l border-border bg-muted/10 p-4 md:flex xl:w-80"
+						className={cn(
+							"absolute inset-y-0 right-0 z-20 hidden w-72 shrink-0 flex-col gap-5 overflow-y-auto border-l border-border bg-popover p-4 shadow-popover",
+							"@min-[53rem]/pane:static @min-[53rem]/pane:bg-muted/10 @min-[53rem]/pane:shadow-none @min-[60rem]/pane:w-80",
+							(panelOver || panelForMenu) && "md:flex",
+							panelBeside || panelForMenu
+								? "@min-[53rem]/pane:flex"
+								: "@min-[53rem]/pane:hidden",
+						)}
 					>
 						{detailsContent}
 					</aside>
