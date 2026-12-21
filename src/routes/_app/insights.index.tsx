@@ -89,7 +89,7 @@ function InsightsSketch() {
 				})),
 				byTag: sample(rememberedRows("insights:tags", 3), (i) => ({
 					name: "category",
-					value: pick(i, ["receipt", "login", "reminder"]),
+					value: `${pick(i, ["receipt", "login", "reminder"])}${i > 2 ? i : ""}`,
 					...STATS,
 				})),
 				brands: sample(rememberedRows("insights:brands", 0), (i) => ({
@@ -98,11 +98,20 @@ function InsightsSketch() {
 				})),
 				brand: search.brand ?? null,
 				testAddress: "brand@in.example.com",
-				revenue: { currency: null, totals: [] },
+				revenue: {
+					currency: "USD",
+					totals: sample(rememberedRows("insights:revenue", 0, 1), () => ({
+						currency: "USD",
+						total: 4200,
+						purchases: 140,
+						credited: 1900,
+						credited_purchases: 60,
+					})),
+				},
 				gmail: rememberedRows("insights:gmail", 0)
 					? sample(rememberedRows("insights:gmail", 0), (i) => ({
 							id: `sketch-${i}`,
-							domain: pick(i, ["mail.example.com", "news.example.com"]),
+							domain: `${pick(i, ["mail", "news"])}${i > 1 ? i : ""}.example.com`,
 							needsWork: [],
 							status: "verified",
 							error: null,
@@ -149,6 +158,7 @@ function Insights() {
 	useRememberRows("insights:providers", known ? data.latency.byProvider.length : undefined);
 	useRememberRows("insights:templates", known ? data.byTemplate.length : undefined);
 	useRememberRows("insights:tags", known ? data.byTag.length : undefined);
+	useRememberRows("insights:revenue", data.revenue.totals.length ? 1 : 0);
 	useRememberRows("insights:gmail", known ? (data.gmail?.length ?? 0) : undefined);
 	return (
 		<Page>
