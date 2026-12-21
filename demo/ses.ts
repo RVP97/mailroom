@@ -1,6 +1,7 @@
 /**
  * Amazon SES, played in the browser. Every email the app sends gets what SES would report
- * afterwards (sent, delivered, opened, clicked, a bounce now and then), applied with the app's
+ * afterwards (sent, delivered, opened, clicked, a bounce now and then; and the opens and clicks
+ * machines make, see src/server/human.ts), applied with the app's
  * own applySesEvent, as if it came through SNS. While the seed runs (a fixed clock) the events
  * are written at once with their own times; in the live demo they arrive over the next seconds.
  */
@@ -47,6 +48,16 @@ const APPS = [
 	["Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:132.0) Gecko/20100101 Thunderbird/132.0", 0.05],
 ] as const;
 
+/** Apple's proxy, loading an email's images ahead whether or not it's read (Mail Privacy Protection). */
+const APPLE_PROXY = "Mozilla/5.0";
+/** Gmail, loading them before the email is shown. */
+const GMAIL_PREFETCH =
+	"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/42.0.2311.135 Safari/537.36 Edge/12.246 Mozilla/5.0";
+/** Chrome on Windows: where links open, and what a company's mail filter says it is too. */
+const BROWSER =
+	"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0.0.0 Safari/537.36";
+const PERSONAL = /@(gmail|outlook|hotmail|live|yahoo|icloud|me|proton|protonmail)\./;
+
 function appFor(r: number) {
 	let sum = 0;
 	for (const [ua, share] of APPS) {
@@ -77,8 +88,8 @@ function linksOf(raw: string | undefined): string[] {
 			plain += new TextDecoder().decode(bytes);
 		} catch {}
 	const out = new Set<string>();
-	for (const m of plain.matchAll(/href="(https?:\/\/[^"]+)"/g)) {
-		const url = m[1] as string;
+	for (const m of plain.matchAll(/<a\b[^>]*?href="(https?:\/\/[^"]+)"/g)) {
+		const url = (m[1] as string).replace(/&amp;/g, "&");
 		if (!/unsubscribe|\/u\/|\/n\/|list-unsubscribe/i.test(url)) out.add(url);
 	}
 	return [...out];
@@ -165,24 +176,57 @@ function plan(s: Sent, messageId: string, sentAt: number): Planned[] {
 		return out;
 	}
 	const { open, click } = rates(s);
+	const live = !isFixed();
+	const links = linksOf(s.Content?.Raw?.Data);
+	const ua = appFor(hashed(to, 4));
+	const ip = `198.51.100.${Math.floor(hashed(to, 5) * 250) + 2}`;
+	const opens = (at: number, userAgent: string) =>
+		out.push({
+			at,
+			event: {
+				eventType: "Open",
+				mail,
+				open: { timestamp: new Date(at).toISOString(), ipAddress: ip, userAgent },
+			},
+		});
+	const clicks = (at: number, userAgent: string, link: string) =>
+		out.push({
+			at,
+			event: {
+				eventType: "Click",
+				mail,
+				click: {
+					timestamp: new Date(at).toISOString(),
+					ipAddress: ip,
+					userAgent,
+					link,
+				},
+			},
+		});
+	// The machines first. Seven in ten Apple Mail readers have its privacy protection on: their
+	// opens all come from Apple's proxy, and say nothing about them.
+	const hidden = /iPhone|Macintosh/.test(ua) && hashed(to, 11) < 0.7;
+	if (hidden && hashed(to + messageId, 12) < 0.92)
+		opens(
+			delivered +
+				(live
+					? (3 + hashed(messageId, 13) * 8) * SEC
+					: MIN + hashed(messageId, 13) ** 2 * 5 * HOUR),
+			APPLE_PROXY,
+		);
+	if (/@gmail\./.test(to) && hashed(to + messageId, 14) < 0.05)
+		opens(delivered + (5 + hashed(messageId, 15) * 50) * SEC, GMAIL_PREFETCH);
+	// A company's mail filter opens every link to check it.
+	if (!PERSONAL.test(to) && hashed(to + messageId, 16) < 0.05)
+		for (const [i, link] of links.slice(0, 6).entries())
+			clicks(delivered + (2.2 + i * 0.5) * SEC, BROWSER, link);
 	if (hashed(to + messageId, 2) >= open) return out;
 	// Most opens come within hours; live, within seconds so a visitor sees them.
-	const live = !isFixed();
 	const wait = live
 		? (4 + hashed(messageId, 3) * 20) * SEC
 		: hashed(messageId, 3) ** 2.4 * 30 * HOUR + 2 * MIN;
 	const openedAt = delivered + wait;
-	const ua = appFor(hashed(to, 4));
-	const ip = `198.51.100.${Math.floor(hashed(to, 5) * 250) + 2}`;
-	out.push({
-		at: openedAt,
-		event: {
-			eventType: "Open",
-			mail,
-			open: { timestamp: new Date(openedAt).toISOString(), ipAddress: ip, userAgent: ua },
-		},
-	});
-	const links = linksOf(s.Content?.Raw?.Data);
+	if (!hidden) opens(openedAt, ua);
 	if (!links.length || hashed(to + messageId, 6) >= click) return out;
 	// The first link (the email's main button) gets most clicks.
 	const pick = hashed(to, 7);
@@ -190,19 +234,8 @@ function plan(s: Sent, messageId: string, sentAt: number): Planned[] {
 		pick < 0.6 ? 0 : Math.min(links.length - 1, Math.floor(pick * links.length))
 	] as string;
 	const clickedAt = openedAt + (live ? 3 : 20 + hashed(to, 8) * 300) * SEC;
-	out.push({
-		at: clickedAt,
-		event: {
-			eventType: "Click",
-			mail,
-			click: {
-				timestamp: new Date(clickedAt).toISOString(),
-				ipAddress: ip,
-				userAgent: ua,
-				link,
-			},
-		},
-	});
+	// Links open in the browser, whichever app showed the email.
+	clicks(clickedAt, /GoogleImageProxy|Microsoft Office/.test(ua) ? BROWSER : ua, link);
 	return out;
 }
 
