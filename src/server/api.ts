@@ -2013,9 +2013,17 @@ const routes: [string, RegExp, Handler][] = [
 		/^\/companies\/(?<id>[^/]+)$/,
 		async (req, auth, p, url) => {
 			const raw = (await body<Record<string, unknown>>(req)) ?? {};
-			const company = await upsertCompany(await listBrand(auth, url, raw.brand), raw, {
-				id: decodeURIComponent(p.id as string),
-			});
+			const brand = await listBrand(auth, url, raw.brand);
+			const id = decodeURIComponent(p.id as string);
+			const now = await db
+				.select({ name: schema.companies.name })
+				.from(schema.companies)
+				.where(
+					and(eq(schema.companies.id, id), eq(schema.companies.organization_id, brand)),
+				)
+				.get();
+			// Only what's given changes: its name stays when left out.
+			const company = await upsertCompany(brand, { name: now?.name, ...raw }, { id });
 			return json(company);
 		},
 	],
@@ -2023,12 +2031,11 @@ const routes: [string, RegExp, Handler][] = [
 		"DELETE",
 		/^\/companies\/(?<id>[^/]+)$/,
 		async (_req, auth, p, url) => {
-			return json(
-				await deleteCompany(
-					await broadcastBrands(auth, url),
-					decodeURIComponent(p.id as string),
-				),
+			const gone = await deleteCompany(
+				await broadcastBrands(auth, url),
+				decodeURIComponent(p.id as string),
 			);
+			return json({ object: "company", ...gone });
 		},
 	],
 	[
@@ -2054,6 +2061,17 @@ const routes: [string, RegExp, Handler][] = [
 		},
 	],
 ];
+
+/** Every registered route, as the OpenAPI spec writes them (test/openapi.test.ts compares). */
+export const apiRoutes = () =>
+	[...routes, ...adminRoutes, ...agentRoutes].map(
+		([method, pattern]) =>
+			`${method} ${pattern.source
+				.replace(/^\^|\$$/g, "")
+				.replaceAll("\\/", "/")
+				.replace(/\(\?<([a-z_]+)>\[\^\/\]\+\)/g, "{$1}")
+				.replace(/\(\?<([a-z_]+)>\[\^\\\/\]\+\)/g, "{$1}")}`,
+	);
 
 /** The biggest message POST /emails/receiving takes (SES receives up to 40 MB). */
 const MAX_RAW_MESSAGE = 25 * 1024 * 1024;

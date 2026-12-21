@@ -56,6 +56,8 @@
 		"deploy": "node scripts/deployment-config.mjs && node scripts/check-org-urls.mjs && vite build && node scripts/sentry-upload.mjs prepare && node scripts/r2-binding.mjs && wrangler d1 migrations apply DB --remote && wrangler deploy && node scripts/sentry-upload.mjs upload",
 		"cf-typegen": "wrangler types --strict-vars=false",
 		"typecheck": "tsc --noEmit",
+		"api:generate": "node scripts/api-responses.mjs && bun scripts/sdk-types.ts",
+		"api:check": "node scripts/api-responses.mjs --check && bun scripts/sdk-types.ts --check",
 		"db:generate": "drizzle-kit generate",
 		"db:migrate:local": "wrangler d1 migrations apply DB --local",
 		"lint": "biome check",
