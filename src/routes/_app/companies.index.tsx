@@ -1,5 +1,5 @@
-import { createFileRoute, Link, useNavigate, useRouter } from "@tanstack/react-router";
-import { Building2, Plus, Search } from "lucide-react";
+import { createFileRoute, Link, useRouter } from "@tanstack/react-router";
+import { Building2, Plus } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 import { z } from "zod";
@@ -7,7 +7,9 @@ import { BrandFilter } from "@/components/brand-filter";
 import { Confirm } from "@/components/confirm";
 import { Page, PageHeader, TableCard } from "@/components/page";
 import { Stamp } from "@/components/record";
+import { RowsPending } from "@/components/route-states";
 import { RowActions } from "@/components/row-menu";
+import { SearchBox } from "@/components/search-box";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -41,7 +43,18 @@ import {
 import { deleteCompanyFn, listCompaniesFn, saveCompanyFn } from "@/functions/companies";
 import { errorMessage } from "@/lib/errors";
 import { useMe } from "@/lib/me";
+import { usePendingSearch } from "@/lib/pending";
 import { allows } from "@/lib/permissions";
+import {
+	ago,
+	Ph,
+	pick,
+	rememberedRows,
+	Sketch,
+	sample,
+	usePage,
+	useRememberRows,
+} from "@/lib/sketch";
 
 export const Route = createFileRoute("/_app/companies/")({
 	validateSearch: z.object({
@@ -49,24 +62,62 @@ export const Route = createFileRoute("/_app/companies/")({
 		q: z.string().optional(),
 	}),
 	loaderDeps: ({ search }) => ({ brand: search.brand, q: search.q }),
+	pendingMs: Number.POSITIVE_INFINITY,
 	loader: ({ deps }) => listCompaniesFn({ data: { brand: deps.brand, search: deps.q } }),
 	head: () => ({ meta: [{ title: "Companies · Mailroom" }] }),
 	component: CompaniesPage,
+	pendingComponent: CompaniesSketch,
 });
 
-type Row = Awaited<ReturnType<typeof listCompaniesFn>>["companies"][number];
+type Data = Awaited<ReturnType<typeof listCompaniesFn>>;
+type Row = Data["companies"][number];
+
+function CompaniesSketch() {
+	const me = useMe();
+	return (
+		<Sketch
+			data={
+				{
+					brands: me.brands as Data["brands"],
+					companies: sample(rememberedRows("companies", 8), (i) => ({
+						object: "company",
+						id: `sketch-${i}`,
+						brand_id: "",
+						name: pick(i, ["Example Studio", "Northwind", "Harbor & Co"]),
+						domain: pick(i, ["example.com", "northwind.example", "harbor.example"]),
+						plan: pick(i, ["Team", "Pro"]),
+						mrr: 240,
+						seats: 12,
+						renewal_at: null,
+						website: null,
+						notes: null,
+						portal_sharing: false,
+						properties: {},
+						contacts_count: 3,
+						open_conversations: 0,
+						created_at: ago(60 * 24 * (i + 1)),
+						updated_at: ago(60),
+					})),
+				} satisfies Data
+			}
+		>
+			<CompaniesPage />
+		</Sketch>
+	);
+}
 
 const money = (mrr: number | null) =>
 	mrr == null ? "—" : `$${mrr.toLocaleString(undefined, { maximumFractionDigits: 0 })}/mo`;
 
 function CompaniesPage() {
-	const data = Route.useLoaderData();
-	const search = Route.useSearch();
-	const navigate = useNavigate({ from: Route.fullPath });
+	const { data, search: current } = usePage(Route);
+	const { search, loading } = usePendingSearch(current);
+	const navigate = Route.useNavigate();
 	const router = useRouter();
 	const me = useMe();
 	const canEdit = allows(me.active?.access, "contacts:edit");
-	const [q, setQ] = useState(search.q ?? "");
+	// A search's few rows aren't how long the list is.
+	useRememberRows("companies", loading || search.q ? undefined : data.companies.length);
 	const [creating, setCreating] = useState(false);
 	const [deleting, setDeleting] = useState<Row | null>(null);
 
@@ -74,14 +125,16 @@ function CompaniesPage() {
 		<Page>
 			<PageHeader
 				title="Companies"
-				description="B2B accounts grouped by email domain — track plan, MRR, seats, and every teammate's conversations."
+				description="The accounts you sell to, grouped by email domain: plan, MRR, seats and everyone's conversations."
 				actions={
 					<div className="flex flex-wrap items-center gap-2">
 						{data.brands.length > 1 && (
 							<BrandFilter
 								brands={data.brands}
 								value={search.brand}
-								onChange={(brand) => navigate({ search: { ...search, brand } })}
+								onChange={(brand) =>
+									navigate({ search: { ...search, brand }, replace: true })
+								}
 							/>
 						)}
 						{canEdit && (
@@ -94,45 +147,34 @@ function CompaniesPage() {
 				}
 			/>
 
-			<form
-				className="flex max-w-sm items-center gap-2"
-				onSubmit={(e) => {
-					e.preventDefault();
-					void navigate({ search: { ...search, q: q.trim() || undefined } });
-				}}
-			>
-				<div className="relative flex-1">
-					<Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
-					<Input
-						className="pl-8"
-						placeholder="Search name, domain or plan…"
-						value={q}
-						onChange={(e) => setQ(e.target.value)}
-					/>
-				</div>
-				<Button
-					type="submit"
-					variant="outline"
-					size="sm"
-				>
-					Search
-				</Button>
-			</form>
+			<SearchBox
+				className="w-full flex-none sm:max-w-sm"
+				placeholder="Search a name, domain or plan"
+				value={search.q ?? ""}
+				onChange={(q) =>
+					navigate({ search: { ...search, q: q || undefined }, replace: true })
+				}
+			/>
 
 			<TableCard>
-				{data.companies.length === 0 ? (
+				{loading ? (
+					<RowsPending rows={rememberedRows("companies", 8)} />
+				) : data.companies.length === 0 ? (
 					<Empty>
 						<EmptyHeader>
 							<EmptyMedia variant="icon">
 								<Building2 />
 							</EmptyMedia>
-							<EmptyTitle>No companies yet</EmptyTitle>
+							<EmptyTitle>
+								{search.q ? "No company matches" : "No companies yet"}
+							</EmptyTitle>
 							<EmptyDescription>
-								Add a B2B account (like acme.com) to automatically group contacts by
-								domain and show plan &amp; MRR right inside the Inbox sidebar.
+								{search.q
+									? "Try another name, domain or plan."
+									: "Add a company with its email domain, like acme.com. Its contacts are grouped under it, and the inbox shows its plan and MRR next to their conversations."}
 							</EmptyDescription>
 						</EmptyHeader>
-						{canEdit && (
+						{canEdit && !search.q && (
 							<EmptyContent>
 								<Button onClick={() => setCreating(true)}>
 									<Plus />
@@ -176,29 +218,31 @@ function CompaniesPage() {
 													params={{ id: c.id }}
 													className="block truncate font-medium outline-none after:absolute after:inset-0 focus-visible:after:rounded-sm focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset"
 												>
-													{c.name}
+													<Ph>{c.name}</Ph>
 												</Link>
 												<span className="block truncate font-mono text-xs text-muted-foreground">
-													{c.domain ?? "No domain"}
+													<Ph>{c.domain ?? "No domain"}</Ph>
 												</span>
 											</span>
 										</span>
 									</TableCell>
 									<TableCell>
 										{c.plan ? (
-											<Badge variant="secondary">{c.plan}</Badge>
+											<Badge variant="secondary">
+												<Ph>{c.plan}</Ph>
+											</Badge>
 										) : (
 											<span className="text-muted-foreground">—</span>
 										)}
 									</TableCell>
 									<TableCell className="text-right font-medium tabular-nums">
-										{money(c.mrr)}
+										<Ph>{money(c.mrr)}</Ph>
 									</TableCell>
 									<TableCell className="hidden text-right tabular-nums sm:table-cell">
-										{c.seats ?? "—"}
+										<Ph>{c.seats ?? "—"}</Ph>
 									</TableCell>
 									<TableCell className="hidden text-right tabular-nums sm:table-cell">
-										{c.contacts_count}
+										<Ph>{c.contacts_count}</Ph>
 									</TableCell>
 									<TableCell className="pr-3 text-right">
 										<RowActions

@@ -10,7 +10,7 @@ import { reportError } from "./sentry";
 import { iso } from "./time";
 
 /**
- * Automatic drafts and replies (Settings → General, "Automatic replies"): after an email or a
+ * Automatic drafts and replies (Settings → AI, "Automatic replies"): after an email or a
  * chat message came in and the inbox's rules ran, the AI writes a draft for the team, or answers
  * when the Help Center covers the question and hands the rest over with a note.
  *

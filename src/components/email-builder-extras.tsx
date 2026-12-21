@@ -295,7 +295,7 @@ export function EmailBuilderAiButton({ doc, subject }: { doc: EmailDoc; subject?
 				<div>
 					<p className="text-xs font-semibold">AI email assistant</p>
 					<p className="mt-0.5 text-[11px] text-muted-foreground">
-						Uses your organization's BYO AI key from Settings → General.
+						Uses your organization's BYO AI key from Settings → AI.
 					</p>
 				</div>
 				<div className="flex gap-2">

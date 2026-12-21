@@ -11,6 +11,7 @@ import {
 	YAxis,
 } from "recharts";
 import { type ChartConfig, ChartContainer, ChartTooltip } from "@/components/ui/chart";
+import { capRow, niceTop, rateTop } from "@/lib/chart-scale";
 import { formatDay } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
@@ -24,6 +25,15 @@ import { cn } from "@/lib/utils";
 export type Series = { key: string; label: string; color: string };
 
 type Row = { day: string } & Record<string, number | string | undefined>;
+
+/** A day as DayBars draws it: its values up to the axis's top, and the real ones beside them. */
+type Drawn = {
+	day: string;
+	real: Row;
+	/** The series cut at the top, when the day goes past it. */
+	cut: string | null;
+	[key: string]: string | number | Row | null;
+};
 
 /** What recharts hands a chart's mouse handlers. */
 type ChartState = { activeLabel?: string | number; activeTooltipIndex?: number | string | null };
@@ -280,13 +290,15 @@ function RoundedBar(props: {
 	fill?: string;
 	index?: number;
 	active: number | null;
+	/** The day goes past the axis's top: the bar is drawn torn there. */
+	cut?: boolean;
 	onEnter?: () => void;
 }) {
 	const { x = 0, y = 0, width = 0, fill, index, active } = props;
 	const height = Math.max(0, (props.height ?? 0) - 2);
 	if (height <= 0 || width <= 0) return null;
 	const r = Math.min(3, width / 2, height / 2);
-	return (
+	const bar = (
 		<rect
 			x={x}
 			y={y + 2}
@@ -299,6 +311,18 @@ function RoundedBar(props: {
 			style={{ transition: "opacity 150ms ease-out" }}
 			onMouseEnter={props.onEnter}
 		/>
+	);
+	if (!props.cut) return bar;
+	return (
+		<g>
+			{bar}
+			<path
+				d={`M${x - 1} ${y + 11}l${width + 2} -4`}
+				stroke="var(--card)"
+				strokeWidth={2.5}
+				pointerEvents="none"
+			/>
+		</g>
 	);
 }
 
@@ -313,7 +337,7 @@ export function DayBars({
 	formatAxis = compact,
 	sub,
 	reference,
-	maxDomain,
+	fraction = false,
 	footer = "Click to see these emails",
 	onPick,
 	height = 160,
@@ -325,10 +349,13 @@ export function DayBars({
 	formatAxis?: (v: number) => string;
 	/** A note beside a series' value in the tooltip ("12 of 3,400"). */
 	sub?: (row: Row, key: string) => string | undefined;
-	/** A line across the chart, like SES's review threshold. Left out when above the bars. */
+	/**
+	 * A line across the chart, like SES's review threshold. On a rate's chart (`fraction`) it's
+	 * always in view; on others it's left out when above the bars.
+	 */
 	reference?: { value: number; label: string; color: string };
-	/** The axis's top at least this high. */
-	maxDomain?: number;
+	/** Values are rates between 0 and 1: the axis is scaled around the reference (`rateTop`). */
+	fraction?: boolean;
 	footer?: string | null;
 	onPick?: (day: string, key: string | null) => void;
 	height?: number;
@@ -341,10 +368,19 @@ export function DayBars({
 		series.map((s) => [s.key, { label: s.label, color: s.color }]),
 	) satisfies ChartConfig;
 	const top = Math.max(
-		maxDomain ?? 0,
+		0,
 		...data.map((r) => series.reduce((sum, s) => sum + (Number(r[s.key]) || 0), 0)),
 	);
-	const domainTop = niceTop(top * 1.1);
+	const domainTop = fraction ? rateTop(top, reference?.value) : niceTop(top);
+	// What's drawn: a day past the top ends there. The tooltip always says the real numbers.
+	const drawn = data.map((r): Drawn => {
+		const { values, cut } = capRow(
+			series.map((s) => ({ key: s.key, value: Number(r[s.key]) || 0 })),
+			domainTop,
+		);
+		return { ...values, day: r.day, real: r, cut };
+	});
+	const anyCut = drawn.some((d) => d.cut);
 	const showReference = reference && reference.value <= domainTop;
 	return (
 		<ChartContainer
@@ -353,7 +389,7 @@ export function DayBars({
 			style={{ height }}
 		>
 			<BarChart
-				data={data}
+				data={drawn}
 				margin={{ left: 0, right: 8, top: 8, bottom: 0 }}
 				barCategoryGap={data.length > 45 ? "14%" : data.length > 14 ? "22%" : "34%"}
 				onMouseMove={(s) => setActive(indexOf(s as ChartState))}
@@ -383,12 +419,15 @@ export function DayBars({
 					tickCount={4}
 					domain={[0, domainTop]}
 					ticks={[0, domainTop / 2, domainTop]}
-					tickFormatter={formatAxis}
+					// "0.5%+": some days go past it.
+					tickFormatter={(v: number) =>
+						anyCut && v === domainTop ? `${formatAxis(v)}+` : formatAxis(v)
+					}
 				/>
 				<ChartTooltip
 					cursor={false}
 					content={({ active: on, payload }) => {
-						const row = payload?.[0]?.payload as Row | undefined;
+						const row = (payload?.[0]?.payload as Drawn | undefined)?.real;
 						if (!on || !row) return null;
 						return (
 							<TooltipCard
@@ -454,6 +493,7 @@ export function DayBars({
 							<RoundedBar
 								{...(p as Parameters<typeof RoundedBar>[0])}
 								active={active}
+								cut={(p as { payload?: Drawn }).payload?.cut === s.key}
 								onEnter={() => setHoverKey(s.key)}
 							/>
 						)}
@@ -462,14 +502,6 @@ export function DayBars({
 			</BarChart>
 		</ChartContainer>
 	);
-}
-
-/** A round axis top (1, 2, 2.5, 4 or 5 times a power of ten), so its middle tick is round too. */
-function niceTop(v: number) {
-	if (!(v > 0)) return 1;
-	const mag = 10 ** Math.floor(Math.log10(v));
-	for (const m of [1, 2, 2.5, 4, 5, 10]) if (m * mag >= v) return m * mag;
-	return 10 * mag;
 }
 
 /**

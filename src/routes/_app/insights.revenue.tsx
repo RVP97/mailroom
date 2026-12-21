@@ -24,9 +24,22 @@ import {
 } from "@/components/ui/table";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { getRevenueFn } from "@/functions/insights";
+import { daysThrough } from "@/lib/chart-scale";
 import { formatAgo, formatMoney, formatNumber, formatPercent } from "@/lib/format";
+import { useMe } from "@/lib/me";
 import { usePendingSearch } from "@/lib/pending";
-import { Ph, Sketch, SketchWhile, usePage } from "@/lib/sketch";
+import {
+	ago,
+	Ph,
+	PhBox,
+	pick,
+	rememberedRows,
+	Sketch,
+	SketchWhile,
+	sample,
+	usePage,
+	useRememberRows,
+} from "@/lib/sketch";
 
 export const Route = createFileRoute("/_app/insights/revenue")({
 	validateSearch: z.object({
@@ -43,30 +56,70 @@ export const Route = createFileRoute("/_app/insights/revenue")({
 
 type Data = Awaited<ReturnType<typeof getRevenueFn>>;
 
+/** How many rows each list has, as one number for the next skeleton (0: no purchases yet). */
+const SHAPE = "revenue:shape";
+const BASE = 21;
+const packShape = (d: Data) =>
+	[d.by_type, d.broadcasts, d.automations, d.campaigns, d.latest].reduce(
+		(n, list) => n * BASE + Math.min(list.length, BASE - 1),
+		0,
+	);
+const FIRST = [4, 5, 2, 1, 8].reduce((n, rows) => n * BASE + rows, 0);
+
 function RevenueSketch() {
+	const me = useMe();
+	const shape = rememberedRows(SHAPE, FIRST, BASE ** 5);
+	const rows = (i: number) => Math.floor(shape / BASE ** (4 - i)) % BASE;
+	const ranked = (n: number) =>
+		sample(n, (i) => ({
+			id: `sketch-${i}`,
+			name: pick(i, ["October product update", "Welcome", "A new way to plan"]),
+			total: 240,
+			purchases: 3,
+		}));
 	return (
 		<Sketch
-			data={{
-				days: 30,
-				credit_days: 7,
-				currency: "USD",
-				totals: [
-					{
+			data={
+				{
+					days: 30,
+					credit_days: 7,
+					currency: "USD",
+					totals: shape
+						? [
+								{
+									currency: "USD",
+									total: 4200,
+									purchases: 40,
+									credited: 1900,
+									credited_purchases: 18,
+								},
+							]
+						: [],
+					by_type: sample(rows(0), (i) => ({
+						type:
+							(["broadcast", "automation", "chat", "none"] as const)[i % 4] ?? "none",
+						total: 900,
+						purchases: 9,
+					})),
+					broadcasts: ranked(rows(1)),
+					automations: ranked(rows(2)),
+					campaigns: ranked(rows(3)),
+					daily: [],
+					latest: sample(rows(4), (i) => ({
+						id: `sketch-${i}`,
+						event: "purchase",
+						email: pick(i, ["ana@example.com", "luis.garcia@example.com"]),
+						contact_id: `sketch-${i}`,
+						value: 24,
 						currency: "USD",
-						total: 4200,
-						purchases: 40,
-						credited: 1900,
-						credited_purchases: 18,
-					},
-				],
-				by_type: [],
-				broadcasts: [],
-				automations: [],
-				campaigns: [],
-				daily: [],
-				latest: [],
-				brands: [],
-			}}
+						credit_type: "broadcast",
+						credit_id: `sketch-${i}`,
+						credit_name: "October product update",
+						created_at: ago(60 * 24 * (i + 1)),
+					})),
+					brands: me.brands as Data["brands"],
+				} satisfies Data
+			}
 		>
 			<Revenue />
 		</Sketch>
@@ -93,7 +146,12 @@ function Revenue() {
 	const navigate = Route.useNavigate();
 	const cur = data.currency;
 	const main = data.totals[0];
+	useRememberRows(SHAPE, pending.loading ? undefined : packShape(data));
 	const money = (n: number) => formatMoney(n, cur);
+	const came = new Map(data.daily.map((d) => [d.day, d]));
+	const daily = daysThrough([...came.keys()], new Date().toISOString().slice(0, 10)).map(
+		(day) => came.get(day) ?? { day, total: 0, credited: 0 },
+	);
 	return (
 		<Page>
 			<PageHeader
@@ -215,25 +273,29 @@ function Revenue() {
 								</p>
 							</div>
 							<div className="px-2 pt-4 pb-2 sm:px-3">
-								<DayBars
-									data={data.daily.map((d) => ({
-										day: d.day,
-										credited: d.credited,
-										rest: Math.max(
-											0,
-											Math.round((d.total - d.credited) * 100) / 100,
-										),
-									}))}
-									series={DAILY}
-									format={money}
-									footer={null}
-									height={200}
-									total={{
-										label: "Total",
-										value: (r) =>
-											money(Number(r.credited ?? 0) + Number(r.rest ?? 0)),
-									}}
-								/>
+								<PhBox>
+									<DayBars
+										data={daily.map((d) => ({
+											day: d.day,
+											credited: d.credited,
+											rest: Math.max(
+												0,
+												Math.round((d.total - d.credited) * 100) / 100,
+											),
+										}))}
+										series={DAILY}
+										format={money}
+										footer={null}
+										height={200}
+										total={{
+											label: "Total",
+											value: (r) =>
+												money(
+													Number(r.credited ?? 0) + Number(r.rest ?? 0),
+												),
+										}}
+									/>
+								</PhBox>
 							</div>
 						</Card>
 						<div className="grid gap-4 lg:grid-cols-2 [&>*]:min-w-0">
@@ -241,7 +303,7 @@ function Revenue() {
 								title="By what earned it"
 								rows={data.by_type.map((t) => ({
 									key: t.type,
-									name: TYPE_LABEL[t.type] ?? t.type,
+									name: <Ph>{TYPE_LABEL[t.type] ?? t.type}</Ph>,
 									total: t.total,
 									purchases: t.purchases,
 								}))}
@@ -314,20 +376,22 @@ function Revenue() {
 							description="The newest 20, with who bought and what gets the credit."
 						>
 							<TableCard>
-								<Table>
+								<Table className="min-w-[42rem] table-fixed">
 									<TableHeader>
 										<TableRow>
-											<TableHead>Who</TableHead>
-											<TableHead>Event</TableHead>
+											<TableHead className="w-[30%]">Who</TableHead>
+											<TableHead className="w-40">Event</TableHead>
 											<TableHead>Credit</TableHead>
-											<TableHead className="text-right">Amount</TableHead>
-											<TableHead className="text-right">When</TableHead>
+											<TableHead className="w-24 text-right">
+												Amount
+											</TableHead>
+											<TableHead className="w-20 text-right">When</TableHead>
 										</TableRow>
 									</TableHeader>
 									<TableBody>
 										{data.latest.map((l) => (
 											<TableRow key={l.id}>
-												<TableCell className="max-w-56 truncate">
+												<TableCell className="truncate">
 													<Link
 														to="/contacts/$id"
 														params={{ id: l.contact_id }}
@@ -336,19 +400,19 @@ function Revenue() {
 														<Ph>{l.email}</Ph>
 													</Link>
 												</TableCell>
-												<TableCell>
+												<TableCell className="truncate">
 													<code className="font-mono text-[13px]">
-														{l.event}
+														<Ph>{l.event}</Ph>
 													</code>
 												</TableCell>
-												<TableCell className="max-w-56 truncate text-muted-foreground">
+												<TableCell className="truncate text-muted-foreground">
 													<CreditLink l={l} />
 												</TableCell>
 												<TableCell className="text-right tabular-nums">
-													{formatMoney(l.value, l.currency)}
+													<Ph>{formatMoney(l.value, l.currency)}</Ph>
 												</TableCell>
 												<TableCell className="text-right text-muted-foreground tabular-nums">
-													{formatAgo(l.created_at)}
+													<Ph>{formatAgo(l.created_at)}</Ph>
 												</TableCell>
 											</TableRow>
 										))}
@@ -435,7 +499,7 @@ function Ranked({
 							<div className="flex items-baseline gap-3 text-sm">
 								<span className="min-w-0 flex-1 truncate">{r.name}</span>
 								<span className="shrink-0 text-xs text-muted-foreground tabular-nums">
-									{formatNumber(r.purchases)}
+									<Ph>{formatNumber(r.purchases)}</Ph>
 								</span>
 								<span className="w-24 shrink-0 text-right font-medium tabular-nums">
 									<Ph>{money(r.total)}</Ph>

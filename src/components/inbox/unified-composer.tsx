@@ -1089,7 +1089,12 @@ export function UnifiedComposer({
 											variant="outline"
 											className="mt-2.5 h-7 w-full text-xs"
 										>
-											<Link to="/settings">Set up in Settings</Link>
+											<Link
+												to="/settings"
+												search={{ tab: "ai" }}
+											>
+												Set up in Settings
+											</Link>
 										</Button>
 									</PopoverContent>
 								</Popover>

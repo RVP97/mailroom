@@ -92,7 +92,7 @@ export function OrgSwitcher({
 			<button
 				type="button"
 				onClick={show}
-				className="flex h-10 w-full items-center gap-2.5 rounded-lg px-2 text-left transition-colors hover:bg-accent data-[state=open]:bg-accent"
+				className="flex h-10 w-full items-center gap-2.5 rounded-lg px-2 text-left transition-colors hover:bg-accent data-[state=open]:bg-accent rail:justify-center rail:px-0"
 			>
 				<OrgAvatar
 					name={active?.name ?? "?"}
@@ -100,7 +100,7 @@ export function OrgSwitcher({
 					logo={active?.logo?.url}
 					background={active?.logo?.background}
 				/>
-				<span className="min-w-0 flex-1">
+				<span className="min-w-0 flex-1 rail:sr-only">
 					<span className="block truncate text-sm font-semibold leading-tight">
 						<Ph>{active?.name}</Ph>
 					</span>
@@ -110,7 +110,7 @@ export function OrgSwitcher({
 						</span>
 					)}
 				</span>
-				<ChevronsUpDown className="size-3.5 shrink-0 text-faint" />
+				<ChevronsUpDown className="size-3.5 shrink-0 text-faint rail:hidden" />
 			</button>
 		);
 

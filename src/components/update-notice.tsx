@@ -66,14 +66,14 @@ export function RepoLink({ me }: { me: Me }) {
 			title={
 				update ? `Mailroom ${update.version} is out: see what's new` : "Mailroom on GitHub"
 			}
-			className="group flex h-7 items-center gap-2 rounded-md px-2 text-xs text-faint transition-colors hover:bg-accent hover:text-muted-foreground"
+			className="group flex h-7 items-center gap-2 rounded-md px-2 text-xs text-faint transition-colors hover:bg-accent hover:text-muted-foreground rail:justify-center rail:px-0"
 		>
-			<GitHubMark className="size-3.5 shrink-0" />
-			<span className="flex-1 truncate">Mailroom {VERSION}</span>
+			<GitHubMark className={cn("size-3.5 shrink-0", update && "rail:text-brand")} />
+			<span className="flex-1 truncate rail:sr-only">Mailroom {VERSION}</span>
 			{update ? (
 				<span
 					className={cn(
-						"rounded-full px-1.5 py-px text-[11px] font-medium",
+						"rounded-full px-1.5 py-px text-[11px] font-medium rail:hidden",
 						status?.securityUpdate
 							? "bg-destructive/12 text-destructive"
 							: "bg-brand/12 text-brand",
@@ -82,7 +82,7 @@ export function RepoLink({ me }: { me: Me }) {
 					{status?.securityUpdate ? "Security" : "Update"}
 				</span>
 			) : (
-				<ArrowUpRight className="size-3 shrink-0 opacity-0 transition-opacity group-hover:opacity-100" />
+				<ArrowUpRight className="size-3 shrink-0 opacity-0 transition-opacity group-hover:opacity-100 rail:hidden" />
 			)}
 		</a>
 	);

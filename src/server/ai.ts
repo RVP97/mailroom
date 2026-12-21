@@ -180,11 +180,7 @@ export async function callLlm(
 	opts: { maxTokens?: number; temperature?: number; timeoutMs?: number } = {},
 ): Promise<string> {
 	if (!row.api_key_encrypted)
-		throw new ApiError(
-			422,
-			"ai_not_configured",
-			"Add an AI API key in Settings → General first",
-		);
+		throw new ApiError(422, "ai_not_configured", "Add an AI API key in Settings → AI first");
 	const apiKey = await decryptSecret(row.api_key_encrypted);
 	const maxTokens = opts.maxTokens ?? 700;
 	const timeoutMs = opts.timeoutMs ?? COPILOT_TIMEOUT_MS;
@@ -558,7 +554,7 @@ export async function draftReplyWithAi(
 		throw new ApiError(
 			422,
 			"ai_not_configured",
-			"Connect an AI API key in Settings → General to use Copilot",
+			"Connect an AI API key in Settings → AI to use Copilot",
 		);
 	if (!cfgRow.copilot_enabled)
 		throw new ApiError(403, "ai_disabled", "AI Copilot is turned off in Settings");
@@ -609,7 +605,7 @@ export async function summarizeConversationWithAi(actor: InboxActor, conversatio
 		throw new ApiError(
 			422,
 			"ai_not_configured",
-			"Connect an AI API key in Settings → General to use Copilot",
+			"Connect an AI API key in Settings → AI to use Copilot",
 		);
 	if (!cfgRow.copilot_enabled)
 		throw new ApiError(403, "ai_disabled", "AI Copilot is turned off in Settings");
@@ -650,7 +646,7 @@ export async function polishReplyWithAi(organizationId: string, text: string, to
 		throw new ApiError(
 			422,
 			"ai_not_configured",
-			"Connect an AI API key in Settings → General to use Copilot",
+			"Connect an AI API key in Settings → AI to use Copilot",
 		);
 	if (!cfgRow.copilot_enabled)
 		throw new ApiError(403, "ai_disabled", "AI Copilot is turned off in Settings");
@@ -691,7 +687,7 @@ export async function aiAssistEmailCopy(
 		throw new ApiError(
 			422,
 			"ai_not_configured",
-			"Configure an AI API key in Settings → General first",
+			"Configure an AI API key in Settings → AI first",
 		);
 	if (input.mode === "subjects") {
 		const raw = await callLlm(
@@ -777,7 +773,7 @@ export async function aiDraftHelpArticle(
 		throw new ApiError(
 			422,
 			"ai_not_configured",
-			"Configure an AI API key in Settings → General first",
+			"Configure an AI API key in Settings → AI first",
 		);
 	const { listArticles } = await import("./help-center");
 	const existing = (await listArticles([brandId], { status: "published" })).slice(0, 6);
@@ -841,7 +837,7 @@ export async function aiTranslateHelpArticle(
 		throw new ApiError(
 			422,
 			"ai_not_configured",
-			"Configure an AI API key in Settings → General first",
+			"Configure an AI API key in Settings → AI first",
 		);
 	const raw = await callLlm(
 		cfg,
@@ -886,7 +882,7 @@ export async function triageConversationWithAi(
 		throw new ApiError(
 			422,
 			"ai_not_configured",
-			"Connect an AI API key in Settings → General to use AI Triage",
+			"Connect an AI API key in Settings → AI to use AI Triage",
 		);
 	if (!cfgRow.copilot_enabled)
 		throw new ApiError(403, "ai_disabled", "AI Copilot is turned off in Settings");

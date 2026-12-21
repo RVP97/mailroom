@@ -6,6 +6,19 @@
 
 @custom-variant dark (&:is(.dark *));
 
+/* The sidebar as a rail of icons (src/lib/nav-state.ts): picked, or, until someone picks, in the
+   inbox when the window is under 1500px. In CSS, so the first paint is already right. */
+@custom-variant rail {
+	&:is([data-rail="on"] *) {
+		@slot;
+	}
+	@media (width < 1500px) {
+		&:is([data-rail="auto"] *) {
+			@slot;
+		}
+	}
+}
+
 /*
  * Mailroom's design tokens.
  *
@@ -124,8 +137,9 @@
 	--secondary: oklch(0.96 0.003 265);
 	--secondary-foreground: var(--foreground);
 	--muted: oklch(0.963 0.003 265);
-	--muted-foreground: oklch(0.49 0.008 265);
-	--faint: oklch(0.63 0.007 265);
+	/* Both readable (4.5:1 and up) on every surface, a visible step apart: test/contrast.test.ts. */
+	--muted-foreground: oklch(0.47 0.008 265);
+	--faint: oklch(0.535 0.007 265);
 	--accent: oklch(0.2 0.012 265 / 0.05);
 	--accent-foreground: var(--foreground);
 	--brand: oklch(0.55 0.21 263);
@@ -170,7 +184,7 @@
 	--secondary-foreground: var(--foreground);
 	--muted: oklch(0.215 0.005 270);
 	--muted-foreground: oklch(0.71 0.008 270);
-	--faint: oklch(0.53 0.008 270);
+	--faint: oklch(0.62 0.008 270);
 	--accent: oklch(1 0 0 / 0.055);
 	--accent-foreground: var(--foreground);
 	--brand: oklch(0.67 0.18 263);

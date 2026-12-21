@@ -1,5 +1,5 @@
 /**
- * The models Settings → General suggests for each AI provider. The field takes any id: these are
+ * The models Settings → AI suggests for each AI provider. The field takes any id: these are
  * only the ones known to work with how src/server/ai.ts asks (checked 2026-12-21).
  *
  * - Anthropic: https://platform.claude.com/docs/en/models/overview, and what has been retired:
