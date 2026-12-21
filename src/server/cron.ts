@@ -1,7 +1,7 @@
 import { and, eq, isNull, lt, or, sql } from "drizzle-orm";
 import { runAutomations } from "./automations";
 import { runBroadcasts } from "./broadcasts";
-import { db, schema } from "./db";
+import { batch, db, raw, schema } from "./db";
 import { awsConfigured, bodyRetentionDays, logRetentionDays, requestLogRetentionDays } from "./env";
 import { iso } from "./time";
 import { retryDueDeliveries } from "./webhooks";
@@ -16,7 +16,7 @@ import { retryDueDeliveries } from "./webhooks";
  * Every hour (minute 7): bounce and complaint alerts, domains to pause for mailing addresses that
  * don't exist (auto-pause.ts), brands whose emails take long to arrive (slow-delivery.ts), and the
  * firewall's list of throwaway domains (at 04:07 UTC, or whenever it's empty).
- * At 03:00 UTC: what's past its retention (contacts' app events too). At 04:17 UTC: each verified
+ * From 03:00 UTC, a turn a minute until it's done: what's past its retention (contacts' app events too). At 04:17 UTC: each verified
  * domain's DNS and blocklists (src/server/deliverability.ts). Every 6 hours (05:27 UTC…): Gmail
  * Postmaster Tools (postmaster.ts). Mondays at 14:37 UTC: the weekly digest (digest.ts). Every hour
  * (minute 23): newsletters' RSS feeds, whose new posts become issues (newsletters.ts).
@@ -76,7 +76,8 @@ export async function runCron(scheduledTime: number) {
 	// A newer Mailroom release that fixes a security problem: the admins are emailed once
 	// (src/server/updates.ts; GitHub is asked at most once a day).
 	if (minute === 41) jobs.push(import("./updates").then((m) => m.alertSecurityUpdate()));
-	if (at.getUTCHours() === 3 && minute === 0) jobs.push(purge(scheduledTime));
+	if (at.getUTCHours() >= PURGE_HOURS[0] && at.getUTCHours() < PURGE_HOURS[1])
+		jobs.push(purgeTurn(scheduledTime));
 	if (at.getUTCHours() === 4 && minute === 17)
 		jobs.push(import("./deliverability").then((m) => m.runDeliverabilityWatch(scheduledTime)));
 	// Automations on dates (birthdays, trials ending) and on contacts who stopped engaging: once a
@@ -164,58 +165,162 @@ export async function refreshTenants(
 	for (const r of rows) await refresh(r.id);
 }
 
-/** Deletes in chunks (a statement touching a huge number of rows goes over D1's limits). */
-async function deleteInChunks(table: string, where: string, value: string, rounds = 8, also = "") {
-	for (let i = 0; i < rounds; i++) {
+/** Rows a statement deletes at most (one touching a huge number goes over D1's limits). */
+const PER_DELETE = 2000;
+/** How long one cron run spends on cleanup: the rest of its minute is for sending. */
+const PURGE_BUDGET_MS = 15_000;
+/** The hours (UTC) the night's cleanup may run in, a turn a minute until it's done. */
+const PURGE_HOURS = [3, 9] as const;
+
+/**
+ * Deletes what's older than `value`, oldest first, until none is left or `until` comes. Whether
+ * all went. `via` names the rows through an index when the table has one that starts with
+ * something else (each webhook's, each brand's); without it they're read in the order they came.
+ */
+async function deleteOlder(
+	table: string,
+	column: string,
+	value: string,
+	until: number,
+	o: { via?: string; also?: string } = {},
+) {
+	const where = `${o.via ? `${o.via} AND ` : ""}${column} < '${value.replace(/'/g, "")}'${o.also ?? ""}`;
+	for (;;) {
+		if (Date.now() >= until) return false;
 		const res = await db.run(
 			sql.raw(
-				`DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE ${where} < '${value.replace(/'/g, "")}'${also} LIMIT 2000)`,
+				`DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE ${where}${o.via ? "" : " ORDER BY rowid"} LIMIT ${PER_DELETE})`,
 			),
 		);
-		if (!res.meta.changes || res.meta.changes < 2000) return;
+		if ((res.meta.changes ?? 0) < PER_DELETE) return true;
 	}
 }
 
-export async function purge(now: number) {
-	const { ARCHIVED_BRANDS, archiveBodies, archiveBucket, archivedBrands, archiveEmails } =
-		await import("./archive");
+/** The night's cleanup, a turn a minute: from where the last one stopped, until it's all done. */
+export async function purgeTurn(now: number) {
+	const day = iso(now).slice(0, 10);
+	// Read fresh: another isolate may have taken the last turn.
+	const row = await db
+		.select({ value: schema.appSettings.value })
+		.from(schema.appSettings)
+		.where(eq(schema.appSettings.key, "purge_progress"))
+		.get();
+	let at: { day: string; step: number | null } = { day: "", step: 0 };
+	try {
+		at = row ? JSON.parse(row.value) : at;
+	} catch {}
+	const step = at.day === day ? at.step : 0;
+	if (step === null) return null;
+	const next = await purge(now, { step });
+	const { setSetting } = await import("./settings");
+	await setSetting("purge_progress", JSON.stringify({ day, step: next }));
+	return next;
+}
+
+/**
+ * Deletes what's past its retention, step by step from `step`, for up to `budgetMs`: the step to
+ * go on from, or null when all are done. What an organization archives goes to R2 first and stays
+ * when it can't: R2 refusing, or no bucket bound (unless ARCHIVE_EMAILS=false says no archive).
+ * A step that fails is reported and left for the next night; the others still run.
+ */
+export async function purge(
+	now: number,
+	o: { step?: number; budgetMs?: number } = {},
+): Promise<number | null> {
+	const {
+		ARCHIVED_BRANDS,
+		WAITING,
+		archiveBodies,
+		archiveBucket,
+		archivedBrands,
+		archiveEmails,
+		archiveOff,
+	} = await import("./archive");
+	const until = Date.now() + (o.budgetMs ?? PURGE_BUDGET_MS);
 	const bodiesBefore = iso(now - bodyRetentionDays() * 86_400_000);
 	const logsBefore = iso(now - logRetentionDays() * 86_400_000);
-	// Organizations that turned the archive on: their rows go to R2 first (and stay when R2
-	// fails); everyone else's are only deleted.
 	const bucket = archiveBucket();
-	const notArchived = bucket ? sql`AND e.organization_id NOT IN (${archivedBrands})` : sql``;
-	const notArchivedRaw = bucket ? ` AND organization_id NOT IN (${ARCHIVED_BRANDS})` : "";
-	if (bucket)
-		await archiveBodies(bucket, bodiesBefore).catch((error) =>
-			console.error("archive: bodies not archived (kept for now)", error),
-		);
-	// Bodies of emails still waiting to go are kept whatever their age.
-	for (let i = 0; i < 25; i++) {
-		const res = await db.run(
-			sql`DELETE FROM email_bodies WHERE rowid IN (SELECT b.rowid FROM email_bodies b JOIN emails e ON e.id = b.email_id WHERE b.created_at < ${bodiesBefore} AND e.status NOT IN ('queued', 'scheduled', 'sending') ${notArchived} LIMIT 2000)`,
-		);
-		if (!res.meta.changes || res.meta.changes < 2000) break;
+	const notArchived = archiveOff()
+		? sql``
+		: sql`AND e.organization_id NOT IN (${archivedBrands})`;
+	const notArchivedRaw = archiveOff() ? "" : ` AND organization_id NOT IN (${ARCHIVED_BRANDS})`;
+
+	const steps: (() => Promise<unknown>)[] = [
+		async () => {
+			if (!bucket) {
+				if (!archiveOff() && (await db.get(sql`SELECT 1 FROM (${archivedBrands}) LIMIT 1`)))
+					console.error("archive: no R2 bucket is bound, so nothing archived is deleted");
+				return true;
+			}
+			// An email's body goes to the archive no later than the email itself does.
+			return archiveBodies(
+				bucket,
+				bodiesBefore > logsBefore ? bodiesBefore : logsBefore,
+				until,
+			);
+		},
+		// Bodies of emails still waiting to go are kept whatever their age. A body is as old as its
+		// email, whose row is quicker to read than past the body's content.
+		async () => {
+			for (;;) {
+				if (Date.now() >= until) return false;
+				const res = await db.run(
+					sql`DELETE FROM email_bodies WHERE rowid IN (SELECT b.rowid FROM email_bodies b CROSS JOIN emails e WHERE e.id = b.email_id AND e.created_at < ${bodiesBefore} AND e.status NOT IN (${sql.raw(WAITING)}) ${notArchived} ORDER BY b.rowid LIMIT ${PER_DELETE})`,
+				);
+				if ((res.meta.changes ?? 0) < PER_DELETE) return true;
+			}
+		},
+		// Inline images no email has used since the oldest body still kept.
+		() => deleteOlder("inline_images", "last_used_at", bodiesBefore, until),
+		() =>
+			deleteOlder("webhook_deliveries", "created_at", logsBefore, until, {
+				via: "webhook_id IN (SELECT id FROM webhooks)",
+			}),
+		() => (bucket ? archiveEmails(bucket, logsBefore, until) : Promise.resolve(true)),
+		// Emails with their events, by each brand's index; those still waiting to go stay.
+		async () => {
+			for (;;) {
+				if (Date.now() >= until) return false;
+				const old = await db.all<{ id: string }>(
+					sql`SELECT id FROM emails WHERE organization_id IN (SELECT id FROM organization WHERE ${archiveOff() ? sql`1` : sql`id NOT IN (${archivedBrands})`}) AND created_at < ${logsBefore} AND status NOT IN (${sql.raw(WAITING)}) LIMIT ${PER_DELETE}`,
+				);
+				if (!old.length) return true;
+				const ids = JSON.stringify(old.map((r) => r.id));
+				await batch([
+					raw(
+						"DELETE FROM email_events WHERE email_id IN (SELECT value FROM json_each(?))",
+						ids,
+					),
+					raw("DELETE FROM emails WHERE id IN (SELECT value FROM json_each(?))", ids),
+				]);
+				if (old.length < PER_DELETE) return true;
+			}
+		},
+		// Events whose email is already gone.
+		() => deleteOlder("email_events", "at", logsBefore, until, { also: notArchivedRaw }),
+		() => deleteOlder("dmarc_rows", "begin_at", logsBefore, until),
+		() => deleteOlder("dmarc_reports", "begin_at", logsBefore, until),
+		() =>
+			deleteOlder(
+				"api_requests",
+				"created_at",
+				iso(now - requestLogRetentionDays() * 86_400_000),
+				until,
+				{ via: "organization_id IN (SELECT id FROM organization)" },
+			),
+		() => import("./address-checks").then((m) => m.purgeMailDomains(now)),
+		() => import("./mailbox-checks").then((m) => m.purgeMailboxChecks(now)),
+		() => import("./inbound").then((m) => m.purgeReceived(now)),
+		() => import("./inbox-workflow").then((m) => m.purgeIdempotency(now)),
+		() => import("./contact-events").then((m) => m.purgeEvents(now)),
+	];
+	for (let i = o.step ?? 0; i < steps.length; i++) {
+		if (Date.now() >= until) return i;
+		try {
+			if ((await steps[i]?.()) === false) return i;
+		} catch (error) {
+			console.error("purge: step failed, left for the next night", i, error);
+		}
 	}
-	// Inline images no email has used since the oldest body still kept.
-	await deleteInChunks("inline_images", "last_used_at", bodiesBefore);
-	await deleteInChunks("webhook_deliveries", "created_at", logsBefore);
-	if (bucket)
-		await archiveEmails(bucket, logsBefore).catch((error) =>
-			console.error("archive: emails not archived (kept for now)", error),
-		);
-	await deleteInChunks("email_events", "at", logsBefore, 8, notArchivedRaw);
-	await deleteInChunks("emails", "created_at", logsBefore, 8, notArchivedRaw);
-	await deleteInChunks("dmarc_rows", "begin_at", logsBefore);
-	await deleteInChunks("dmarc_reports", "begin_at", logsBefore);
-	await deleteInChunks(
-		"api_requests",
-		"created_at",
-		iso(now - requestLogRetentionDays() * 86_400_000),
-	);
-	await import("./address-checks").then((m) => m.purgeMailDomains(now));
-	await import("./mailbox-checks").then((m) => m.purgeMailboxChecks(now));
-	await import("./inbound").then((m) => m.purgeReceived(now));
-	await import("./inbox-workflow").then((m) => m.purgeIdempotency(now));
-	await import("./contact-events").then((m) => m.purgeEvents(now));
+	return null;
 }

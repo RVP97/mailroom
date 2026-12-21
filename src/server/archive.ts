@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, lt, notInArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, lt, sql } from "drizzle-orm";
 import { batch, chunk, db, schema } from "./db";
 import { baseUrl, cfg } from "./env";
 import { gunzipJson } from "./gzip";
@@ -22,9 +22,12 @@ import { iso } from "./time";
 export type ArchiveKind = "emails" | "bodies" | "received" | "chats";
 export const ARCHIVE_KINDS: ArchiveKind[] = ["emails", "bodies", "received", "chats"];
 
+/** The whole deployment said no archive (ARCHIVE_EMAILS=false): retention only deletes. */
+export const archiveOff = () => cfg().ARCHIVE_EMAILS?.trim().toLowerCase() === "false";
+
 export const archiveBucket = (): R2Bucket | null => {
+	if (archiveOff()) return null;
 	const c = cfg();
-	if (c.ARCHIVE_EMAILS?.trim().toLowerCase() === "false") return null;
 	return c.ARCHIVE ?? c.INBOUND ?? null;
 };
 
@@ -109,57 +112,81 @@ const e = schema.emails;
 const ev = schema.emailEvents;
 const b = schema.emailBodies;
 
-/** Emails (with their events) created before `before`: archived, then deleted. */
-export async function archiveEmails(bucket: R2Bucket, before: string, rounds = 40) {
-	let n = 0;
-	for (let i = 0; i < rounds; i++) {
-		const rows = await db
-			.select()
-			.from(e)
-			.where(and(lt(e.created_at, before), archived(e.organization_id)))
-			.orderBy(asc(e.created_at))
-			.limit(PAGE);
-		if (!rows.length) break;
-		const ids = rows.map((r) => r.id);
-		const events: (typeof ev.$inferSelect)[] = [];
-		for (const part of chunks(ids))
-			events.push(
-				...(await db
-					.select()
-					.from(ev)
-					.where(inArray(ev.email_id, part))
-					.orderBy(asc(ev.at))),
-			);
-		const byEmail = new Map<string, typeof events>();
-		for (const x of events) byEmail.set(x.email_id, [...(byEmail.get(x.email_id) ?? []), x]);
-		await store(
-			bucket,
-			"emails",
-			rows.map(({ locked_until: _l, request_hash: _h, ...r }) => ({
-				...r,
-				events: (byEmail.get(r.id) ?? []).map(
-					({ email_id: _e, organization_id: _o, ...x }) => x,
-				),
-			})),
-			(r) => r.organization_id,
-			(r) => r.created_at,
-		);
-		await batch(
-			chunks(ids).flatMap((part) => [
-				db.delete(ev).where(inArray(ev.email_id, part)),
-				db.delete(e).where(inArray(e.id, part)),
-			]),
-		);
-		n += rows.length;
-		if (rows.length < PAGE) break;
-	}
-	return n;
+/** Statuses of an email still to go: retention never takes those, whatever their age. */
+export const WAITING = "'queued', 'scheduled', 'sending'";
+
+/** Every brand whose organization keeps an archive. */
+const allArchivedBrands = async () =>
+	(await db.all<{ id: string }>(sql`SELECT organization_id AS id FROM (${archivedBrands})`)).map(
+		(r) => r.id,
+	);
+
+/**
+ * Emails (with their events) created before `before`: archived, then deleted, brand by brand and
+ * oldest first (straight from the index), until none is left or `until` comes. Whether all were.
+ * One whose body is still here waits for archiveBodies: deleting the email would take it along.
+ */
+export async function archiveEmails(bucket: R2Bucket, before: string, until: number) {
+	for (const brand of await allArchivedBrands())
+		for (;;) {
+			if (Date.now() >= until) return false;
+			const rows = await db
+				.select()
+				.from(e)
+				.where(
+					and(
+						eq(e.organization_id, brand),
+						lt(e.created_at, before),
+						sql`${e.status} NOT IN (${sql.raw(WAITING)})`,
+						sql`NOT EXISTS (SELECT 1 FROM email_bodies AS kept WHERE kept.email_id = ${e.id})`,
+					),
+				)
+				.orderBy(asc(e.created_at))
+				.limit(PAGE);
+			if (!rows.length) break;
+			await archiveEmailPage(bucket, rows);
+			if (rows.length < PAGE) break;
+		}
+	return true;
 }
 
-/** What emails said, past body retention (not of emails still waiting to go). */
-export async function archiveBodies(bucket: R2Bucket, before: string, rounds = 40) {
-	let n = 0;
-	for (let i = 0; i < rounds; i++) {
+async function archiveEmailPage(bucket: R2Bucket, rows: (typeof e.$inferSelect)[]) {
+	const ids = rows.map((r) => r.id);
+	const events: (typeof ev.$inferSelect)[] = [];
+	for (const part of chunks(ids))
+		events.push(
+			...(await db.select().from(ev).where(inArray(ev.email_id, part)).orderBy(asc(ev.at))),
+		);
+	const byEmail = new Map<string, typeof events>();
+	for (const x of events) byEmail.set(x.email_id, [...(byEmail.get(x.email_id) ?? []), x]);
+	await store(
+		bucket,
+		"emails",
+		rows.map(({ locked_until: _l, request_hash: _h, ...r }) => ({
+			...r,
+			events: (byEmail.get(r.id) ?? []).map(
+				({ email_id: _e, organization_id: _o, ...x }) => x,
+			),
+		})),
+		(r) => r.organization_id,
+		(r) => r.created_at,
+	);
+	await batch(
+		chunks(ids).flatMap((part) => [
+			db.delete(ev).where(inArray(ev.email_id, part)),
+			db.delete(e).where(inArray(e.id, part)),
+		]),
+	);
+}
+
+/**
+ * What emails said, past body retention (not of emails still waiting to go), until none is left
+ * or `until` comes. Whether all were. A body is as old as its email; it's read in the order they
+ * came, so the oldest are found first.
+ */
+export async function archiveBodies(bucket: R2Bucket, before: string, until: number) {
+	for (;;) {
+		if (Date.now() >= until) return false;
 		const rows = await db
 			.select({
 				id: b.email_id,
@@ -170,17 +197,18 @@ export async function archiveBodies(bucket: R2Bucket, before: string, rounds = 4
 				created_at: b.created_at,
 			})
 			.from(b)
-			.innerJoin(e, eq(e.id, b.email_id))
+			.crossJoin(e)
 			.where(
 				and(
-					lt(b.created_at, before),
+					eq(e.id, b.email_id),
+					lt(e.created_at, before),
 					archived(e.organization_id),
-					notInArray(e.status, ["queued", "scheduled", "sending"]),
+					sql`${e.status} NOT IN (${sql.raw(WAITING)})`,
 				),
 			)
-			.orderBy(asc(b.created_at))
+			.orderBy(sql`${b}.rowid`)
 			.limit(100);
-		if (!rows.length) break;
+		if (!rows.length) return true;
 		const out = [];
 		for (const r of rows) {
 			const content = await gunzipJson<Record<string, unknown>>(r.content).catch(() => ({
@@ -206,10 +234,8 @@ export async function archiveBodies(bucket: R2Bucket, before: string, rounds = 4
 				db.delete(b).where(inArray(b.email_id, part)),
 			),
 		);
-		n += rows.length;
-		if (rows.length < 100) break;
+		if (rows.length < 100) return true;
 	}
-	return n;
 }
 
 type Received = typeof schema.receivedEmails.$inferSelect;
