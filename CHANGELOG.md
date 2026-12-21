@@ -4,8 +4,47 @@ All notable changes to Mailroom are documented here.
 
 ## [Unreleased]
 
+### Before you update
+- **Portal ticket sharing is now off** until you turn it on, per company and per person (Companies › a company). Customers who saw their colleagues' tickets won't until you do.
+- **Stripe's webhook** needs `checkout.session.completed`, `customer.*`, `customer.subscription.*` and `invoice.payment_*` for trials, cancellations and MRR to stay right.
+- **Resend and Postmark**: add the webhook shown in Settings › Sending, or their deliveries, bounces and complaints don't reach Mailroom.
+- A full-access API key can now read a webhook's signing secret (`GET /api/webhooks/:id`), as in Resend.
+
+### Added
+- **Drafts save themselves**: broadcasts and templates save as you write, ask before you leave with unsaved words, and name who changed them when two people edit at once (`if_updated_at` in the API and MCP).
+- **Public developer docs** at `/developers`: ten guides and a reference made from the OpenAPI spec, which now covers every route. CI fails when they stop matching the code.
+- **Test API keys** (`mr_test_…`), whose emails reach nobody but still call your webhooks.
+- **A typed SDK** made from the spec, ready to publish.
+- **Undo** for resolving, snoozing and assigning a conversation; the reply's due time comes back too. Keys: X selects, Shift+J/K extends, E resolves.
+- **"Test connection"** and known models in Settings › AI (MCP `test_ai_connection`).
+- Failed WhatsApp and Telegram replies say why, with "Send again" (MCP `retry_chat_delivery`).
+- Conditional blocks, undo by pause and by block, and every block from the keyboard in the email editor.
+
 ### Changed
+- **The menu has five groups** and folds to icons (⌘B). **Today** shows only what needs you, most urgent first. Settings has AI and Integrations sections.
+- **The inbox gives the conversation the most room**, and live events update only the rows they touch.
+- **Other mail goes before broadcasts**, which keep a share of the queue, and up to 50,000 contacts a minute are queued.
+- Unsubscribes and suppressions are checked again right before each email goes.
+- Automation emails count toward the frequency cap (and still always go).
+- Automatic AI replies wait for the inbox's rules, stay quiet when a person has the conversation or replied within 24 hours, stop after five in a row, and hand over with a note when they fail. The default Anthropic model is `claude-sonnet-5-6`; saved settings move to it.
+- Resend's own Node SDK works for contacts, segments, webhooks and paging, not only sends.
+- Portal sign-in links ask for a click, so mail scanners can't use them up.
+- Rate charts keep SES's limit in view, Revenue shows days with no purchases, Companies searches as you type, and faint text meets 4.5:1 contrast.
 - Sign-up forms limit confirmation emails to one per address per form every 24 hours. API sign-ups also have a separate hourly limit per form, configurable with `SIGNUP_API_PER_HOUR` (default 60). Sites can forward the visitor's Turnstile token and IP for verification and rate limiting. (#10 and #11, thanks @fortunto2)
+
+### Fixed
+- Conditional blocks work on every send, not only broadcasts: automations, API and MCP template sends, tests and web versions.
+- Resend and Postmark sends keep their attachments and tags, and a retry first checks whether the email already went.
+- Buttons and widths in Outlook on Windows; importing HTML or MJML keeps every word and lists what it can't convert.
+- Cleanup keeps up with large volumes and never deletes an email that isn't archived yet.
+- A webhook delivery is saved together with its event, so none is lost between the two.
+- One Stripe payment counts once in Revenue; old or repeated webhooks are ignored; Polar's older secrets verify; Slack thread replies reach their conversation.
+- Opening the inbox no longer marks preloaded conversations as read.
+- "Done" in the API key dialog clears the key and refreshes the list.
+
+### Security
+- Linking, listing and removing an issue needs access to the conversation it's on.
+- AI actions get a customer's email or id only when it's verified (a signed chat identity, or mail that passes DMARC). Customer text is escaped, internal notes stay out of automatic replies, and a display name can't pose as an address.
 
 ## [3.1.0] - 2026-12-12
 

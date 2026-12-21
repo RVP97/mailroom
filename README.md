@@ -21,11 +21,11 @@ Built by [Rodrigo Valle](https://github.com/RVP97), for the love of it.
 
 ## Highlights
 
-- **Resend-compatible sending API + OpenAPI 3.1 + zero-dep TypeScript & React SDKs**: Resend's SDKs work by changing their base URL, or use the built-in `sdk/index.ts` API client, `sdk/react.tsx` (`<MailroomChat />`), and live `/api/openapi.json` spec. Includes `mailroom dev` local sandbox server for offline email testing.
-- **Pluggable sending transports**: Amazon SES by default ($0.10 / 1,000 emails), or plug in a Resend or Postmark API key per brand to start sending in 2 minutes while waiting for SES production access.
+- **Resend-compatible sending API + OpenAPI 3.1 + zero-dep TypeScript & React SDKs**: Resend's SDKs work by changing their base URL, or use the built-in, typed `sdk/index.ts` API client and `sdk/react.tsx` (`<MailroomChat />`). Public docs at `/developers`, with a reference made from the live `/api/openapi.json` spec, which covers every route. Includes `mailroom dev` local sandbox server for offline email testing.
+- **Pluggable sending transports**: Amazon SES by default ($0.10 / 1,000 emails), or plug in a Resend or Postmark API key per brand to start sending in 2 minutes while waiting for SES production access. Add the webhook shown in Settings › Sending (Resend's signing secret, or a password in Postmark's URL) and deliveries, bounces and complaints come back too.
 - **Newsletters, broadcasts & public changelog**: visual editor, A/B subject tests, local-time sends, public archive with RSS, standalone `/changelog/<slug>` page + RSS feed + emoji reactions, and a "What's new" tab inside the website chat widget.
 - **Automations + native Stripe / Polar / Lemon Squeezy sync**: visual canvas with triggers, waits, if/else branches, goal/exit events, SSRF-guarded custom HTTP webhook steps (`POST`/`PUT`, headers, JSON templates), and SaaS blueprints (dunning, trial-ending, win-back) powered by HMAC-verified billing webhooks that auto-sync Contacts and B2B Companies.
-- **Intercom-style omnichannel shared inbox + BYO AI Agent 2.0**: installable PWA with 3-pane inbox for email, live website chat (with live visitor session & page trail), **WhatsApp Business Cloud API**, and **Telegram Bot**, desktop notifications, snooze, collision detection, SLA timers, macros, multi-language Help Center, **B2B Customer Support Portal (`/portal/<slug>`)**, **Public Status Page (`/status/<slug>`)** with live chat outage banners, B2B **Companies / Accounts** (plan, MRR, seats, auto-grouped by domain), **GitHub / Linear issue sync** (auto-reopens conversations when issues close), **two-way Slack replies**, and BYO AI (OpenAI, Anthropic, Gemini, OpenRouter, Ollama) with **docs/sitemap knowledge crawling**, **custom HTTP actions**, auto-triage, drafting, tone polish, summaries, auto-responder, and AI deflection/savings reports.
+- **Intercom-style omnichannel shared inbox + BYO AI Agent 2.0**: installable PWA with 3-pane inbox for email, live website chat (with live visitor session & page trail), **WhatsApp Business Cloud API** (beta), and **Telegram Bot** (beta), desktop notifications, snooze, collision detection, SLA timers, macros, multi-language Help Center, **B2B Customer Support Portal (`/portal/<slug>`)** (beta), **Public Status Page (`/status/<slug>`)** (beta) with live chat outage banners, B2B **Companies / Accounts** (plan, MRR, seats, auto-grouped by domain), **GitHub / Linear issue sync** (auto-reopens conversations when issues close), **two-way Slack replies**, and BYO AI (OpenAI, Anthropic, Gemini, OpenRouter, Ollama) with **docs/sitemap knowledge crawling**, **custom HTTP actions**, auto-triage, drafting, tone polish, summaries, auto-responder, and AI deflection/savings reports.
 - **One-click migration importers**: paste or upload CSV/JSON exports from Mailchimp, Beehiiv, Loops, Resend, Intercom, or Zendesk to import contacts, auto-create B2B companies, and migrate Help Center articles.
 - **Deliverability watch & automated domain warm-up**: DNS and blocklist checks, automated exponential domain warm-up ramps with bounce-rate safety holds, bounce and complaint limits under SES's review levels, Gmail Postmaster data, and time to inbox per provider.
 - **Many businesses, one install**: each organization is its own SES tenant, so one brand's complaints never pause another's sending.
@@ -83,6 +83,8 @@ An organization that should be fully apart can optionally use its own SES accoun
   that's a program or macro document, isn't what its name says, is a zip bomb, an XML or SVG with
   a DOCTYPE or an image of over 100 million pixels is refused (422 `attachment_refused`); other
   kinds (.ics, .html…) pass. It isn't a virus scanner.
+- **Test API keys** (`mr_test_…`): emails sent with one go through every check, reach nobody and
+  still call your webhooks, with `test: true`. They show in the API, the logs and the webhooks.
 - **Logs and timelines** for every email (sent, delivered, opened, clicked, bounced, complained),
   from SES's events through SNS, each one **signature-checked**.
 - **Open and click tracking on your own domain**: Mailroom rewrites links itself and serves them
@@ -127,6 +129,7 @@ An organization that should be fully apart can optionally use its own SES accoun
   raw HTML), write in place with personalization, and set palettes, fonts and layout. It renders
   table-based HTML that stacks on phones; images upload to R2 and are served at `/media/…`. The
   design is kept as JSON (`design` on broadcasts and templates) and the `html` is made from it.
+  It works from the keyboard. Drafts save themselves, and say who when someone else changed them.
 - **A/B tests, local-time sends and resends** for broadcasts: test two or three subject lines on
   10–50% of the segment, and after the wait the one with the most opens (or clicks) goes to the
   rest; send at 9:00 in each contact's own time zone (learned from where they open and click);
@@ -560,6 +563,11 @@ SES events are on its page.
 
 ## Configuration
 
+In the dashboard: AI keys and automatic replies are in **Settings › AI** (with "Test connection");
+Slack, WhatsApp, Telegram, billing and issue sync are in **Settings › Integrations**. Stripe's
+webhook needs `checkout.session.completed`, `customer.*`, `customer.subscription.*` and
+`invoice.payment_*`.
+
 Vars live in `wrangler.jsonc` (or `MAILROOM_WRANGLER_CONFIG`); secrets are set with
 `wrangler secret put` (or in the dashboard, **Settings › Variables and secrets**).
 
@@ -692,7 +700,7 @@ curl https://<your url>/api/emails \
 | GET | `/api/emails/receiving/:id/attachments[/:attachment_id]` | A received email's attachments, each with a `download_url` that works for an hour. |
 | GET | `/api/emails`, `/api/emails/:id` | List (status, day, domain, provider, search, cursor) and one email with its events. Statuses keep failed (never reached a server), soft_bounced (server gave up, address fine), bounced (hard, suppressed) and suppressed apart; `not_delivered` finds all four. |
 | GET / POST / PATCH / DELETE | `/api/templates[/:id]`, `POST /api/templates/:id/publish`, `POST /api/templates/:id/duplicate` | Templates, as Resend's: `html` with `{{{VARIABLES}}}`, optional `alias`, `from`, `subject`, `reply_to`, `text` and `variables` (`key`, `type` string or number, `fallback_value`). Edits change the draft; sends use what was last published. Send one with `template: { id, variables }` (id or alias) instead of `html` and `text`. |
-| GET / POST / PATCH / DELETE | `/api/broadcasts[/:id]`, `POST /api/broadcasts/:id/send`, `POST /api/broadcasts/:id/cancel` | Broadcasts as Resend's: a draft with `segment_id` (or `audience_id`), `from`, `subject`, `html` (or a `design` from the visual editor, which makes the `html`) or `template: { id, variables }`, optional `topic_id`, `preview_text`, `reply_to`, `text`. `send` takes `scheduled_at` (ISO 8601, up to 30 days), or `local_time` (`2026-11-10T09:00`, in each contact's time zone), and `ab_test: { subjects, metric: "opens" \| "clicks", size, wait_minutes }`. `POST /api/broadcasts/:id/resend` makes a draft for those who didn't open it (`subject`). The cron queues 1,000 contacts a minute per broadcast and the Dispatcher sends them at the account's rate; content is rendered per contact when it goes, not stored per email. |
+| GET / POST / PATCH / DELETE | `/api/broadcasts[/:id]`, `POST /api/broadcasts/:id/send`, `POST /api/broadcasts/:id/cancel` | Broadcasts as Resend's: a draft with `segment_id` (or `audience_id`), `from`, `subject`, `html` (or a `design` from the visual editor, which makes the `html`) or `template: { id, variables }`, optional `topic_id`, `preview_text`, `reply_to`, `text`. `send` takes `scheduled_at` (ISO 8601, up to 30 days), or `local_time` (`2026-11-10T09:00`, in each contact's time zone), and `ab_test: { subjects, metric: "opens" \| "clicks", size, wait_minutes }`. `POST /api/broadcasts/:id/resend` makes a draft for those who didn't open it (`subject`). The cron queues up to 50,000 contacts a minute and the Dispatcher sends them at the account's rate; content is rendered per contact when it goes, not stored per email. |
 | POST | `/api/events` | An event about a contact: `event`, `email` (added as a contact if new) or `contact_id`, and `data` (as `{{{event.<key>}}}` in emails). Active automations triggered by it start. With `value` and `currency` (or `data.value`/`revenue`/`total` and `data.currency`) it's a purchase, credited to the last broadcast or automation email the person opened or clicked, or website chat they wrote in, within 7 days. |
 | GET / POST / PATCH / DELETE | `/api/automations[/:id]`, `GET /api/automations/:id/runs` | Automations: `name`, `trigger` (`{ type: "contact.created", segment_id? }`, `{ type: "segment.joined", segment_id }`, `{ type: "event", event }`, `{ type: "email.opened", broadcast_id? }` or `{ type: "email.clicked", broadcast_id?, link? }`), `steps` (`{ type: "wait", minutes/hours/days }`, `{ type: "send", template_id, subject?, from? }`, `{ type: "segment", action: "add"/"remove", segment_id }`, `{ type: "property", key, value }`, `{ type: "condition", segment_id \| property + equals \| engaged: "opened"/"clicked", no? }`: the steps after a condition are its yes path, `no` its no path), `status` (`draft`, `active`, `paused`), `reentry`. |
 | GET / POST / PATCH / DELETE | `/api/contacts[/:id]`, `/api/segments[/:id]`, `/api/topics[/:id]`, `/api/contact-properties[/:id]` | Contacts as Resend's (per brand: `?brand=` or body `brand`): `POST /contacts` adds or updates by address (`first_name`, `last_name`, `unsubscribed`, `properties`, `segments`, `topics`); `/contacts/:id/segments/:segment_id` and `PATCH /contacts/:id/topics` change membership and choices. `/audiences` and `/audiences/:id/contacts` answer Resend's older names. |
@@ -1087,8 +1095,9 @@ An organization can keep what retention deletes instead of losing it. Turn it on
 Archive (it's off by default). From then on, its bodies (after `BODY_RETENTION_DAYS`), emails with
 their events (after `LOG_RETENTION_DAYS`) and received emails (after `INBOUND_RETENTION_DAYS`) go to
 R2 first, as gzip NDJSON by brand and day under `archive/<brand>/<emails|bodies|received>/<day>/`,
-with each received message's `.eml` beside it. Rows are deleted only once R2 stored them. It uses an
-`ARCHIVE` R2 binding when there is one, else `INBOUND`; `ARCHIVE_EMAILS=false` turns it off for the
+with each received message's `.eml` beside it. Rows are deleted only once R2 stored them; without a
+bucket, rows waiting for the archive are kept. It uses an `ARCHIVE` R2 binding when there is one,
+else `INBOUND`; `ARCHIVE_EMAILS=false` turns it off for the
 whole deployment. The files are listed in Settings › Archive and at `GET /api/archive` (`kind`,
 `cursor`), and downloaded with `GET /api/archive/file?key=…`. R2 costs about $0.015 a GB a month
 with nothing to read it out.
