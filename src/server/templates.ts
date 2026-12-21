@@ -6,6 +6,7 @@ import { bareAddress } from "./aws/mime";
 import { htmlFor, personAt } from "./block-conditions";
 import { db, schema } from "./db";
 import type { TemplateContent, TemplateVariable } from "./db/schema";
+import { conflictOf, sameOr } from "./edit-conflicts";
 import { ApiError, notFound, validation } from "./errors";
 import { publicUrl } from "./public-host";
 import type { parseSend } from "./send";
@@ -88,6 +89,8 @@ export const templateInput = z.object({
 	variables: z.array(variable).max(MAX_VARIABLES).optional(),
 	/** Blocks from the visual editor (src/lib/email-doc.ts): html is made from them. */
 	design: z.unknown().nullish(),
+	/** Change it only if its updated_at is still this one (else 409 edit_conflict). */
+	if_updated_at: z.string().max(40).nullish(),
 });
 type Input = z.input<typeof templateInput>;
 
@@ -250,28 +253,47 @@ export async function updateTemplate(
 		{ ...v, name: v.name ?? t.name, html: v.html ?? t.draft.html },
 		t.draft,
 	);
+	const set = {
+		name: v.name ?? t.name,
+		alias: v.alias === undefined ? t.alias : (v.alias ?? null),
+		draft,
+	};
+	const base = v.if_updated_at;
 	const [row] = await db
 		.update(tt)
-		.set({
-			name: v.name ?? t.name,
-			alias: v.alias === undefined ? t.alias : (v.alias ?? null),
-			draft,
-			updated_at: iso(o.now),
-		})
-		.where(eq(tt.id, t.id))
+		.set({ ...set, updated_at: iso(o.now) })
+		.where(and(eq(tt.id, t.id), base ? eq(tt.updated_at, base) : undefined))
 		.returning();
-	return row as TemplateRow;
+	if (!row)
+		return sameOr(
+			organizationId,
+			{ type: "template", id: t.id },
+			await getTemplate(organizationId, t.id),
+			set,
+		);
+	return row;
 }
 
-/** What the draft says becomes what sends use. */
-export async function publishTemplate(organizationId: string, ref: string, now = Date.now()) {
+/**
+ * What the draft says becomes what sends use. With `seen` (its updated_at), only the draft as it
+ * was then: someone else's save in between isn't published by a person who never saw it.
+ */
+export async function publishTemplate(
+	organizationId: string,
+	ref: string,
+	now = Date.now(),
+	seen?: string,
+) {
 	const t = await getTemplate(organizationId, ref);
+	const conflict = () => conflictOf(organizationId, { type: "template", id: t.id }, t.updated_at);
+	if (seen && t.updated_at !== seen) throw await conflict();
 	const [row] = await db
 		.update(tt)
 		.set({ published: t.draft, published_at: iso(now), updated_at: iso(now) })
-		.where(eq(tt.id, t.id))
+		.where(and(eq(tt.id, t.id), seen ? eq(tt.updated_at, seen) : undefined))
 		.returning();
-	return row as TemplateRow;
+	if (!row) throw await conflict();
+	return row;
 }
 
 /** A copy, as a draft («Name (copy)», no alias). */

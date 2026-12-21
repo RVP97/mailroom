@@ -81,6 +81,8 @@ export const broadcastInput = z.object({
 		.nullish(),
 	/** Send (or schedule) right away instead of keeping a draft. */
 	send: z.boolean().optional(),
+	/** Change it only if its updated_at is still this one (else 409 edit_conflict). */
+	if_updated_at: z.string().max(40).nullish(),
 });
 
 export const broadcastView = (x: Broadcast) => ({
@@ -347,13 +349,22 @@ export async function updateBroadcast(
 		throw new ApiError(409, "not_draft", "Only a draft broadcast can be changed");
 	const v = broadcastInput.partial().parse(raw ?? {});
 	const fields = await fieldsOf(organizationId, brand, v);
-	// Only while it's still a draft: a send or schedule in between wins.
+	// Only while it's still a draft: a send or schedule in between wins. And only over the version
+	// the change was made on, when it says which.
+	const base = v.if_updated_at;
 	const [row] = await db
 		.update(b)
 		.set({ ...fields, updated_at: iso(now), ...(by ? { updated_by: by } : {}) })
-		.where(and(eq(b.id, id), eq(b.status, "draft")))
+		.where(and(eq(b.id, id), eq(b.status, "draft"), base ? eq(b.updated_at, base) : undefined))
 		.returning();
-	if (!row) throw new ApiError(409, "not_draft", "Only a draft broadcast can be changed");
+	if (!row) {
+		const is = await getBroadcast(brand, id);
+		if (base && is.status === "draft") {
+			const { sameOr } = await import("./edit-conflicts");
+			return sameOr(organizationId, { type: "broadcast", id }, is, fields);
+		}
+		throw new ApiError(409, "not_draft", "Only a draft broadcast can be changed");
+	}
 	const saved = row as Broadcast;
 	// An approval holds for what was approved: a change to what people get asks again.
 	const { contentHash } = await import("./reviews");

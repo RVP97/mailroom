@@ -15,7 +15,7 @@ import {
 } from "@/server/templates";
 import { sendTemplateTest } from "@/server/test-sends";
 import { recordVersion, snapshotOf } from "@/server/versions";
-import { call } from "./call";
+import { call, saving } from "./call";
 
 /** The Templates pages. */
 
@@ -115,10 +115,21 @@ export const createTemplateFn = createServerFn({ method: "POST" })
 
 export const saveTemplateFn = createServerFn({ method: "POST" })
 	.middleware([can("templates:edit")])
-	.validator(z.object({ id: z.string(), fields, publish: z.boolean().optional() }))
+	.validator(
+		z.object({
+			id: z.string(),
+			fields,
+			publish: z.boolean().optional(),
+			/** The updated_at of the version it was edited from. */
+			seen: z.string().optional(),
+		}),
+	)
 	.handler(({ data, context }) =>
-		call(async () => {
-			let t = await updateTemplate(context.organizationId, data.id, fromForm(data.fields));
+		saving(context.userId, async () => {
+			let t = await updateTemplate(context.organizationId, data.id, {
+				...fromForm(data.fields),
+				if_updated_at: data.seen,
+			});
 			await recordVersion({
 				organizationId: context.organizationId,
 				type: "template",
@@ -126,7 +137,9 @@ export const saveTemplateFn = createServerFn({ method: "POST" })
 				userId: context.userId,
 				snapshot: snapshotOf({ ...t.draft, design: t.draft.design ?? null }),
 			});
-			if (data.publish) t = await publishTemplate(context.organizationId, t.id);
+			// What this person just saved, not a colleague's save that landed in between.
+			if (data.publish)
+				t = await publishTemplate(context.organizationId, t.id, Date.now(), t.updated_at);
 			await logActivity({
 				organizationId: context.organizationId,
 				userId: context.userId,
