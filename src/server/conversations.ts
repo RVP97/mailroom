@@ -401,6 +401,8 @@ export interface ConversationFilter {
 	held?: boolean | null;
 	/** In the subject or the contact. */
 	search?: string | null;
+	/** Only these, when they match the rest (at most 50: D1's parameter limit). */
+	ids?: string[] | null;
 	/** Cursor: the last id of the previous page. */
 	after?: string | null;
 	limit?: number;
@@ -412,6 +414,7 @@ export async function listConversations(actor: InboxActor, f: ConversationFilter
 	const limit = Math.min(Math.max(f.limit ?? 25, 1), 100);
 	const at = iso(f.now ?? Date.now());
 	const conds = [visible(actor)];
+	if (f.ids) conds.push(inArray(c.id, f.ids.slice(0, 50)));
 	if (f.inbox === "none") {
 		if (actor.inboxIds) return { has_more: false, data: [] };
 		conds.push(isNull(c.inbox_id));

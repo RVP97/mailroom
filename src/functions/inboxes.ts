@@ -69,23 +69,23 @@ const lite = (i: typeof schema.inboxes.$inferSelect) => ({
 
 // ── Conversations ──────────────────────────────────────────────────────────
 
+const listFilter = z.object({
+	brand: z.string().nullish(),
+	inbox: z.string().nullish(),
+	status: z.enum(["open", "snoozed", "resolved", "all"]).nullish(),
+	unread: z.boolean().nullish(),
+	assignee: z.string().max(80).nullish(),
+	tag: z.string().max(40).nullish(),
+	priority: z.enum(PRIORITIES).nullish(),
+	sla: z.enum(["due", "breached"]).nullish(),
+	held: z.boolean().nullish(),
+	search: z.string().max(200).nullish(),
+	after: z.string().nullish(),
+});
+
 export const listConversationsFn = createServerFn({ method: "GET" })
 	.middleware([orgMiddleware])
-	.validator(
-		z.object({
-			brand: z.string().nullish(),
-			inbox: z.string().nullish(),
-			status: z.enum(["open", "snoozed", "resolved", "all"]).nullish(),
-			unread: z.boolean().nullish(),
-			assignee: z.string().max(80).nullish(),
-			tag: z.string().max(40).nullish(),
-			priority: z.enum(PRIORITIES).nullish(),
-			sla: z.enum(["due", "breached"]).nullish(),
-			held: z.boolean().nullish(),
-			search: z.string().max(200).nullish(),
-			after: z.string().nullish(),
-		}),
-	)
+	.validator(listFilter)
 	.handler(({ data, context }) =>
 		call(async () => {
 			const { scope, brands } = await viewScope(context.organizationId, data.brand);
@@ -132,6 +132,26 @@ export const listConversationsFn = createServerFn({ method: "GET" })
 		}),
 	);
 
+/**
+ * Some rows of a list already on screen, as they are now: the ones a live event names. An id that
+ * isn't answered no longer matches the list's filters. With the views' counts.
+ */
+export const conversationRowsFn = createServerFn({ method: "GET" })
+	.middleware([orgMiddleware])
+	.validator(listFilter.extend({ ids: z.array(z.string()).min(1).max(20) }))
+	.handler(({ data: { brand, ...filter }, context }) =>
+		call(async () => {
+			const { scope } = await viewScope(context.organizationId, brand);
+			const person = await personOf(context);
+			const actor = typeof scope === "string" ? { ...person, brands: [scope] } : person;
+			const [page, views] = await Promise.all([
+				listConversations(actor, { ...filter, status: filter.status ?? "open" }),
+				queueCounts(actor, filter.inbox),
+			]);
+			return { data: page.data, views };
+		}),
+	);
+
 /** How many are in each of the Received page's views (open ones). */
 async function queueCounts(actor: Awaited<ReturnType<typeof personOf>>, inbox?: string | null) {
 	const c = schema.conversations;
@@ -171,7 +191,8 @@ async function queueCounts(actor: Awaited<ReturnType<typeof personOf>>, inbox?: 
 
 export const getConversationFn = createServerFn({ method: "GET" })
 	.middleware([orgMiddleware])
-	.validator(z.object({ id: z.string() }))
+	/** `peek`: loaded ahead of being opened, so it stays unread until it is. */
+	.validator(z.object({ id: z.string(), peek: z.boolean().optional() }))
 	.handler(({ data, context }) =>
 		call(async () => {
 			const actor = await personOf(context);
@@ -213,7 +234,11 @@ export const getConversationFn = createServerFn({ method: "GET" })
 				articles,
 				aiRow,
 			] = await Promise.all([
-				getConversation(actor, id, { html: true, markRead: true, prefetched: exists }),
+				getConversation(actor, id, {
+					html: true,
+					markRead: !data.peek,
+					prefetched: exists,
+				}),
 				inboxPromise,
 				viewScope(context.organizationId).then((v) => v.brands),
 				isChatLike ? Promise.resolve([]) : inboxActivity({ conversationId: id, limit: 50 }),
