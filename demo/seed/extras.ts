@@ -12,6 +12,7 @@ import { upsertContact } from "@/server/contacts";
 import { db, schema } from "@/server/db";
 import { checkDomainHealth } from "@/server/deliverability";
 import { parseAggregateReport, storeReport } from "@/server/dmarc-reports";
+import { memberActor } from "@/server/inboxes";
 import { linkConversationIssue } from "@/server/issue-links";
 import { saveKit, saveSection } from "@/server/library";
 import { setOrgLogo } from "@/server/org-logos";
@@ -409,10 +410,19 @@ export async function extras(ctx: Ctx) {
 		)
 		.limit(2);
 	const [firstConv, secondConv] = openConvs;
+	const teammate = (userId: string, name: string) =>
+		memberActor({
+			organizationId: ORG,
+			brands: [ORG],
+			userId,
+			name,
+			canReply: true,
+			masked: false,
+		});
 	if (firstConv) {
 		await step(ctx.ago(2, 11), () =>
 			linkConversationIssue(
-				ORG,
+				teammate("user_leo", "Leo"),
 				firstConv.id,
 				{
 					url: "https://github.com/acme/platform/issues/418",
@@ -425,7 +435,7 @@ export async function extras(ctx: Ctx) {
 	if (secondConv) {
 		await step(ctx.ago(1, 14), () =>
 			linkConversationIssue(
-				ORG,
+				teammate("user_sam", "Sam"),
 				secondConv.id,
 				{
 					url: "https://linear.app/acme/issue/ENG-204/saml-clock-skew",
