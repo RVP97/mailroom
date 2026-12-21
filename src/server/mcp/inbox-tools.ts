@@ -9,10 +9,10 @@ import {
 	getConversation,
 	getMessage,
 	listConversations,
+	listMessages,
 	markMessage,
 	mergeConversations,
 	saveDraft,
-	searchMessages,
 	sendReply,
 	startConversation,
 	unsendReply,
@@ -20,6 +20,7 @@ import {
 } from "../conversations";
 import type { InboxPermission } from "../db/schema";
 import { sender } from "../inbox-api";
+import { searchMessages } from "../inbox-search";
 import {
 	addNote,
 	assignees,
@@ -127,6 +128,9 @@ const keyed = (
 
 const str = (v: unknown) => (typeof v === "string" && v.trim() ? v : null);
 
+const SEARCH_SYNTAX =
+	'Words (each may be only a beginning; accents and case don\'t matter), "exact phrases", and operators: from:, to:, tag:, inbox:, is:open|snoozed|resolved|unread, assigned:me|nobody|<name>, after: and before: (2026-03-01, or 7d for a week ago), has:attachment.';
+
 export const INBOX_TOOLS: InboxTool[] = [
 	{
 		name: "list_inboxes",
@@ -165,7 +169,13 @@ export const INBOX_TOOLS: InboxTool[] = [
 				.enum(["due", "breached"])
 				.optional()
 				.describe("Only those with a reply or resolution due, or that missed one."),
-			search: z.string().optional().describe("In subjects and senders."),
+			search: z
+				.string()
+				.max(500)
+				.optional()
+				.describe(
+					`Words anyone wrote in it, its subject or its people; each result's \`match\` is the newest message with them. ${SEARCH_SYNTAX} An is: counts before \`status\`.`,
+				),
 			after: z.string().optional(),
 			limit: z.number().int().min(1).max(100).optional(),
 		},
@@ -216,13 +226,34 @@ export const INBOX_TOOLS: InboxTool[] = [
 			}),
 	},
 	{
-		name: "search_messages",
-		title: "Search messages",
+		name: "search_inbox",
+		title: "Search the inbox",
 		description:
-			"Received messages, newest first, across conversations: by words in from, to or subject, by sender, since a date, or only those with attachments. Each names its conversation.",
+			"Finds any word anyone wrote, newest first: in received emails, replies sent, chat lines and internal notes (if you may write those), in open and resolved conversations. Each result has the message's id and kind, who wrote it, the words around the match and its conversation (get_conversation reads it). `problems` says what in the query couldn't be used; `indexing` is a percentage while older messages are still being added to search, null when all are.",
+		input: {
+			query: z.string().max(500).describe(SEARCH_SYNTAX),
+			inbox: z.string().optional().describe("An inbox's id or address."),
+			after: z.string().optional().describe("The last id of the page before."),
+			limit: z.number().int().min(1).max(100).optional(),
+		},
+		needs: "read",
+		readOnly: true,
+		run: (a, actor) =>
+			searchMessages(actor, {
+				query: str(a.query) ?? "",
+				inbox: str(a.inbox),
+				after: str(a.after),
+				limit: (a.limit as number | undefined) ?? 20,
+			}),
+	},
+	{
+		name: "search_messages",
+		title: "List received messages",
+		description:
+			"Received messages, newest first, across conversations: by words in them, their subject or addresses, by sender, since a date, or only those with attachments. Each names its conversation. To find replies, chats and notes too, with the words around each match, use search_inbox.",
 		input: {
 			inbox: z.string().optional(),
-			query: z.string().optional(),
+			query: z.string().max(500).optional().describe(SEARCH_SYNTAX),
 			from: z.string().optional(),
 			since: z.string().optional().describe("ISO date or time."),
 			has_attachments: z.boolean().optional(),
@@ -232,7 +263,7 @@ export const INBOX_TOOLS: InboxTool[] = [
 		needs: "read",
 		readOnly: true,
 		run: (a, actor) =>
-			searchMessages(actor, {
+			listMessages(actor, {
 				inbox: str(a.inbox),
 				query: str(a.query),
 				from: str(a.from),

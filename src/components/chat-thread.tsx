@@ -29,10 +29,11 @@ import {
 import { toast } from "sonner";
 import { AnswerMenu } from "@/components/answer-menu";
 import { Confirm } from "@/components/confirm";
+import { FOUND_RING, Found, useFind, useIsFound, useJump } from "@/components/inbox/found";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { retryChatDeliveryFn, sendChatFileFn } from "@/functions/chat";
+import { chatLinesFromFn, retryChatDeliveryFn, sendChatFileFn } from "@/functions/chat";
 import type { getConversationFn } from "@/functions/inboxes";
 import {
 	deleteConversationDraftFn,
@@ -122,10 +123,15 @@ function LinkedParts({ parts, mine }: { parts: ReplyPart[]; mine: boolean }) {
 							key={key}
 							className="font-semibold"
 						>
-							{p.text}
+							<Found text={p.text} />
 						</strong>
 					);
-				if (p.kind === "italic") return <em key={key}>{p.text}</em>;
+				if (p.kind === "italic")
+					return (
+						<em key={key}>
+							<Found text={p.text} />
+						</em>
+					);
 				if (p.kind === "link")
 					return (
 						<a
@@ -135,7 +141,7 @@ function LinkedParts({ parts, mine }: { parts: ReplyPart[]; mine: boolean }) {
 							rel="noreferrer noopener"
 							className="underline underline-offset-2"
 						>
-							{p.text}
+							<Found text={p.text} />
 						</a>
 					);
 				if (p.kind === "heading")
@@ -164,7 +170,12 @@ function LinkedParts({ parts, mine }: { parts: ReplyPart[]; mine: boolean }) {
 							<code>{p.text}</code>
 						</pre>
 					);
-				return p.text;
+				return (
+					<Found
+						key={key}
+						text={p.text}
+					/>
+				);
 			})}
 		</>
 	);
@@ -373,6 +384,30 @@ export function ChatThread({
 		const el = list.current;
 		if (el && pinned.current) el.scrollTop = el.scrollHeight;
 	}, [count, typing?.text]);
+
+	// Opened from a search: to the message it found, which may be before the lines loaded.
+	const { message: wanted } = useFind();
+	const asked = useRef<string | null>(null);
+	const missing =
+		!!wanted &&
+		!sketching &&
+		![...lines, ...inbound, ...notes].some((x) => x.id === wanted) &&
+		convIdRef.current === c.id;
+	useEffect(() => {
+		if (!missing || !wanted || asked.current === wanted) return;
+		asked.current = wanted;
+		chatLinesFromFn({ data: { conversation: c.id, line: wanted } })
+			.then((from) =>
+				setLines((now) => {
+					const have = new Set(now.map((l) => l.id));
+					return [...now, ...from.filter((l) => !have.has(l.id))].sort((a, b) =>
+						a.at.localeCompare(b.at),
+					);
+				}),
+			)
+			.catch(() => {});
+	}, [missing, wanted, c.id]);
+	useJump(list, c.id);
 
 	const lastTeam = [...lines]
 		.reverse()
@@ -599,6 +634,15 @@ export function ChatThread({
 											: `p-${it.p.client_id}`
 							}
 							className="contents"
+							data-message={
+								it.kind === "line"
+									? it.line.id
+									: it.kind === "email"
+										? it.email.id
+										: it.kind === "note"
+											? it.note.id
+											: undefined
+							}
 						>
 							{newDay && (
 								<div className="my-3 flex items-center gap-3 text-xs text-muted-foreground">
@@ -618,7 +662,12 @@ export function ChatThread({
 							) : it.kind === "email" ? (
 								<EmailIn email={it.email} />
 							) : it.kind === "note" ? (
-								<div className="my-2 rounded-xl border border-amber-500/30 bg-amber-500/[0.08] px-3.5 py-2.5 text-sm">
+								<div
+									className={cn(
+										"my-2 rounded-xl border border-amber-500/30 bg-amber-500/[0.08] px-3.5 py-2.5 text-sm",
+										wanted === it.note.id && FOUND_RING,
+									)}
+								>
 									<div className="mb-1 flex items-center gap-1.5 text-xs text-amber-900/80 dark:text-amber-200/80">
 										<StickyNote className="size-3.5 shrink-0" />
 										<span className="font-medium">
@@ -640,7 +689,9 @@ export function ChatThread({
 										)}
 									</div>
 									<p className="whitespace-pre-wrap break-words text-foreground">
-										<Ph>{it.note.text}</Ph>
+										<Ph>
+											<Found text={it.note.text} />
+										</Ph>
 									</p>
 								</div>
 							) : (
@@ -789,6 +840,7 @@ function Bubble({
 	seen: boolean;
 	onResend?: (line: ChatLine) => void;
 }) {
+	const isFound = useIsFound(l.id);
 	if (l.author.type === "system")
 		return (
 			<p className="my-2 text-center text-xs text-muted-foreground">
@@ -840,6 +892,7 @@ function Bubble({
 								: "bg-muted text-foreground",
 							mine ? (last ? "rounded-br-md" : "") : last ? "rounded-bl-md" : "",
 							l.author.type === "agent" && "bg-violet-600 text-white",
+							isFound && FOUND_RING,
 						)}
 					>
 						<Ph>

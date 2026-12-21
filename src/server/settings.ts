@@ -31,6 +31,8 @@ export type SettingKey =
 	| "aws_credentials_error"
 	/** How far the night's cleanup got (src/server/cron.ts): JSON { day, step }. */
 	| "purge_progress"
+	/** How far older messages are in search (src/server/message-index.ts), as JSON. */
+	| "message_index_progress"
 	/** The newest Mailroom release on GitHub, as JSON, and when it was asked (src/server/updates.ts). */
 	| "latest_release"
 	/** The release whose security fix the admins were last emailed about. */

@@ -886,6 +886,32 @@ export const conversationNotes = sqliteTable(
 	(t) => [index("conversation_notes_conversation_idx").on(t.conversation_id, t.created_at)],
 );
 
+/**
+ * Search inside messages (src/server/message-index.ts): one row for each message that can be
+ * found. `id` is its row in the FTS5 table `message_search` too, and grows with the message's time.
+ * No foreign keys: a row whose message is gone is how its words are found and removed.
+ */
+export const messageIndex = sqliteTable(
+	"message_index",
+	{
+		id: integer("id").primaryKey(),
+		/** The received email's, reply's, chat line's or note's id. */
+		ref: text("ref").notNull(),
+		conversation_id: text("conversation_id").notNull(),
+		kind: text("kind").$type<"email" | "reply" | "chat" | "note">().notNull(),
+	},
+	(t) => [
+		uniqueIndex("message_index_ref_uidx").on(t.ref),
+		index("message_index_conversation_idx").on(t.conversation_id),
+	],
+);
+
+/** What a received email says (its body is in R2), for the words search shows around a match. */
+export const messageTexts = sqliteTable("message_texts", {
+	id: integer("id").primaryKey(),
+	text: text("text").notNull(),
+});
+
 /** A reusable answer (a macro): text with variables, and what using it also does. */
 export const savedReplies = sqliteTable(
 	"saved_replies",

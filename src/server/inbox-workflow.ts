@@ -640,6 +640,8 @@ export async function addNote(actor: InboxActor, x: Conversation, raw: unknown, 
 		updated_at: iso(now),
 	};
 	await db.insert(n).values(row);
+	const { indexMessage } = await import("./message-index");
+	await indexMessage("note", row.id);
 	const { notifyInboxChange } = await import("./inbox-live");
 	await notifyInboxChange(x.organization_id, { kind: "note", conversation_id: x.id });
 	await logInbox(actor, {
@@ -698,6 +700,8 @@ export async function deleteNote(actor: InboxActor, x: Conversation, id: string)
 	if (!own && actor.type === "agent")
 		throw new ApiError(403, "not_yours", "An agent can only delete its own notes");
 	await db.delete(n).where(eq(n.id, id));
+	const { forgetMessages } = await import("./message-index");
+	await forgetMessages("messages", [id]);
 	await logInbox(actor, {
 		brandId: x.organization_id,
 		inboxId: x.inbox_id,
@@ -2210,9 +2214,9 @@ export async function waitForMessages(
 	need(actor, "read");
 	const since = o.since && !Number.isNaN(Date.parse(o.since)) ? iso(Date.parse(o.since)) : iso();
 	const until = Date.now() + Math.min(Math.max(o.seconds ?? 20, 0), 25) * 1000;
-	const { searchMessages } = await import("./conversations");
+	const { listMessages } = await import("./conversations");
 	for (;;) {
-		const page = await searchMessages(actor, { inbox: o.inbox, after_time: since, limit: 50 });
+		const page = await listMessages(actor, { inbox: o.inbox, after_time: since, limit: 50 });
 		if (page.data.length || Date.now() >= until) {
 			const newest = page.data
 				.map((m) => m.created_at)

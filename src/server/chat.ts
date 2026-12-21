@@ -31,6 +31,7 @@ import { baseUrl, cfg } from "./env";
 import { ApiError, notFound, validation } from "./errors";
 import { sign } from "./inbound";
 import { checkSendLists, type Inbox, type InboxActor, logInbox, need } from "./inboxes";
+import { forgetMessages, indexMessage } from "./message-index";
 import { appLink } from "./org-handles";
 import { iso } from "./time";
 
@@ -985,6 +986,7 @@ async function postVisitorLine(
 			? [db.update(cv).set({ last_seen_at: at }).where(eq(cv.conversation_id, x.id))]
 			: []),
 	]);
+	await indexMessage("chat", line.id);
 	const keyed = await linkKey(line, now);
 	await pushToRoom(
 		x.id,
@@ -1637,17 +1639,18 @@ export const teamView = (line: ChatLine, links: Map<string, string>, now = Date.
 	delivery: deliveryView(line, now),
 });
 
-/** A chat's lines, oldest first (after a line, or the newest `limit`). */
+/** A chat's lines, oldest first (after a line, from one on, or the newest `limit`). */
 export async function chatLines(
 	conversationId: string,
-	o: { after?: string | null; limit?: number } = {},
+	o: { after?: string | null; from?: string | null; limit?: number } = {},
 ) {
-	const limit = Math.min(o.limit ?? 200, 500);
-	if (o.after) {
+	const limit = Math.min(o.limit ?? 200, o.from ? 2000 : 500);
+	const start = o.after ?? o.from;
+	if (start) {
 		const from = await db
 			.select({ at: cm.created_at })
 			.from(cm)
-			.where(and(eq(cm.id, o.after), eq(cm.conversation_id, conversationId)))
+			.where(and(eq(cm.id, start), eq(cm.conversation_id, conversationId)))
 			.get();
 		if (from)
 			return db
@@ -1657,7 +1660,7 @@ export async function chatLines(
 					and(
 						eq(cm.conversation_id, conversationId),
 						gte(cm.created_at, from.at),
-						ne(cm.id, o.after),
+						o.after ? ne(cm.id, o.after) : undefined,
 					),
 				)
 				.orderBy(asc(cm.created_at), asc(cm.id))
@@ -1796,6 +1799,7 @@ export async function teamSays(
 				]
 			: []),
 	] as never);
+	await indexMessage("chat", line.id);
 	// The line is saved and the draft gone: what follows must not make the send look failed
 	// (a retry would then find no draft). Failures are reported instead.
 	try {
@@ -2753,6 +2757,7 @@ export async function deleteConversationNow(actor: InboxActor, id: string) {
 		db.delete(schema.receivedEmails).where(eq(schema.receivedEmails.conversation_id, id)),
 		db.delete(c).where(eq(c.id, id)),
 	]);
+	await forgetMessages("conversations", [id]);
 	await logInbox(actor, {
 		brandId: x.organization_id,
 		inboxId: x.inbox_id,

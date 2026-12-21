@@ -12,10 +12,10 @@ import {
 	getConversation,
 	getMessage,
 	listConversations,
+	listMessages,
 	markMessage,
 	type Sender,
 	saveDraft,
-	searchMessages,
 	sendReply,
 	unsendReply,
 	updateConversation,
@@ -23,6 +23,7 @@ import {
 import { db, schema } from "./db";
 import { kickDispatcher, rateGate } from "./dispatcher";
 import { ApiError, validation } from "./errors";
+import { searchMessages } from "./inbox-search";
 import {
 	addNote,
 	assignees,
@@ -403,13 +404,31 @@ export const agentRoutes: [string, RegExp, Handler][] = [
 			);
 		},
 	],
+	// Everything anyone wrote: received emails, replies sent, chat lines and notes.
+	[
+		"GET",
+		/^\/messages\/search$/,
+		async (_req, actor, _p, url) => {
+			const query = url.searchParams.get("q");
+			if (!query?.trim()) throw validation("q: what to look for");
+			return json({
+				object: "list",
+				...(await searchMessages(actor, {
+					query,
+					inbox: url.searchParams.get("inbox"),
+					after: url.searchParams.get("after"),
+					limit: num(url, "limit"),
+				})),
+			});
+		},
+	],
 	[
 		"GET",
 		/^\/messages$/,
 		async (_req, actor, _p, url) =>
 			json({
 				object: "list",
-				...(await searchMessages(actor, {
+				...(await listMessages(actor, {
 					inbox: url.searchParams.get("inbox"),
 					query: url.searchParams.get("q"),
 					from: url.searchParams.get("from"),

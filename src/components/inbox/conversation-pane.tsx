@@ -39,6 +39,15 @@ import { ChatThread, type Live } from "@/components/chat-thread";
 import { Confirm } from "@/components/confirm";
 import { CompanyAndIssuesCards } from "@/components/inbox/company-and-issues-cards";
 import { EmailHtmlFrame } from "@/components/inbox/email-html-frame";
+import {
+	type Find,
+	FindProvider,
+	FOUND_RING,
+	Found,
+	useFind,
+	useIsFound,
+	useJump,
+} from "@/components/inbox/found";
 import { MergeConversationDialog } from "@/components/inbox/inbox-dialogs";
 import type { Row, RowsChange, Triage } from "@/components/inbox/rows";
 import { announceSend, UnifiedComposer } from "@/components/inbox/unified-composer";
@@ -94,8 +103,10 @@ import {
 } from "@/functions/inboxes";
 import { errorMessage } from "@/lib/errors";
 import { formatAgo, formatDateTime, formatSeconds } from "@/lib/format";
+import { matches } from "@/lib/inbox-query";
 import { useMe } from "@/lib/me";
 import { allows } from "@/lib/permissions";
+import { readOrder } from "@/lib/received-order";
 import { Ph } from "@/lib/sketch";
 import { cn } from "@/lib/utils";
 
@@ -147,16 +158,15 @@ const reasonsOf = (items: Item[]) => [
  * amber internal notes + live chat), pinned sticky bottom composer, and collapsible right
  * context sidebar with contact details & previous conversations.
  */
-export function ConversationPane({
-	data,
-	viewers = [],
-	embedded = false,
-	onReload,
-	onTriage,
-	onMessageUnread,
-	onSelectConversation,
-	onTypingChange,
-}: {
+export function ConversationPane({ find, ...props }: PaneProps & { find?: Find | null }) {
+	return (
+		<FindProvider find={find}>
+			<Pane {...props} />
+		</FindProvider>
+	);
+}
+
+type PaneProps = {
 	data: ConversationData;
 	viewers?: TeamViewer[];
 	/** Inside the 3-pane desktop Inbox split view. */
@@ -169,7 +179,21 @@ export function ConversationPane({
 	onMessageUnread: () => void;
 	onSelectConversation?: (id: string) => void;
 	onTypingChange?: (typing: boolean) => void;
-}) {
+};
+
+/** Pages of older messages opened to get to the one a search found. */
+const FIND_PAGES = 10;
+
+function Pane({
+	data,
+	viewers = [],
+	embedded = false,
+	onReload,
+	onTriage,
+	onMessageUnread,
+	onSelectConversation,
+	onTypingChange,
+}: PaneProps) {
 	const router = useRouter();
 	const me = useMe();
 	const canReply = allows(me.active?.access, "inbox:reply");
@@ -300,18 +324,43 @@ export function ConversationPane({
 		setOlder((o) => ({ ...o, busy: true }));
 		try {
 			const r = await olderTimelineFn({ data: { id: c.id, before: older.before } });
-			setOlder((o) => ({
-				...o,
-				items: [...r.timeline, ...o.items],
-				more: r.has_more,
-				before: r.before,
-				busy: false,
-			}));
+			// Another conversation is open by now, or that page is already in.
+			setOlder((o) =>
+				o.forId !== c.id || o.before !== older.before
+					? o
+					: {
+							...o,
+							items: [...r.timeline, ...o.items],
+							more: r.has_more,
+							before: r.before,
+							busy: false,
+						},
+			);
 		} catch (error) {
 			toast.error(await errorMessage(error));
-			setOlder((o) => ({ ...o, busy: false }));
+			setOlder((o) => (o.forId === c.id ? { ...o, busy: false } : o));
 		}
 	};
+
+	// Opened from a search: to the message it found, on however old a page it is.
+	const find = useFind();
+	const wanted = find.message;
+	const thread = useRef<HTMLDivElement>(null);
+	useJump(thread, c.id);
+	const looked = useRef<{ key: string; pages: Set<string> }>({ key: "", pages: new Set() });
+	const missing = !!wanted && !isChat && !timeline.some((t) => t.id === wanted);
+	const lookOlder = useRef(loadOlder);
+	lookOlder.current = loadOlder;
+	useEffect(() => {
+		if (!missing || !older.more || !older.before || older.busy) return;
+		const key = `${c.id}:${wanted}`;
+		if (looked.current.key !== key) looked.current = { key, pages: new Set() };
+		const { pages } = looked.current;
+		// Each page once, whether or not it came.
+		if (pages.size >= FIND_PAGES || pages.has(older.before)) return;
+		pages.add(older.before);
+		void lookOlder.current();
+	}, [missing, older.more, older.before, older.busy, c.id, wanted]);
 
 	const runSummarize = async () => {
 		setSummarizing(true);
@@ -666,7 +715,12 @@ export function ConversationPane({
 						aria-label="Back to Inbox"
 						asChild
 					>
-						<Link to="/received">
+						<Link
+							to="/received"
+							search={
+								find.terms.length || find.message ? readOrder()?.search : undefined
+							}
+						>
 							<ArrowLeft className="size-4" />
 						</Link>
 					</Button>
@@ -1036,7 +1090,10 @@ export function ConversationPane({
 					) : (
 						<>
 							{/* Scrollable Email + Interleaved Notes Timeline */}
-							<div className="min-h-0 flex-1 overflow-y-auto px-3 py-3 sm:px-4 sm:py-4">
+							<div
+								ref={thread}
+								className="min-h-0 flex-1 overflow-y-auto px-3 py-3 sm:px-4 sm:py-4"
+							>
 								<div className="mx-auto flex max-w-3xl flex-col gap-3">
 									{older.more && (
 										<div className="flex justify-center">
@@ -1053,7 +1110,10 @@ export function ConversationPane({
 									)}
 
 									{shownEmail.map((item) => (
-										<div key={`${item.type}-${item.id}`}>
+										<div
+											key={`${item.type}-${item.id}`}
+											data-message={item.id}
+										>
 											{item.id === firstUnread && (
 												<div className="mb-3 flex items-center gap-3 text-xs font-medium text-brand">
 													<span className="h-px flex-1 bg-brand/40" />
@@ -1223,6 +1283,7 @@ export function ConversationPane({
 						<dl className="grid grid-cols-[auto_1fr] items-center gap-x-4 gap-y-2 text-sm">
 							{[
 								["J / K", "Next / previous conversation"],
+								["/", "Search messages"],
 								["R", "Focus reply composer"],
 								["N", "Switch to internal note"],
 								["X", "Select it, or take it out of the selection"],
@@ -1234,7 +1295,7 @@ export function ConversationPane({
 								["P", "Set priority"],
 								["T", "Edit tags"],
 								["S", "Snooze"],
-								["/ or #", "Insert saved reply or Help article"],
+								["/ or # in a reply", "Insert saved reply or Help article"],
 							].map(([k, desc]) => (
 								<div
 									key={k}
@@ -1277,7 +1338,17 @@ function EmailTimelineCard({
 	onReload: () => Promise<void> | void;
 	onUnread: () => void;
 }) {
-	const [showQuoted, setShowQuoted] = useState(false);
+	const { terms } = useFind();
+	const isFound = useIsFound(t.id);
+	// The words are only in what it quotes: that's shown too.
+	const inQuote =
+		isFound &&
+		t.type === "inbound" &&
+		!!t.quoted &&
+		matches(t.new_text ?? "", terms).length === 0 &&
+		matches(t.text ?? "", terms).length > 0;
+	const [quotedChoice, setShowQuoted] = useState<boolean | null>(null);
+	const showQuoted = quotedChoice ?? inQuote;
 	const [preferHtml, setPreferHtml] = useState(
 		t.type === "inbound" && Boolean(t.html) && !(t.new_text || t.text)?.trim(),
 	);
@@ -1302,7 +1373,12 @@ function EmailTimelineCard({
 
 	if (t.type === "note") {
 		return (
-			<div className="rounded-xl border border-amber-500/30 bg-amber-500/[0.08] px-4 py-3 text-sm">
+			<div
+				className={cn(
+					"rounded-xl border border-amber-500/30 bg-amber-500/[0.08] px-4 py-3 text-sm",
+					isFound && FOUND_RING,
+				)}
+			>
 				<div className="mb-1.5 flex items-center gap-2 text-xs text-amber-900/80 dark:text-amber-200/80">
 					<StickyNote className="size-3.5 shrink-0" />
 					<span className="font-medium">{t.author.name ?? "Teammate"}</span>
@@ -1330,7 +1406,9 @@ function EmailTimelineCard({
 					)}
 				</div>
 				<p className="whitespace-pre-wrap break-words text-foreground">
-					<Ph>{t.text}</Ph>
+					<Ph>
+						<Found text={t.text} />
+					</Ph>
 				</p>
 			</div>
 		);
@@ -1347,7 +1425,7 @@ function EmailTimelineCard({
 			download_url?: string;
 		}[];
 		return (
-			<Card className="gap-3 px-3 py-3 sm:px-4 sm:py-3.5">
+			<Card className={cn("gap-3 px-3 py-3 sm:px-4 sm:py-3.5", isFound && FOUND_RING)}>
 				<div className="flex items-start gap-2.5">
 					<Avatar
 						name={nameOf(t.from)}
@@ -1356,7 +1434,9 @@ function EmailTimelineCard({
 					<div className="min-w-0 flex-1">
 						<div className="flex flex-wrap items-center gap-1.5">
 							<span className="truncate text-sm font-medium">
-								<Ph>{nameOf(t.from)}</Ph>
+								<Ph>
+									<Found text={nameOf(t.from)} />
+								</Ph>
 							</span>
 							{t.spam && (
 								<Badge
@@ -1440,10 +1520,13 @@ function EmailTimelineCard({
 						<>
 							<p className="text-sm leading-relaxed whitespace-pre-wrap break-words">
 								<Ph>
-									{textBody?.trim() ||
-										(htmlBody
-											? "HTML-only message."
-											: "Message body expired past retention.")}
+									{textBody?.trim() ? (
+										<Found text={textBody.trim()} />
+									) : htmlBody ? (
+										"HTML-only message."
+									) : (
+										"Message body expired past retention."
+									)}
 								</Ph>
 							</p>
 							{t.quoted && (
@@ -1451,7 +1534,7 @@ function EmailTimelineCard({
 									type="button"
 									className="flex w-fit items-center gap-1.5 rounded-md bg-muted px-2 py-0.5 text-xs text-muted-foreground hover:text-foreground"
 									aria-expanded={showQuoted}
-									onClick={() => setShowQuoted((w) => !w)}
+									onClick={() => setShowQuoted(!showQuoted)}
 								>
 									<Ellipsis className="size-3.5" />
 									{showQuoted ? "Hide quoted text" : "Show quoted text"}
@@ -1526,7 +1609,12 @@ function EmailTimelineCard({
 
 	if (t.type === "reply") {
 		return (
-			<Card className="gap-2.5 border-brand/20 bg-brand/[0.03] px-3 py-3 sm:px-4 sm:py-3.5">
+			<Card
+				className={cn(
+					"gap-2.5 border-brand/20 bg-brand/[0.03] px-3 py-3 sm:px-4 sm:py-3.5",
+					isFound && FOUND_RING,
+				)}
+			>
 				<div className="flex items-start gap-2.5">
 					<Avatar
 						name={t.author.name ?? "Team"}
@@ -1577,7 +1665,9 @@ function EmailTimelineCard({
 					</div>
 				</div>
 				<p className="text-sm leading-relaxed whitespace-pre-wrap break-words sm:pl-9">
-					<Ph>{t.text}</Ph>
+					<Ph>
+						<Found text={t.text ?? ""} />
+					</Ph>
 				</p>
 			</Card>
 		);

@@ -48,6 +48,7 @@ import {
 	inboxOf as workflowInbox,
 } from "./inbox-workflow";
 import { brandInboxes, inboxOf, purgeInboxActivity } from "./inboxes";
+import { forgetMessages, indexMessage } from "./message-index";
 
 /** A brand's own domain names (a sender's that looks like one of them is suspicious). */
 async function ownDomains(brandId: string) {
@@ -907,6 +908,7 @@ export async function receiveMessage(m: Arrival, now = Date.now()): Promise<Rece
 			return null;
 		});
 		row.conversation_id = thread?.conversationId ?? null;
+		if (thread) await indexMessage("email", id, parsed ?? undefined);
 		const actions: string[] = [];
 		for (const x of first ? rules : [])
 			if (x.rule.action === "forward")
@@ -1127,11 +1129,18 @@ export async function getReceived(scope: Scope, id: string) {
 		.get();
 }
 
+/** The whole message as it came (null: it's past its retention, or R2 lost it). */
+export async function rawMessage(key: string) {
+	const object = await r2()?.get(key);
+	return object ? object.arrayBuffer() : null;
+}
+
+export const parseMessage = (bytes: ArrayBuffer) => PostalMime.parse(bytes);
+
 /** The whole message, parsed (null: it's past its retention, or R2 lost it). */
 export async function parsedMessage(row: Pick<ReceivedRow, "object_key">) {
-	const object = await r2()?.get(row.object_key);
-	if (!object) return null;
-	return PostalMime.parse(await object.arrayBuffer());
+	const bytes = await rawMessage(row.object_key);
+	return bytes ? parseMessage(bytes) : null;
 }
 
 /** The API's view of a received email (with its content when `content`). */
@@ -1311,6 +1320,10 @@ async function purgeRows(where: ReturnType<typeof and>, rounds: number) {
 				),
 			),
 		]);
+		await forgetMessages(
+			"messages",
+			rows.map((r) => r.id),
+		);
 		if (rows.length < (bucket ? 100 : 500)) return;
 	}
 }

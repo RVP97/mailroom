@@ -20,6 +20,7 @@ import { retryDueDeliveries } from "./webhooks";
  * domain's DNS and blocklists (src/server/deliverability.ts). Every 6 hours (05:27 UTC…): Gmail
  * Postmaster Tools (postmaster.ts). Mondays at 14:37 UTC: the weekly digest (digest.ts). Every hour
  * (minute 23): newsletters' RSS feeds, whose new posts become issues (newsletters.ts).
+ * Every minute too: older messages into the Inbox's search, until all are (message-index.ts).
  * Organizations' own SES accounts (org-aws-manage.ts): moves every 5 minutes, send rates hourly
  * (minute 7).
  */
@@ -48,6 +49,8 @@ export async function runCron(scheduledTime: number) {
 			if (minute % 5 === 0) await m.sendSurveys(scheduledTime);
 		}),
 	];
+	// The Inbox's search: what a write missed, and older messages until all are in it.
+	jobs.push(import("./message-index").then((m) => m.indexTurn(scheduledTime)));
 	if (awsConfigured() && minute % 5 === 0)
 		jobs.push(
 			import("./provision").then((m) =>
@@ -322,6 +325,7 @@ export async function purge(
 		() => import("./address-checks").then((m) => m.purgeMailDomains(now)),
 		() => import("./mailbox-checks").then((m) => m.purgeMailboxChecks(now)),
 		() => import("./inbound").then((m) => m.purgeReceived(now)),
+		() => import("./message-index").then((m) => m.sweepIndex(until)),
 		() => import("./inbox-workflow").then((m) => m.purgeIdempotency(now)),
 		() => import("./contact-events").then((m) => m.purgeEvents(now)),
 		() => import("./portal").then((m) => m.purgePortalTokens(now)),

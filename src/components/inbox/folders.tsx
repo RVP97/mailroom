@@ -94,7 +94,8 @@ export function InboxFolders({
 									aria-current={active || undefined}
 									onClick={() =>
 										onChange({
-											view: q.id === "open" ? undefined : q.id,
+											// A search looks everywhere unless a folder is chosen.
+											view: q.id === "open" && !search.q ? undefined : q.id,
 											status: undefined,
 											...(q.id === "mine" || q.id === "unassigned"
 												? { assignee: undefined }
@@ -141,7 +142,7 @@ export function InboxFolders({
 				{!sketching && (
 					<SavedViewsSection
 						currentFilters={{
-							view: view !== "open" ? view : undefined,
+							view: view !== "open" || search.q ? view : undefined,
 							brand: search.brand,
 							inbox: search.inbox,
 							tag: search.tag,

@@ -255,3 +255,14 @@ export const deleteConversationNowFn = createServerFn({ method: "POST" })
 			return { ok: true };
 		}),
 	);
+
+/** A chat's lines from one a search found on, when it's before those shown. */
+export const chatLinesFromFn = createServerFn({ method: "GET" })
+	.middleware([orgMiddleware])
+	.validator(z.object({ conversation: z.string(), line: z.string() }))
+	.handler(({ data, context }) =>
+		call(async () => {
+			const { chatFrom } = await import("@/server/conversations");
+			return chatFrom(await personOf(context), data.conversation, data.line);
+		}),
+	);

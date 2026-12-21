@@ -1,11 +1,15 @@
 import type { conversationView } from "@/server/conversations";
+import type { SearchMatch } from "@/server/inbox-search";
 
 /**
  * The Inbox's list as data: what a triage action does to its rows before the server answers, how
  * the rows a live event names go into the list, and which ones the keyboard moves to or selects.
  */
 
-export type Row = ReturnType<typeof conversationView>;
+export type Row = ReturnType<typeof conversationView> & {
+	/** While searching: the message it was found by. */
+	match?: SearchMatch | null;
+};
 export type Views = Record<"open" | "mine" | "unassigned" | "snoozed" | "overdue" | "held", number>;
 export type ListPage = { data: Row[]; has_more: boolean; views: Views };
 
@@ -153,8 +157,11 @@ const viewsOf = (r: Row, me: string, now: number): (keyof Views)[] => {
 	];
 };
 
+/** When a row is from: its newest message, or the one a search found. */
+export const rowAt = (r: Row) => r.match?.at ?? r.last_message_at;
+
 const newestFirst = (a: Row, b: Row) =>
-	b.last_message_at.localeCompare(a.last_message_at) || b.id.localeCompare(a.id);
+	rowAt(b).localeCompare(rowAt(a)) || b.id.localeCompare(a.id);
 
 /**
  * The list with a change on it: rows that no longer match leave it, and the views' counts move with

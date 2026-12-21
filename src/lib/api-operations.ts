@@ -464,6 +464,12 @@ export const API_GROUPS: ApiGroup[] = [
 	group("messages", "Messages", "Every message the inboxes received, for agents.", [
 		["GET /messages", "searchMessages", "Search messages"],
 		[
+			"GET /messages/search",
+			"searchInbox",
+			"Search the inbox",
+			"Any word in received emails, replies, chats and notes, with the words around each match. Notes are left out for a credential that can't write them.",
+		],
+		[
 			"GET /messages/wait",
 			"waitForMessages",
 			"Wait for messages",

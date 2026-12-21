@@ -1,5 +1,6 @@
 import { createFileRoute, useRouter } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useRef } from "react";
+import { z } from "zod";
 import {
 	type ConversationData,
 	ConversationPane,
@@ -9,10 +10,13 @@ import { useInboxLive } from "@/components/inbox/use-inbox-live";
 import { useTriage } from "@/components/inbox/use-triage";
 import { getConversationFn } from "@/functions/inboxes";
 import { useOptimisticState } from "@/lib/optimistic";
+import { readOrder } from "@/lib/received-order";
 import { ago, listedRow, Sketch, useOpened, usePage, useSketching } from "@/lib/sketch";
 
 /** Standalone conversation route (mobile taps & direct deep links). */
 export const Route = createFileRoute("/_app/received/$id")({
+	/** Opened from a search: its words, and the message that has them. */
+	validateSearch: z.object({ q: z.string().optional(), m: z.string().optional() }),
 	// Loaded ahead (a finger on the list, a link hovered) it stays unread until it's opened.
 	loader: ({ params, preload }) =>
 		getConversationFn({ data: { id: params.id, peek: preload || undefined } }),
@@ -158,7 +162,11 @@ function ConversationSketch() {
 }
 
 function ConversationPage() {
-	const loaded = usePage(Route).data;
+	const { data: loaded, search } = usePage(Route);
+	const find = useMemo(
+		() => (search.q ? { q: search.q, message: search.m } : null),
+		[search.q, search.m],
+	);
 	const router = useRouter();
 	const sketching = useSketching();
 	const id = loaded.conversation.id;
@@ -201,12 +209,13 @@ function ConversationPage() {
 	});
 	const back = () => {
 		leaving.current = true;
-		void router.navigate({ to: "/received" });
+		void router.navigate({ to: "/received", search: (find && readOrder()?.search) ?? {} });
 	};
 	return (
 		<ConversationPane
 			data={data}
 			viewers={viewers}
+			find={find}
 			onReload={reload}
 			onTriage={async (rows, patch, o) => {
 				if (patch.read === false) leaving.current = true;

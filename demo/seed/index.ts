@@ -4,6 +4,7 @@
  * up to today when the demo loads (demo/shift.ts), so charts always end today.
  */
 import { purge } from "@/server/cron";
+import { indexTurn } from "@/server/message-index";
 import { at, realNow } from "../clock";
 import { flushSes } from "../ses";
 import { settle } from "../shims/cloudflare-workers";
@@ -22,5 +23,7 @@ export async function seed() {
 	await settle();
 	// The nightly clean-up, as on the last night: old bodies and logs go, as they would.
 	await at(now - 60_000, () => purge(Date.now()));
+	// Every message searchable, those the seed wrote straight to the database too.
+	while (!(await indexTurn(now + 3_600_000)));
 	return ctx;
 }

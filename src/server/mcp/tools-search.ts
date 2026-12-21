@@ -10,7 +10,7 @@ export const SEARCH_TOOLS: Tool[] = [
 		name: "search_everything",
 		title: "Search everything",
 		description:
-			"Finds what matches `query` (at least 2 characters) across the organization's brands (or one): contacts (address or name), conversations (subject, contact, messages), broadcasts and newsletter issues, templates, segments, automations, newsletters, campaigns, surveys, help articles and domains. Each hit has its kind, id, title, a detail line and its dashboard path; use the id with that kind's get_ tool. `kinds` narrows it; `per` is how many of each kind (default 5, at most 20).",
+			"Finds what matches `query` (at least 2 characters) across the organization's brands (or one): contacts (address or name), conversations (any word anyone wrote in them, with search_inbox's operators; `match` has the words around it), broadcasts and newsletter issues, templates, segments, automations, newsletters, campaigns, surveys, help articles and domains. Each hit has its kind, id, title, a detail line and its dashboard path; use the id with that kind's get_ tool. `kinds` narrows it; `per` is how many of each kind (default 5, at most 20).",
 		input: {
 			organization,
 			brand,

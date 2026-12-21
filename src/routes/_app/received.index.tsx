@@ -40,6 +40,7 @@ import {
 	VIEWS,
 	type View,
 } from "@/components/inbox/folders";
+import { Found, Snippet } from "@/components/inbox/found";
 import { NewConversationDialog } from "@/components/inbox/inbox-dialogs";
 import {
 	applyRows,
@@ -50,15 +51,16 @@ import {
 	type Row,
 	type RowsChange,
 	rangeSelection,
+	rowAt,
 	type Triage,
 } from "@/components/inbox/rows";
 import { InboxNotificationToggle } from "@/components/inbox/saved-views-rail";
+import { InboxSearchField } from "@/components/inbox/search-field";
 import { broadcastUnreadCount, changedIds, useInboxLive } from "@/components/inbox/use-inbox-live";
 import { type TriageOptions, useTriage } from "@/components/inbox/use-triage";
 import { Avatar, PriorityFlag, SlaText, Stars, TagChip } from "@/components/inbox-triage";
 import { CopyText, TablePager } from "@/components/page";
 import { RowsPending } from "@/components/route-states";
-import { SearchBox } from "@/components/search-box";
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -89,6 +91,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { conversationRowsFn, getConversationFn, listConversationsFn } from "@/functions/inboxes";
 import { errorMessage } from "@/lib/errors";
 import { formatAgo, formatDateTime } from "@/lib/format";
+import { parseQuery, type Term } from "@/lib/inbox-query";
 import { useMe } from "@/lib/me";
 import { useOptimisticState } from "@/lib/optimistic";
 import { usePendingSearch } from "@/lib/pending";
@@ -108,6 +111,7 @@ import {
 	useSketching,
 } from "@/lib/sketch";
 import { cn } from "@/lib/utils";
+import type { SearchMatch } from "@/server/inbox-search";
 
 const STATUSES = ["open", "resolved", "all"] as const;
 const viewQuery = (view: View) =>
@@ -122,9 +126,12 @@ const viewQuery = (view: View) =>
 		all: { status: "all" as const },
 	})[view];
 
+/** The folder: a search without one looks in all of them. */
+const viewOf = (s: FolderSearch): View => s.view ?? s.status ?? (s.q ? "all" : "open");
+
 /** What the list asks the server for, from the page's address. */
 function filterOf(s: FolderSearch & { after?: string }) {
-	const q = viewQuery(s.view ?? s.status ?? "open");
+	const q = viewQuery(viewOf(s));
 	return {
 		search: s.q,
 		brand: s.brand,
@@ -284,50 +291,112 @@ function InboxSketch() {
 					address: "support@example.com",
 					brand_id: "",
 				})),
-				data: sample(
-					rememberedRows("received", 8),
-					(i): Row => ({
-						object: "conversation",
-						id: `sketch-${i}`,
-						brand_id: "",
-						inbox_id: null,
-						channel: "email",
-						subject: pick(i, [
-							"Re: Your booking",
-							"Question about check-in",
-							"Invoice",
-						]),
-						contact: pick(i, ["Ana López <ana@example.com>", "guest@example.org"]),
-						status: "open",
-						unread: false,
-						messages: 1,
-						drafts: 0,
-						snippet: "Hello, I wanted to ask about",
-						last_message_at: ago(i * 45),
-						last_inbound_at: ago(i * 45),
-						last_reply_at: null,
-						replied_by: null,
-						resolved_at: null,
-						created_at: ago(i * 45),
-						assignee: null,
-						tags: [],
-						priority: "normal",
-						snoozed_until: null,
-						first_reply_at: null,
-						sla: { reply_due_at: null, resolve_due_at: null, breached: [] },
-						csat: null,
-						held: false,
-						held_at: null,
-					}),
-				),
+				data: sample(rememberedRows("received", 8), (i) => ({
+					object: "conversation" as const,
+					id: `sketch-${i}`,
+					brand_id: "",
+					inbox_id: null,
+					channel: "email" as const,
+					subject: pick(i, ["Re: Your booking", "Question about check-in", "Invoice"]),
+					contact: pick(i, ["Ana López <ana@example.com>", "guest@example.org"]),
+					status: "open" as const,
+					unread: false,
+					messages: 1,
+					drafts: 0,
+					snippet: "Hello, I wanted to ask about",
+					last_message_at: ago(i * 45),
+					last_inbound_at: ago(i * 45),
+					last_reply_at: null,
+					replied_by: null,
+					resolved_at: null,
+					created_at: ago(i * 45),
+					assignee: null,
+					tags: [],
+					priority: "normal" as const,
+					snoozed_until: null,
+					first_reply_at: null,
+					sla: { reply_due_at: null, resolve_due_at: null, breached: [] },
+					csat: null,
+					held: false,
+					held_at: null,
+					match: null,
+				})),
 				me: "",
 				views: { open: 0, mine: 0, unassigned: 0, snoozed: 0, overdue: 0, held: 0 },
 				tags: [],
 				people: [],
+				search: null,
 			}}
 		>
 			<InboxWorkspace />
 		</Sketch>
+	);
+}
+
+/** Who wrote the message that matched, when it isn't the person the conversation is with. */
+function MatchedBy({
+	match,
+	contact,
+	terms,
+}: {
+	match: SearchMatch;
+	contact: string;
+	terms: readonly Term[];
+}) {
+	const name = senderName(match.from);
+	if (match.kind !== "note" && name === senderName(contact)) return null;
+	return (
+		<span className="text-foreground/75">
+			{match.kind === "note" ? "Note by " : ""}
+			<Found
+				text={name}
+				terms={terms}
+			/>
+			:{" "}
+		</span>
+	);
+}
+
+/** Above the results: where it looked, what of the search couldn't be used, and what's not in yet. */
+function SearchNotes({
+	about,
+	folder,
+	onEverywhere,
+}: {
+	about: Page["search"];
+	folder: string | null;
+	onEverywhere: () => void;
+}) {
+	if (!folder && !about?.problems.length && about?.indexing == null) return null;
+	return (
+		<div className="flex flex-col gap-1 border-b border-border/70 bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+			{folder && (
+				<p>
+					Only in {folder}.{" "}
+					<button
+						type="button"
+						onClick={onEverywhere}
+						className="font-medium text-brand hover:underline"
+					>
+						Search everywhere
+					</button>
+				</p>
+			)}
+			{about?.problems.map((p) => (
+				<p
+					key={p}
+					className="text-foreground"
+				>
+					{p}.
+				</p>
+			))}
+			{about?.indexing != null && (
+				<p>
+					Older messages are still being added to search ({about.indexing}% done). Until
+					then those are only found by subject or sender.
+				</p>
+			)}
+		</div>
 	);
 }
 
@@ -346,6 +415,8 @@ function InboxWorkspace() {
 	const canAgents = allows(me.active?.access, "inbox:agents");
 	const { search, loading } = usePendingSearch(current);
 	const sketching = useSketching();
+	/** Only the words changed: the results stay until the new ones are here. */
+	const typing = loading && !!current.q && !!search.q && current.q !== search.q;
 
 	// The conversation in the desktop split pane, as loaded
 	const [active, setActive] = useState<{
@@ -383,14 +454,14 @@ function InboxWorkspace() {
 	// Keep sidebar unread pill accurate
 	useEffect(() => {
 		if (loading || sketching) return;
-		const view: View = current.view ?? current.status ?? "open";
+		const view = viewOf(current);
 		if (view === "open" && !current.q && !current.inbox && !current.brand && !current.tag) {
 			const unreadCount = page.data.filter((r) => r.unread).length;
 			if (!page.has_more) broadcastUnreadCount(unreadCount);
 		}
 	}, [loading, sketching, page.data, page.has_more, current]);
 
-	const view: View = search.view ?? search.status ?? "open";
+	const view = viewOf(search);
 	const inboxes = useMemo(() => new Map(page.inboxes.map((i) => [i.id, i])), [page.inboxes]);
 	const brandNames = useMemo(
 		() => new Map(page.brands.map((b) => [b.id, b.name])),
@@ -401,7 +472,20 @@ function InboxWorkspace() {
 	// Without one in the address, the first; it stays put when newer mail goes on top of it.
 	const first = useRef<string | null>(null);
 	if (!page.data.some((r) => r.id === first.current)) first.current = page.data[0]?.id ?? null;
-	const selectedId = current.c ?? first.current;
+	// Looking for something opens nothing (and marks nothing read) until one is chosen.
+	const selectedId = current.c ?? (current.q ? null : first.current);
+	/** While searching: what it's with, and the result the arrows are on. */
+	const terms = useMemo(() => {
+		const q = parseQuery(current.q ?? "");
+		return { words: q.terms, people: [...q.terms, ...q.from] };
+	}, [current.q]);
+	const [cursor, setCursor] = useState<string | null>(null);
+	const cursorAt = page.data.findIndex((r) => r.id === cursor);
+	const found = page.data.find((r) => r.id === selectedId)?.match?.id;
+	const find = useMemo(
+		() => (current.q ? { q: current.q, message: found } : null),
+		[current.q, found],
+	);
 	const [composeOpen, setComposeOpen] = useState(false);
 	const [foldersOpen, setFoldersOpen] = useState(false);
 
@@ -584,11 +668,25 @@ function InboxWorkspace() {
 
 	const to = (patch: Partial<typeof search>) =>
 		navigate({ search: { ...search, ...patch, after: undefined } });
+	/** What's typed: one step back takes all of it out, not a letter at a time. */
+	const searchFor = (q: string) => {
+		setCursor(null);
+		void navigate({
+			search: { ...search, q: q || undefined, after: undefined },
+			replace: !!search.q,
+			resetScroll: false,
+		});
+	};
 
 	const selectRow = useCallback(
 		(id: string) => {
 			if (typeof window !== "undefined" && window.innerWidth < 1024) {
-				void router.navigate({ to: "/received/$id", params: { id } });
+				const m = page.data.find((r) => r.id === id)?.match?.id;
+				void router.navigate({
+					to: "/received/$id",
+					params: { id },
+					search: current.q ? { q: current.q, m } : {},
+				});
 				return;
 			}
 			// Going to where it already is would load the whole list again.
@@ -599,7 +697,7 @@ function InboxWorkspace() {
 				resetScroll: false,
 			});
 		},
-		[navigate, router, search, current.c],
+		[navigate, router, search, current.c, current.q, page.data],
 	);
 
 	/** After something in the open conversation changed: it, and its row. `list`: every row. */
@@ -721,9 +819,7 @@ function InboxWorkspace() {
 				setChecked(rangeSelection(rows, range.current.base, range.current.anchor, next.id));
 			} else range.current = null;
 			if (next.id !== selectedId) selectRow(next.id);
-			document
-				.querySelector(`[data-conversation="${CSS.escape(next.id)}"]`)
-				?.scrollIntoView({ block: "nearest" });
+			scrollToRow(next.id);
 		} else if (key === "x" && !e.shiftKey && rows[at]) {
 			e.preventDefault();
 			toggleChecked(rows[at].id);
@@ -750,6 +846,32 @@ function InboxWorkspace() {
 		window.addEventListener("mailroom:inbox-select", onSelect);
 		return () => window.removeEventListener("mailroom:inbox-select", onSelect);
 	}, [selectRow]);
+
+	const scrollToRow = (id: string) =>
+		document
+			.querySelector(`[data-conversation="${CSS.escape(id)}"]`)
+			?.scrollIntoView({ block: "nearest" });
+	const moveCursor = (by: 1 | -1) => {
+		const next = page.data[Math.max(0, Math.min(page.data.length - 1, cursorAt + by))];
+		if (!next) return;
+		setCursor(next.id);
+		scrollToRow(next.id);
+		preloadConversation(next.id);
+	};
+	const openCursor = () => {
+		const row = page.data[Math.max(0, cursorAt)];
+		// From here J and K go through the results. On a phone it only puts the keyboard away.
+		(document.activeElement as HTMLElement | null)?.blur();
+		if (row && isWide()) selectRow(row.id);
+	};
+	const choices = useMemo(
+		() => ({
+			tags: page.tags.map((t) => t.name),
+			inboxes: page.inboxes.map((i) => i.name),
+			people: page.people.filter((p) => p.reader !== page.me).map((p) => p.name),
+		}),
+		[page.tags, page.inboxes, page.people, page.me],
+	);
 
 	const activeFilterCount =
 		(search.unread ? 1 : 0) +
@@ -846,7 +968,7 @@ function InboxWorkspace() {
 			>
 				{/* Top List Toolbar */}
 				<div className="flex shrink-0 flex-col gap-2 border-b border-border px-3 py-2.5">
-					<div className="flex items-center gap-1.5 sm:gap-2">
+					<div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
 						{/* The folders as one button, where they have no column of their own */}
 						<Popover
 							open={foldersOpen}
@@ -878,11 +1000,15 @@ function InboxWorkspace() {
 							</PopoverContent>
 						</Popover>
 
-						<SearchBox
+						{/* On its own line where the folders' button takes this one. */}
+						<InboxSearchField
 							value={search.q ?? ""}
-							onChange={(q) => to({ q: q || undefined })}
-							placeholder="Search…"
-							className="h-8 flex-1 text-xs"
+							onChange={searchFor}
+							choices={choices}
+							busy={typing}
+							onMove={moveCursor}
+							onOpen={openCursor}
+							className="order-last basis-full @min-[87.5rem]/inbox:order-none @min-[87.5rem]/inbox:basis-0 @min-[87.5rem]/inbox:grow"
 						/>
 
 						{/* Filters popover */}
@@ -893,7 +1019,7 @@ function InboxWorkspace() {
 									size="icon-sm"
 									aria-label="Filters"
 									title="Filters"
-									className="relative shrink-0"
+									className="relative ml-auto shrink-0 @min-[87.5rem]/inbox:ml-0"
 								>
 									<SlidersHorizontal className="size-3.5" />
 									{activeFilterCount > 0 && (
@@ -1060,8 +1186,15 @@ function InboxWorkspace() {
 								htmlFor="inbox-select-all"
 								className="tabular-nums"
 							>
-								<Ph>{page.data.length}</Ph>{" "}
-								{page.data.length === 1 ? "thread" : "threads"}
+								<Ph>{page.data.length}</Ph>
+								{search.q && page.has_more ? "+" : ""}{" "}
+								{search.q
+									? page.data.length === 1
+										? "result"
+										: "results"
+									: page.data.length === 1
+										? "thread"
+										: "threads"}
 							</label>
 						</div>
 						<div className="flex items-center gap-1">
@@ -1184,7 +1317,30 @@ function InboxWorkspace() {
 
 				{/* Scrollable Conversation Rows */}
 				<div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-					<SketchWhile loading={loading && page.data.length > 0}>
+					{search.q && !sketching && (
+						<SearchNotes
+							about={page.search}
+							folder={
+								// is:resolved in the search says which itself.
+								view === "all" ||
+								(["open", "snoozed", "resolved"].includes(view) &&
+									/(^|\s)is:(open|snoozed|resolved)\b/i.test(search.q))
+									? null
+									: (queues.find((x) => x.id === view)?.label ?? null)
+							}
+							onEverywhere={() => to({ view: undefined, status: undefined })}
+						/>
+					)}
+					{/* Heard, not seen: where the arrows are. */}
+					<p
+						role="status"
+						className="sr-only"
+					>
+						{cursorAt >= 0
+							? `Result ${cursorAt + 1} of ${page.data.length}: ${senderName(page.data[cursorAt]?.contact ?? "")}, ${page.data[cursorAt]?.subject ?? ""}`
+							: ""}
+					</p>
+					<SketchWhile loading={loading && !typing && page.data.length > 0}>
 						{loading && page.data.length === 0 ? (
 							<RowsPending />
 						) : page.data.length === 0 ? (
@@ -1195,12 +1351,20 @@ function InboxWorkspace() {
 											{filtered ? <Search /> : <Inbox />}
 										</EmptyMedia>
 										<EmptyTitle>
-											{filtered ? "No conversations match" : "Inbox zero"}
+											{search.q
+												? "Nothing found"
+												: filtered
+													? "No conversations match"
+													: "Inbox zero"}
 										</EmptyTitle>
 										<EmptyDescription>
-											{filtered
-												? "Try clearing a filter or changing your search."
-												: "New emails and website chats will appear here live."}
+											{search.q
+												? page.search?.indexing != null
+													? "It may be in an older message that isn't searchable yet."
+													: "Try fewer words, or only the start of one."
+												: filtered
+													? "Try clearing a filter or changing your search."
+													: "New emails and website chats will appear here live."}
 										</EmptyDescription>
 									</EmptyHeader>
 								</Empty>
@@ -1225,6 +1389,9 @@ function InboxWorkspace() {
 												isSelected
 													? "lg:bg-brand/[0.07] lg:dark:bg-white/[0.06]"
 													: "hover:bg-muted/50",
+												r.id === cursor &&
+													!isSelected &&
+													"bg-muted/70 ring-1 ring-brand/50 ring-inset",
 											)}
 										>
 											{/* Selection checkbox / unread indicator */}
@@ -1277,7 +1444,12 @@ function InboxWorkspace() {
 																: "font-medium text-foreground/90",
 														)}
 													>
-														<Ph>{senderName(r.contact)}</Ph>
+														<Ph>
+															<Found
+																text={senderName(r.contact)}
+																terms={terms.people}
+															/>
+														</Ph>
 													</span>
 													{r.messages > 1 && (
 														<span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">
@@ -1286,9 +1458,9 @@ function InboxWorkspace() {
 													)}
 													<span
 														className="shrink-0 text-[11px] text-muted-foreground tabular-nums"
-														title={formatDateTime(r.last_message_at)}
+														title={formatDateTime(rowAt(r))}
 													>
-														<Ph>{formatAgo(r.last_message_at, now)}</Ph>
+														<Ph>{formatAgo(rowAt(r), now)}</Ph>
 													</span>
 												</div>
 
@@ -1310,18 +1482,47 @@ function InboxWorkspace() {
 																: "text-foreground/85",
 														)}
 													>
-														<Ph>{r.subject || "(no subject)"}</Ph>
+														<Ph>
+															<Found
+																text={r.subject || "(no subject)"}
+																terms={terms.words}
+															/>
+														</Ph>
 													</span>
 												</div>
 
-												<p className="mt-0.5 truncate text-xs text-muted-foreground">
+												<p
+													className={cn(
+														"mt-0.5 text-xs text-muted-foreground",
+														r.match
+															? "line-clamp-2 break-words"
+															: "truncate",
+													)}
+												>
 													<Ph>
-														{rowInbox ? `${rowInbox.name} · ` : ""}
-														{brandNames.size > 1 &&
+														{rowInbox && !r.match
+															? `${rowInbox.name} · `
+															: ""}
+														{!r.match &&
+														brandNames.size > 1 &&
 														brandNames.get(r.brand_id)
 															? `${brandNames.get(r.brand_id)} · `
 															: ""}
-														{r.snippet ?? ""}
+														{r.match ? (
+															<>
+																<MatchedBy
+																	match={r.match}
+																	contact={r.contact}
+																	terms={terms.people}
+																/>
+																<Snippet
+																	text={r.match.snippet}
+																	highlights={r.match.highlights}
+																/>
+															</>
+														) : (
+															(r.snippet ?? "")
+														)}
 													</Ph>
 												</p>
 
@@ -1484,6 +1685,7 @@ function InboxWorkspace() {
 						data={conv}
 						viewers={viewers}
 						embedded
+						find={find}
 						onReload={reloadAll}
 						onTriage={triage}
 						onMessageUnread={() => {
@@ -1518,15 +1720,21 @@ function InboxWorkspace() {
 						</span>
 						<div className="max-w-sm">
 							<h2 className="text-base font-semibold">
-								{page.data.length === 0 ? "All caught up" : "Select a conversation"}
+								{search.q
+									? "Choose a result"
+									: page.data.length === 0
+										? "All caught up"
+										: "Select a conversation"}
 							</h2>
 							<p className="mt-1 text-sm text-muted-foreground">
-								{page.data.length === 0
-									? "Incoming emails and website chats show up here in real time."
-									: "Use J and K to move through your queue, R to reply, N for internal notes, and E to resolve."}
+								{search.q
+									? "Press the up and down arrows to move through the results and Enter to open one, at the message that matches."
+									: page.data.length === 0
+										? "Incoming emails and website chats show up here in real time."
+										: "Use J and K to move through your queue, R to reply, N for internal notes, and E to resolve."}
 							</p>
 						</div>
-						{page.address && (
+						{page.address && !search.q && (
 							<div className="mt-2 flex flex-col items-center gap-1 rounded-xl border border-border bg-muted/30 px-4 py-3 text-xs text-muted-foreground">
 								<span>Your brand's receiving address:</span>
 								<Ph>
@@ -1537,7 +1745,7 @@ function InboxWorkspace() {
 								</Ph>
 							</div>
 						)}
-						{canReply && (
+						{canReply && !search.q && (
 							<Button
 								size="sm"
 								variant="outline"

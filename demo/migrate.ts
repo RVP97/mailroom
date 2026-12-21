@@ -1,4 +1,5 @@
 import type { Database } from "sql.js";
+import { PLAIN_TABLE } from "./match";
 
 /** The repo's D1 migrations (drizzle/), in order, as `wrangler d1 migrations apply` runs them. */
 const files = import.meta.glob("../drizzle/*.sql", {
@@ -9,7 +10,10 @@ const files = import.meta.glob("../drizzle/*.sql", {
 
 export function migrate(sqlite: Database) {
 	for (const name of Object.keys(files).sort()) {
-		const sql = (files[name] as string).split("--> statement-breakpoint").join("\n");
+		const sql = (files[name] as string)
+			.split("--> statement-breakpoint")
+			.join("\n")
+			.replace(/CREATE VIRTUAL TABLE `message_search` USING fts5\([^;]*;/, PLAIN_TABLE);
 		try {
 			sqlite.exec(sql);
 		} catch (error) {

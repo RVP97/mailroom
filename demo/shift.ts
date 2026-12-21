@@ -51,6 +51,16 @@ export function shiftDates(sqlite: Database, builtAt: number, now = Date.now()) 
 			}
 		}
 	}
+	// Search's ids are in order of time, 8 a second (src/server/message-index.ts idAt).
+	const ids = days * 86_400 * 8;
+	for (const [t, id] of [
+		["message_index", "id"],
+		["message_texts", "id"],
+		["message_search", "rowid"],
+	]) {
+		sqlite.run(`UPDATE ${t} SET ${id} = -(${id} + ${ids})`);
+		sqlite.run(`UPDATE ${t} SET ${id} = -${id}`);
+	}
 	sqlite.run("COMMIT");
 	sqlite.run("PRAGMA foreign_keys = ON");
 	return days;
