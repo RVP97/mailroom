@@ -1,5 +1,6 @@
 import {
 	Activity,
+	Archive,
 	BarChart3,
 	BookOpen,
 	Bot,
@@ -29,9 +30,11 @@ import {
 	MessageCircle,
 	MessagesSquare,
 	Newspaper,
+	Plug,
 	Route as RouteIcon,
 	ScrollText,
 	Settings,
+	Sparkles,
 	Sun,
 	TrendingUp,
 	UserRound,
@@ -167,6 +170,21 @@ export const DEEPER: NavItem[] = [
 	{ to: "/contacts/leads", label: "Leads", icon: Flame },
 	{ to: "/insights/revenue", label: "Revenue", icon: Coins },
 	{ to: "/activity", label: "Activity", icon: Activity },
+	{ to: "/settings", search: { tab: "team" }, label: "Settings: Team", icon: Users },
+	{ to: "/settings", search: { tab: "sending" }, label: "Settings: Sending", icon: MailCheck },
+	{ to: "/settings", search: { tab: "ai" }, label: "Settings: AI", icon: Sparkles },
+	{
+		to: "/settings",
+		search: { tab: "integrations" },
+		label: "Settings: Integrations",
+		icon: Plug,
+	},
+	{
+		to: "/settings",
+		search: { tab: "data" },
+		label: "Settings: Reports and data",
+		icon: Archive,
+	},
 ];
 
 /** The item the address belongs to: the most specific one that has it. */

@@ -37,7 +37,7 @@ const MODEL_HINTS: Record<AiConfig["provider"], string> = {
 };
 
 /**
- * Optional BYO-key AI Copilot & Auto-Responder configuration (Settings → General).
+ * Optional BYO-key AI Copilot & Auto-Responder configuration (Settings → AI).
  */
 export function AiSettingsCard({ canEdit }: { canEdit: boolean }) {
 	const sketching = useSketching();
