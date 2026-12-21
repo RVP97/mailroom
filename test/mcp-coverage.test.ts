@@ -2,6 +2,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
+import { saveAiSettings } from "@/server/ai";
 import { db, schema } from "@/server/db";
 import { createInbox } from "@/server/inboxes";
 import { buildServer } from "@/server/mcp/server";
@@ -480,5 +481,26 @@ describe("MCP coverage", () => {
 		expect(
 			(await call("save_broadcast", { name: "x", starter: "nothing-like-it" })).failed,
 		).toMatch(/list_starter_designs/);
+	});
+
+	it("tests the AI connection with the saved key, for who manages the settings", async () => {
+		fakeOutside({
+			extra: (url) =>
+				url.host === "api.anthropic.com"
+					? Response.json({ error: { message: "invalid x-api-key" } }, { status: 401 })
+					: undefined,
+		});
+		const org = await seedOrg();
+		await saveAiSettings(org.id, { api_key: "sk-ant-wrong" }, "u");
+		const owner = await seedUser(org.id, "owner");
+		const asOwner = await connect(owner.userId, owner.email);
+		expect(await asOwner.call("test_ai_connection")).toMatchObject({
+			ok: false,
+			model: "claude-sonnet-5-6",
+			error: "Anthropic HTTP 401: invalid x-api-key",
+		});
+		const member = await seedUser(org.id, "member");
+		const asMember = await connect(member.userId, member.email);
+		expect((await asMember.call("test_ai_connection")).failed).toMatch(/permission/);
 	});
 });
