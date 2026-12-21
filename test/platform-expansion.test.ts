@@ -256,7 +256,7 @@ describe("platform expansion", () => {
 			});
 
 			// Seed a closed conversation in the org
-			const convId = `conv_${uid()}`;
+			const convId = crypto.randomUUID();
 			const now = iso();
 			await db.insert(schema.conversations).values({
 				id: convId,

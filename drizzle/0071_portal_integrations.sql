@@ -8,3 +8,25 @@ ALTER TABLE `contacts` ADD COLUMN `portal_company_id` text;
 CREATE INDEX `contacts_portal_company_idx` ON `contacts` (`portal_company_id`) WHERE portal_company_id IS NOT NULL;
 --> statement-breakpoint
 CREATE INDEX `portal_tokens_expires_idx` ON `portal_tokens` (`expires_at`);
+--> statement-breakpoint
+-- Webhook events already taken (Stripe, Polar, Lemon Squeezy, Slack, WhatsApp, Telegram send some
+-- twice). done_at null: being handled; one left behind by a Worker that died is taken again.
+CREATE TABLE `webhook_receipts` (
+	`key` text PRIMARY KEY NOT NULL,
+	`claimed_at` text NOT NULL,
+	`done_at` text
+);
+--> statement-breakpoint
+CREATE INDEX `webhook_receipts_claimed_idx` ON `webhook_receipts` (`claimed_at`);
+--> statement-breakpoint
+-- The Slack thread about a conversation, so a plain reply in it reaches the conversation.
+CREATE TABLE `slack_threads` (
+	`organization_id` text NOT NULL REFERENCES `organization`(`id`) ON DELETE cascade,
+	`channel` text NOT NULL,
+	`thread_ts` text NOT NULL,
+	`conversation_id` text NOT NULL REFERENCES `conversations`(`id`) ON DELETE cascade,
+	`created_at` text NOT NULL,
+	PRIMARY KEY (`organization_id`, `channel`, `thread_ts`)
+);
+--> statement-breakpoint
+CREATE INDEX `slack_threads_conversation_idx` ON `slack_threads` (`conversation_id`);

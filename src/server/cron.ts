@@ -225,4 +225,5 @@ export async function purge(now: number) {
 	await import("./inbox-workflow").then((m) => m.purgeIdempotency(now));
 	await import("./contact-events").then((m) => m.purgeEvents(now));
 	await import("./portal").then((m) => m.purgePortalTokens(now));
+	await import("./webhook-receipts").then((m) => m.purgeReceipts(now));
 }

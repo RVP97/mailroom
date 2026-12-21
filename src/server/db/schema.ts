@@ -2944,3 +2944,36 @@ export const portalTokens = sqliteTable(
 		index("portal_tokens_expires_idx").on(t.expires_at),
 	],
 );
+
+/** Webhook events already taken, each once (src/server/webhook-receipts.ts). */
+export const webhookReceipts = sqliteTable(
+	"webhook_receipts",
+	{
+		/** "<source>:<the provider's id of the event>". */
+		key: text("key").primaryKey(),
+		claimed_at: text("claimed_at").notNull(),
+		/** null: being handled. */
+		done_at: text("done_at"),
+	},
+	(t) => [index("webhook_receipts_claimed_idx").on(t.claimed_at)],
+);
+
+/** The Slack thread about a conversation (src/server/issue-links.ts): replies in it go there. */
+export const slackThreads = sqliteTable(
+	"slack_threads",
+	{
+		/** The organization's id (not a brand's). */
+		organization_id: orgId(),
+		channel: text("channel").notNull(),
+		/** Slack's ts of the thread's first message. */
+		thread_ts: text("thread_ts").notNull(),
+		conversation_id: text("conversation_id")
+			.notNull()
+			.references(() => conversations.id, { onDelete: "cascade" }),
+		created_at: text("created_at").notNull(),
+	},
+	(t) => [
+		primaryKey({ columns: [t.organization_id, t.channel, t.thread_ts] }),
+		index("slack_threads_conversation_idx").on(t.conversation_id),
+	],
+);
