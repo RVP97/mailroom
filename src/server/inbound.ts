@@ -2,6 +2,7 @@ import { and, desc, eq, inArray, like, lt, ne, or, sql } from "drizzle-orm";
 import PostalMime, { type Address, type Email } from "postal-mime";
 import { maskedSearch } from "../lib/permissions";
 import { archiveBucket, archiveReceived, archivingBrands } from "./archive";
+import { ambiguousFrom } from "./auto-mail";
 import {
 	activateRuleSet,
 	activeRuleSet,
@@ -670,7 +671,9 @@ const formatAddress = (a: Address | undefined): string[] => {
 	if (!a) return [];
 	if (a.group) return a.group.flatMap(formatAddress);
 	if (!a.address) return [];
-	return [a.name ? `${a.name.replace(/"/g, "'")} <${a.address}>` : a.address];
+	// Without its own angle brackets: "Ana <ana@bank.com>" as a name must not read as the address.
+	const name = a.name?.replace(/"/g, "'").replace(/[<>]/g, "").trim();
+	return [name ? `${name} <${a.address}>` : a.address];
 };
 const formatAddresses = (list: Address[] | undefined) => (list ?? []).flatMap(formatAddress);
 
@@ -769,6 +772,9 @@ export async function receiveMessage(m: Arrival, now = Date.now()): Promise<Rece
 	} catch (error) {
 		console.error("inbound: message not parsed", error);
 	}
+	// DMARC passed for one sender, but the message names several: which one isn't known.
+	if (m.verdicts.dmarc === "PASS" && ambiguousFrom(parsed))
+		m = { ...m, verdicts: { ...m.verdicts, dmarc: "GRAY" } };
 	const h = m.headers ?? {};
 	const at = m.at;
 	const attachments = attachmentsOf(parsed);
