@@ -3,10 +3,11 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import { bareAddress } from "./aws/mime";
 import { broadcastContent } from "./broadcasts";
 import { db, schema } from "./db";
+import { isTransient } from "./db/retry";
 import { maxSendRate } from "./env";
 import { domainFor, orgContext } from "./org";
 import { paceFor } from "./org-aws";
-import { deliver, markRefused, markSent, storedContents } from "./send";
+import { deliver, dropLeft, leftSince, markRefused, markSent, storedContents } from "./send";
 import { iso } from "./time";
 
 /**
@@ -52,16 +53,27 @@ export class Dispatcher extends DurableObject {
 
 	async alarm(): Promise<void> {
 		const now = Date.now();
+		await this.settleUnrecorded();
 		const claimed = await claimDue(now, PER_RUN);
 		const bodies = await storedContents(claimed.map((r) => r.id));
 		const stopped = await stoppedBroadcasts(claimed);
+		const left = await leftSince(claimed);
 		const warmupCounts = new Map<string, { sent: number; bounced: number }>();
-		for (const row of claimed) {
+		for (const email of claimed) {
+			let row = email;
+			let messageId: string | null = null;
 			try {
 				// A broadcast canceled (or deleted) after this email was queued: it doesn't go.
 				if (row.broadcast_id && stopped.has(row.broadcast_id)) {
 					await cancelClaimed(row.id, now);
 					continue;
+				}
+				// Someone suppressed or unsubscribed since it was queued: it goes without them.
+				const gone = left.get(row.id);
+				if (gone) {
+					const rest = await dropLeft(row, gone, now);
+					if (!rest) continue;
+					row = rest;
 				}
 				const ctx = await orgContext(row.organization_id);
 				const senderDomain = domainFor(ctx, bareAddress(row.from));
@@ -102,7 +114,7 @@ export class Dispatcher extends DurableObject {
 					bodies.get(row.id) ??
 					(fromBroadcast && { content: fromBroadcast, attachments: [] });
 				if (!stored) throw new Error("The email's content is gone (past its retention)");
-				const messageId = await deliver(ctx, row, stored.content, {
+				messageId = await deliver(ctx, row, stored.content, {
 					gate: async (brandId) => {
 						const pace = await paceFor(brandId);
 						const wait = await this.reserve(pace.key, pace.perSecond);
@@ -116,9 +128,21 @@ export class Dispatcher extends DurableObject {
 				}
 				// Attachments were only kept to send: the dashboard needs the rest.
 				if (stored.content.attachments?.length)
-					await dropAttachments(row.id, stored.content);
+					await dropAttachments(row.id, stored.content).catch((error) =>
+						console.error("dispatcher: attachments not dropped", row.id, error),
+					);
 			} catch (error) {
-				const outcome = await markRefused(row, error, now);
+				// It went; what failed is writing that down. Back in the queue it would go twice.
+				if (messageId) {
+					console.error("dispatcher: sent but not recorded yet", row.id, error);
+					await this.ctx.storage.put(`${UNRECORDED}${row.id}`, messageId);
+					continue;
+				}
+				// Refused, and D1 won't take that either: its claim runs out and it's tried again.
+				const outcome = await markRefused(row, error, now).catch((e) => {
+					console.error("dispatcher: refusal not recorded", row.id, e);
+					return "retry" as const;
+				});
 				if (outcome === "retry") {
 					console.warn("dispatcher: transient send failure, retrying", row.id, error);
 				} else {
@@ -129,7 +153,29 @@ export class Dispatcher extends DurableObject {
 		const next = claimed.length === PER_RUN ? Date.now() : await nextDue();
 		if (next !== null) await this.ctx.storage.setAlarm(Math.max(next, Date.now()));
 	}
+
+	/**
+	 * Records the emails that went while D1 was failing, before anything is claimed: their claims
+	 * run out, and a run that took them again would send them twice. Still failing: it throws, and
+	 * the alarm tries again later without claiming.
+	 */
+	private async settleUnrecorded() {
+		const waiting = await this.ctx.storage.list<string>({ prefix: UNRECORDED });
+		for (const [key, messageId] of waiting) {
+			const id = key.slice(UNRECORDED.length);
+			await markSent(id, messageId).catch(async (error) => {
+				if (isTransient(error)) throw error;
+				// D1 is fine and refuses this one: sent, without the id, rather than stop the queue.
+				console.error("dispatcher: sent, but its id was refused", id, messageId, error);
+				await markSent(id, null);
+			});
+			await this.ctx.storage.delete(key);
+		}
+	}
 }
+
+/** In the object's own storage: emails that went while D1 couldn't record it, with SES's id. */
+const UNRECORDED = "unrecorded:";
 
 const HOLD_MS = 15 * 60_000;
 

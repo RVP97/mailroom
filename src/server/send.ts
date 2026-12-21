@@ -7,8 +7,10 @@ import { SesError, sendRaw } from "./aws/ses";
 import { sha256Hex } from "./aws/sigv4";
 import { credentialsRefused, credentialsWorked } from "./aws-health";
 import { brandIds, brandIn } from "./brands";
+import { ALL_BROADCASTS_GROUP } from "./contacts";
 import { bump } from "./counters";
 import { batch, chunk, db, schema } from "./db";
+import { retrying } from "./db/retry";
 import type { AttachmentInfo, EmailStatus } from "./db/schema";
 import { ApiError, validation } from "./errors";
 import { firewallBlocks, getFirewall, RULE_LABEL } from "./firewall";
@@ -439,6 +441,118 @@ export function recipientsOf(
 	return { to: keep(row.to), cc: keep(row.cc), bcc: keep(row.bcc) };
 }
 
+type EmailRow = typeof schema.emails.$inferSelect;
+
+/**
+ * Who left since these emails were queued (a broadcast goes out over hours): of each email, the
+ * recipients now suppressed or out of its unsubscribe group, with why. A broadcast also leaves out
+ * whoever left all of them, not only its topic. Two reads by primary key for the whole claim,
+ * however many brands and groups are in it: the addresses travel as one JSON parameter.
+ */
+export async function leftSince(rows: EmailRow[]): Promise<Map<string, Record<string, string>>> {
+	const out = new Map<string, Record<string, string>>();
+	const people = rows.flatMap((row) => {
+		const { to, cc, bcc } = recipientsOf(row);
+		const groups = new Set([
+			...(row.unsubscribe_group ? [row.unsubscribe_group] : []),
+			...(row.broadcast_id ? [ALL_BROADCASTS_GROUP] : []),
+		]);
+		return [...to, ...cc, ...bcc].map((a) => ({
+			id: row.id,
+			brand: row.organization_id,
+			address: bareAddress(a).toLowerCase(),
+			groups: [...groups],
+		}));
+	});
+	if (!people.length) return out;
+	const keys = (list: string[][]) =>
+		JSON.stringify([...new Set(list.map((k) => JSON.stringify(k)))].map((k) => JSON.parse(k)));
+	const [suppressed, gone] = await Promise.all([
+		db.all<{ brand: string; address: string; reason: string }>(
+			sql`SELECT s.organization_id AS brand, s.address AS address, s.reason AS reason FROM json_each(${keys(people.map((p) => [p.brand, p.address]))}) AS k CROSS JOIN suppressions AS s WHERE s.organization_id = json_extract(k.value, '$[0]') AND s.address = json_extract(k.value, '$[1]')`,
+		),
+		db.all<{ brand: string; name: string; address: string }>(
+			sql`SELECT u.organization_id AS brand, u."group" AS name, u.address AS address FROM json_each(${keys(people.flatMap((p) => p.groups.map((g) => [p.brand, g, p.address])))}) AS k CROSS JOIN unsubscribes AS u WHERE u.organization_id = json_extract(k.value, '$[0]') AND u."group" = json_extract(k.value, '$[1]') AND u.address = json_extract(k.value, '$[2]')`,
+		),
+	]);
+	const why = new Map(suppressed.map((r) => [`${r.brand} ${r.address}`, r.reason]));
+	const left = new Set(gone.map((r) => `${r.brand} ${r.name} ${r.address}`));
+	for (const p of people) {
+		const reason = why.get(`${p.brand} ${p.address}`);
+		const group = p.groups.find((g) => left.has(`${p.brand} ${g} ${p.address}`));
+		if (!reason && !group) continue;
+		const dropped = out.get(p.id) ?? {};
+		dropped[p.address] = reason ? `suppressed (${reason})` : `unsubscribed (${group})`;
+		out.set(p.id, dropped);
+	}
+	return out;
+}
+
+/**
+ * Leaves those people out of a claimed email: the row to send to the rest, or null when nobody is
+ * left (it's recorded as suppressed, like one with nobody to send to from the start).
+ */
+export async function dropLeft(
+	row: EmailRow,
+	left: Record<string, string>,
+	now = Date.now(),
+): Promise<EmailRow | null> {
+	const e = schema.emails;
+	const next = { ...row, dropped: { ...row.dropped, ...left } };
+	const { to, cc, bcc } = recipientsOf(next);
+	const claimed = and(eq(e.id, row.id), eq(e.status, "sending"));
+	if (to.length || cc.length || bcc.length) {
+		await retrying(() => db.update(e).set({ dropped: next.dropped }).where(claimed));
+		return next;
+	}
+	const error = Object.entries(next.dropped)
+		.map(([a, r]) => `${a}: ${r}`)
+		.join("; ");
+	const [gone] = await db
+		.update(e)
+		.set({
+			status: "suppressed",
+			dropped: next.dropped,
+			error,
+			send_at: null,
+			locked_until: null,
+			last_event: "suppressed",
+			last_event_at: iso(now),
+		})
+		.where(claimed)
+		.returning({ id: e.id });
+	if (gone) {
+		if (!row.broadcast_id) await replyNeverWent(row.id, now);
+		await countAndTell(row, "suppressed", { reason: error }, now);
+	}
+	return null;
+}
+
+/** If it was a conversation's reply, the conversation isn't answered by it. */
+const replyNeverWent = (emailId: string, now: number) =>
+	import("./conversations")
+		.then((m) => m.replyFailed(emailId, now))
+		.catch((error) => console.error("send: reply failure not recorded", error));
+
+/** An email that never went, in the day's counters and to the webhooks (its row is saved: best effort). */
+async function countAndTell(
+	row: Pick<EmailRow, "id" | "organization_id" | "from">,
+	how: "suppressed" | "failed",
+	data: Record<string, unknown>,
+	now: number,
+) {
+	try {
+		await batch(bump(row.organization_id, dayOf(now), row.from, how));
+	} catch (error) {
+		console.error("send: not counted", row.id, error);
+	}
+	await tell(row.organization_id, `email.${how}`, row.id, data, now);
+}
+
+/** An event to the webhooks after the email's row is saved: it can't undo or fail the send. */
+const tell = (...a: Parameters<typeof emitEvent>) =>
+	emitEvent(...a).catch((error) => console.error("send: webhook event not queued", a[2], error));
+
 /** Evaluated in order after a single queued email is inserted, before the batch commits. */
 type QueueGuard = { rejectIf: SQL; error: Error };
 
@@ -613,20 +727,22 @@ export async function deliver(
 	return messageId;
 }
 
-/** After SES took an email. */
-export async function markSent(emailId: string, messageId: string, now = Date.now()) {
+/** After SES took an email. Setting it twice changes nothing, so a dropped connection retries. */
+export async function markSent(emailId: string, messageId: string | null, now = Date.now()) {
 	const e = schema.emails;
-	await db
-		.update(e)
-		.set({
-			message_id: messageId,
-			status: advanceStatus("sent") as unknown as EmailStatus,
-			sent_at: sql`COALESCE(${e.sent_at}, ${iso(now)})`,
-			last_event: sql`COALESCE(${e.last_event}, 'sent')`,
-			last_event_at: sql`COALESCE(${e.last_event_at}, ${iso(now)})`,
-			locked_until: null,
-		})
-		.where(eq(e.id, emailId));
+	await retrying(() =>
+		db
+			.update(e)
+			.set({
+				...(messageId ? { message_id: messageId } : {}),
+				status: advanceStatus("sent") as unknown as EmailStatus,
+				sent_at: sql`COALESCE(${e.sent_at}, ${iso(now)})`,
+				last_event: sql`COALESCE(${e.last_event}, 'sent')`,
+				last_event_at: sql`COALESCE(${e.last_event_at}, ${iso(now)})`,
+				locked_until: null,
+			})
+			.where(eq(e.id, emailId)),
+	);
 }
 
 /** Transient SES failures are retried by the Dispatcher this many times (backing off). */
@@ -698,15 +814,10 @@ export async function markRefused(
 		.where(and(eq(e.id, row.id), eq(e.status, "sending")))
 		.returning({ from: e.from });
 	if (!failed) return "failed";
-	await batch(bump(row.organization_id, dayOf(now), failed.from, "failed"));
-	// A conversation's reply that never went: the conversation isn't answered by it.
-	await import("./conversations")
-		.then((m) => m.replyFailed(row.id, now))
-		.catch((error) => console.error("send: reply failure not recorded", error));
-	await emitEvent(
-		row.organization_id,
-		"email.failed",
-		row.id,
+	await replyNeverWent(row.id, now);
+	await countAndTell(
+		{ ...row, from: failed.from },
+		"failed",
 		{ failed: { reason: message } },
 		now,
 	);
@@ -862,21 +973,14 @@ export async function createEmails(
 	for (const p of prepared) {
 		const row = p.row as typeof schema.emails.$inferSelect;
 		if (row.status === "suppressed" || row.status === "failed") {
-			await batch(bump(row.organization_id, dayOf(now), row.from, row.status));
-			await emitEvent(
-				organizationId,
-				row.status === "suppressed" ? "email.suppressed" : "email.failed",
-				row.id,
-				{ reason: row.error },
-				now,
-			);
+			await countAndTell(row, row.status, { reason: row.error }, now);
 			results.push({ id: row.id, status: row.status });
 			continue;
 		}
 		if (row.status !== "sending") {
 			queued = true;
 			if (row.status === "scheduled")
-				await emitEvent(organizationId, "email.scheduled", row.id, {}, now);
+				await tell(organizationId, "email.scheduled", row.id, {}, now);
 			results.push({ id: row.id, status: row.status });
 			continue;
 		}
@@ -887,7 +991,11 @@ export async function createEmails(
 				{ ...p.content, attachments: p.files },
 				o,
 			);
-			await markSent(row.id, messageId, Date.now());
+			// It went, whatever the database says next: never back to the queue. Unrecorded, it
+			// reads as interrupted until SES's Send event puts it right.
+			await markSent(row.id, messageId, Date.now()).catch((error) =>
+				console.error("send: sent but not recorded", row.id, messageId, error),
+			);
 			results.push({ id: row.id, status: "sent" });
 		} catch (error) {
 			const outcome = await markRefused(

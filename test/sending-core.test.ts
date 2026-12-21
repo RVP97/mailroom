@@ -1,3 +1,4 @@
+import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { eq } from "drizzle-orm";
 import { SQLiteSyncDialect } from "drizzle-orm/sqlite-core";
@@ -11,13 +12,35 @@ import {
 import { createSegment } from "@/server/contacts";
 import { dueQuery, settleQuery } from "@/server/cron";
 import { db, schema } from "@/server/db";
-import { claimDue, claimQuery } from "@/server/dispatcher";
+import { claimDue, claimQuery, type Dispatcher } from "@/server/dispatcher";
 import { listEmails, listQuery } from "@/server/queries";
+import { createEmails, parseSend } from "@/server/send";
+import { addSuppression } from "@/server/suppressions";
 import { iso } from "@/server/time";
+import { addUnsubscribe } from "@/server/unsubscribes";
 import { fakeOutside, seedOrg, uid } from "./helpers";
 
 const DB = (env as unknown as { DB: D1Database }).DB;
 const NOW = Date.parse("2026-12-10T12:00:00.000Z");
+
+/** One run of the Dispatcher's alarm; the next is left to the test. */
+async function dispatch() {
+	const ns = (env as unknown as { DISPATCHER: DurableObjectNamespace<Dispatcher> }).DISPATCHER;
+	await runInDurableObject(ns.get(ns.idFromName("dispatcher")), async (o: Dispatcher, state) => {
+		await o.alarm();
+		await state.storage.deleteAlarm();
+	});
+}
+
+/** Who each email SES took went to. */
+const sentTo = (aws: ReturnType<typeof fakeOutside>) =>
+	aws.sends.map((s) => {
+		const d = s.body.Destination as Record<string, string[] | undefined>;
+		return [...(d.ToAddresses ?? []), ...(d.CcAddresses ?? []), ...(d.BccAddresses ?? [])];
+	});
+
+const emailRow = (id: string) =>
+	db.select().from(schema.emails).where(eq(schema.emails.id, id)).get();
 
 /** How SQLite would run a statement, one line a step. */
 async function planOf(query: { sql: string; params: unknown[] }) {
@@ -315,5 +338,127 @@ describe("queueing a broadcast", () => {
 		await runBroadcasts(NOW, undefined, 0);
 		expect(await queuedFor(one.b.id)).toHaveLength(1000);
 		expect(await queuedFor(two.b.id)).toHaveLength(3);
+	});
+});
+
+describe("people who leave while their email waits", () => {
+	it("skips a broadcast's email to someone who unsubscribed or was suppressed since", async () => {
+		const aws = fakeOutside();
+		const org = await seedOrg();
+		const other = await seedOrg();
+		const to = (name: string, extra: Partial<Row> = {}) => ({
+			from: `Hotel <news@${org.domain}>`,
+			to: [`${name}@cliente.test`],
+			recipient: `${name}@cliente.test`,
+			broadcast_id: null,
+			unsubscribe_group: "topic:t-1",
+			...extra,
+		});
+		const b = await createBroadcast(org.id, org.id, {
+			name: "News",
+			from: `Hotel <news@${org.domain}>`,
+			subject: "s",
+			html: "<p>Hi</p>",
+		});
+		const [stays, left, leftAll, bounced, elsewhere] = await put(org.id, [
+			to("stays", { broadcast_id: b.id }),
+			to("left", { broadcast_id: b.id }),
+			to("leftall", { broadcast_id: b.id }),
+			to("bounced", { broadcast_id: b.id }),
+			to("elsewhere", { broadcast_id: b.id }),
+		]);
+		await addUnsubscribe(org.id, "topic:t-1", "left@cliente.test");
+		await addUnsubscribe(org.id, "broadcasts", "leftall@cliente.test");
+		await addSuppression(org.id, "bounced@cliente.test");
+		// Leaving another topic, or another brand, isn't leaving this one.
+		await addUnsubscribe(org.id, "topic:t-2", "elsewhere@cliente.test");
+		await addUnsubscribe(other.id, "topic:t-1", "elsewhere@cliente.test");
+
+		await dispatch();
+		expect(sentTo(aws).flat().sort()).toEqual(["elsewhere@cliente.test", "stays@cliente.test"]);
+		expect((await emailRow(stays as string))?.status).toBe("sent");
+		expect((await emailRow(elsewhere as string))?.status).toBe("sent");
+		for (const [id, why] of [
+			[left, "unsubscribed (topic:t-1)"],
+			[leftAll, "unsubscribed (broadcasts)"],
+			[bounced, "suppressed (manual)"],
+		] as const) {
+			const row = await emailRow(id as string);
+			expect(row).toMatchObject({ status: "suppressed", send_at: null, locked_until: null });
+			expect(Object.values(row?.dropped ?? {})).toEqual([why]);
+		}
+		const [day] = await db
+			.select()
+			.from(schema.dailyStats)
+			.where(eq(schema.dailyStats.organization_id, org.id));
+		expect(day?.suppressed).toBe(3);
+	});
+
+	it("sends a scheduled email to the rest when one of its people is out", async () => {
+		const aws = fakeOutside();
+		const org = await seedOrg();
+		const [r] = await createEmails(
+			org.id,
+			[
+				parseSend({
+					from: `a@${org.domain}`,
+					to: ["Ana <Ana@cliente.test>", "ben@cliente.test"],
+					cc: "cc@cliente.test",
+					subject: "s",
+					text: "t",
+				}),
+			],
+			{ queue: true },
+		);
+		await addSuppression(org.id, "ana@cliente.test");
+		await dispatch();
+		expect(sentTo(aws)).toEqual([["ben@cliente.test", "cc@cliente.test"]]);
+		expect(await emailRow(r?.id as string)).toMatchObject({
+			status: "sent",
+			dropped: { "ana@cliente.test": "suppressed (manual)" },
+		});
+	});
+});
+
+describe("an email SES took", () => {
+	it("never goes twice because D1 couldn't record it", async () => {
+		const aws = fakeOutside();
+		const org = await seedOrg();
+		vi.spyOn(console, "error").mockImplementation(() => {});
+		const input = parseSend({
+			from: `a@${org.domain}`,
+			to: "b@cliente.test",
+			subject: "s",
+			text: "t",
+		});
+		const [queued] = await createEmails(org.id, [input], { queue: true });
+		await DB.prepare(
+			"CREATE TRIGGER test_no_sent BEFORE UPDATE OF sent_at ON emails BEGIN SELECT RAISE(ABORT, 'D1_ERROR: Network connection lost'); END",
+		).run();
+		let single: Awaited<ReturnType<typeof createEmails>>[number] | undefined;
+		try {
+			await dispatch();
+			[single] = await createEmails(org.id, [input]);
+			expect(aws.sends).toHaveLength(2);
+			// Neither is back in the queue.
+			expect((await emailRow(queued?.id as string))?.status).toBe("sending");
+			expect((await emailRow(single?.id as string))?.status).toBe("sending");
+			expect(single?.status).toBe("sent");
+			// D1 still down: nothing new is claimed before what went is written down.
+			await expect(dispatch()).rejects.toThrow(/Failed query: update "emails"/);
+		} finally {
+			await DB.prepare("DROP TRIGGER test_no_sent").run();
+		}
+		// Its claim ran out meanwhile: recorded first, so it isn't taken again.
+		await db
+			.update(schema.emails)
+			.set({ locked_until: iso(Date.now() - 1000) })
+			.where(eq(schema.emails.id, queued?.id as string));
+		await dispatch();
+		expect(aws.sends).toHaveLength(2);
+		expect(await emailRow(queued?.id as string)).toMatchObject({
+			status: "sent",
+			message_id: expect.stringMatching(/^0100-fake-/),
+		});
 	});
 });
