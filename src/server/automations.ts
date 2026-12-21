@@ -1,6 +1,7 @@
 import { and, asc, desc, eq, inArray, isNull, lt, lte, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { fill, htmlToText } from "../lib/template-fill";
+import { htmlFor } from "./block-conditions";
 import { orgOf } from "./brands";
 import { type EventSource, storeEvent } from "./contact-events";
 import {
@@ -1118,7 +1119,10 @@ async function sendStep(
 	const escaped = Object.fromEntries(
 		Object.entries(values).map(([k, v]) => [k, typeof v === "string" ? escapeHtml(v) : v]),
 	);
-	const html = fill(p.html, escaped);
+	const html = fill(
+		await htmlFor(p, { values, contact, title: s.subject || p.subject }),
+		escaped,
+	);
 	const text = p.text === "" ? undefined : p.text ? fill(p.text, values) : htmlToText(html);
 	const input = parseSend({
 		from: s.from || p.from,

@@ -1,12 +1,14 @@
 import { and, desc, eq, or } from "drizzle-orm";
 import { z } from "zod";
-import { type EmailDoc, parseDoc, renderEmail } from "../lib/email-doc";
+import { type EmailDoc, hasBlockConditions, parseDoc, renderEmail } from "../lib/email-doc";
 import { contactKeyMixups, fill, fillOnly, htmlToText } from "../lib/template-fill";
 import { bareAddress } from "./aws/mime";
+import { htmlFor, personAt } from "./block-conditions";
 import { db, schema } from "./db";
 import type { TemplateContent, TemplateVariable } from "./db/schema";
 import { ApiError, notFound, validation } from "./errors";
 import { publicUrl } from "./public-host";
+import type { parseSend } from "./send";
 import { iso } from "./time";
 import { PLACEHOLDERS } from "./unsubscribes";
 
@@ -356,8 +358,10 @@ export function variableValues(
 export function renderContent(
 	c: Pick<TemplateContent, "subject" | "html" | "text">,
 	values: Record<string, string | number | null | undefined>,
+	/** The values as the HTML gets them (a contact's, escaped). */
+	inHtml = values,
 ) {
-	const html = fill(c.html, values);
+	const html = fill(c.html, inHtml);
 	return {
 		subject: c.subject === null ? null : fill(c.subject, values),
 		html,
@@ -375,11 +379,23 @@ export const templateRef = z.object({
  * A send that names a template becomes a plain one: the published template's content with the
  * variables in, its From, subject and Reply-To unless the send has its own. Anything else goes
  * through as it is. `template_id` tells which template it was.
+ *
+ * A template with conditional blocks shows each send the blocks its one recipient should see: the
+ * brand's contact with that address, if there is one, with the variables given on top. That
+ * contact's values also fill the placeholders, so a block shown because a name is set has the name.
+ * Several `to` addresses share one message, so no contact decides for them; without a contact only
+ * the variables count (see src/server/block-conditions.ts).
  */
 export async function applyTemplate(
 	organizationId: string,
 	raw: unknown,
 	where = "",
+	o: {
+		/** The brand the request acts on (else the From's). */
+		brand?: string | null;
+		/** Fill it in as this address's contact, conditional blocks or not (a test send). */
+		as?: string;
+	} = {},
 ): Promise<unknown> {
 	if (!raw || typeof raw !== "object" || !("template" in raw)) return raw;
 	const { template, ...send } = raw as Record<string, unknown> & { template: unknown };
@@ -401,16 +417,31 @@ export async function applyTemplate(
 	// The reserved names, for sends that aren't to a contact: the first recipient's address, and
 	// no name (so {{{FIRST_NAME|there}}} reads "there").
 	const to = Array.isArray(send.to) ? send.to[0] : send.to;
-	const r = renderContent(p, {
+	const from = (send.from as string | undefined) ?? p.from;
+	const alone = !Array.isArray(send.to) || send.to.length === 1;
+	const address =
+		o.as ?? (alone && typeof to === "string" && hasBlockConditions(p.design) ? to : null);
+	const person =
+		address && typeof from === "string" && from
+			? await personAt(await brandOf(organizationId, send, from, o), address)
+			: null;
+	const base = {
 		FIRST_NAME: "",
 		LAST_NAME: "",
 		EMAIL: typeof to === "string" ? bareAddress(to) : "",
-		// Survey answers from a send to no contact are a visitor's.
-		SURVEY_URL: `${publicUrl()}/s/web`,
-		...values,
+		...person?.values,
+		// Survey answers from a send to no contact are a visitor's (a test's, the contact's own).
+		SURVEY_URL: (o.as && person?.values.SURVEY_URL) || `${publicUrl()}/s/web`,
+	};
+	const all = { ...base, ...values };
+	const html = await htmlFor(p, {
+		values: all,
+		contact: person?.contact,
+		title: (send.subject as string | undefined) ?? p.subject,
 	});
+	// The contact's own values are escaped for the HTML; variables go in as given.
+	const r = renderContent({ ...p, html }, all, { ...escaped(base), ...values });
 	const subject = (send.subject as string | undefined) ?? r.subject;
-	const from = (send.from as string | undefined) ?? p.from;
 	if (!from) throw validation(`${where}from is required (the template has no default From)`);
 	if (subject === null || subject === undefined)
 		throw validation(`${where}subject is required (the template has no default subject)`);
@@ -434,5 +465,27 @@ export async function applyTemplate(
 		template_id: t.id,
 	};
 }
+
+/** The brand whose contacts a template send looks in: the request's, else as the send resolves it. */
+async function brandOf(
+	organizationId: string,
+	send: Record<string, unknown>,
+	from: string,
+	o: { brand?: string | null },
+) {
+	if (o.brand) return o.brand;
+	const { brandForSend } = await import("./send");
+	const brand =
+		typeof send.brand === "string" && send.brand.trim() ? send.brand.trim() : undefined;
+	return brandForSend(organizationId, [{ from, brand } as ReturnType<typeof parseSend>]);
+}
+
+const escaped = <T extends Record<string, string | number>>(values: T) =>
+	Object.fromEntries(
+		Object.entries(values).map(([k, v]) => [
+			k,
+			typeof v === "string" ? v.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`) : v,
+		]),
+	);
 
 export { fill, htmlToText } from "../lib/template-fill";

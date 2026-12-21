@@ -650,7 +650,11 @@ async function issuePage(x: Broadcast, n: Newsletter | null) {
 	// On the web the email's footer (why you got it, unsubscribe) has nothing to say.
 	const design = parseDoc(x.design);
 	const source = design
-		? renderEmail({ ...design, blocks: design.blocks.filter((bl) => bl.type !== "footer") })
+		? renderEmail(
+				{ ...design, blocks: design.blocks.filter((bl) => bl.type !== "footer") },
+				// Conditional blocks as a visitor (no contact) sees them.
+				{ context: { values } },
+			)
 		: x.html || `<pre>${esc(x.text ?? "")}</pre>`;
 	let doc = fill(source, values);
 	const subject = fill(subjectOf(x), values);

@@ -4,8 +4,8 @@
  * to anyone else, blank names, so each placeholder shows its fallback.
  */
 import { fill, htmlToText } from "../lib/template-fill";
+import { htmlFor, personAt } from "./block-conditions";
 import { type Broadcast, escapeHtml } from "./broadcasts";
-import { contactValuesAt } from "./contacts";
 import { kickDispatcher, rateGate } from "./dispatcher";
 import { baseUrl } from "./env";
 import { brandForSend, createEmails, parseSend, type SendOptions } from "./send";
@@ -35,12 +35,12 @@ export async function sendBroadcastTest(
 	to: string[],
 	source: Source,
 ) {
-	const contact = await contactValuesAt(x.organization_id, to[0] ?? "");
+	const person = await personAt(x.organization_id, to[0] ?? "");
 	const values: Record<string, string | number> = {
 		FIRST_NAME: "",
 		LAST_NAME: "",
 		EMAIL: to[0] ?? "",
-		...contact,
+		...person?.values,
 		WEB_VERSION_URL: `${baseUrl()}/view/${x.id}`,
 		REFERRAL_URL: "#referral-link",
 		REFERRAL_PAGE_URL: "#referral-page",
@@ -52,7 +52,8 @@ export async function sendBroadcastTest(
 	const escaped = Object.fromEntries(
 		Object.entries(values).map(([k, v]) => [k, typeof v === "string" ? escapeHtml(v) : v]),
 	);
-	const html = x.html ? fill(x.html, escaped) : undefined;
+	const shown = await htmlFor(x, { values, contact: person?.contact, title: x.subject });
+	const html = shown ? fill(shown, escaped) : undefined;
 	const input = parseSend({
 		brand: x.organization_id,
 		from: x.from,
@@ -76,20 +77,17 @@ export async function sendTemplateTest(
 	},
 	source: Source,
 ) {
-	const withValues = async (contact: Record<string, string | number>) =>
-		parseSend(
-			await applyTemplate(organizationId, {
+	const input = parseSend(
+		await applyTemplate(
+			organizationId,
+			{
 				to: o.to,
 				...(o.from?.trim() ? { from: o.from.trim() } : {}),
-				template: { id: o.template, variables: { ...contact, ...o.variables } },
-			}),
-		);
-	let input = await withValues({});
-	// The brand comes from the From, so the contact is looked up once it's known.
-	const contact = await contactValuesAt(
-		await brandForSend(organizationId, [input]),
-		o.to[0] ?? "",
+				template: { id: o.template, variables: o.variables },
+			},
+			"",
+			{ as: o.to[0] },
+		),
 	);
-	if (contact) input = await withValues(contact);
 	return sendOne(organizationId, input, source);
 }

@@ -308,7 +308,9 @@ async function receivedOf(auth: KeyAuth, id: string) {
 }
 
 const sendEmail: Handler = async (req, auth) => {
-	const input = parseSend(await applyTemplate(auth.organizationId, await body(req)));
+	const input = parseSend(
+		await applyTemplate(auth.organizationId, await body(req), "", { brand: auth.brandId }),
+	);
 	const brand = auth.brandId
 		? await writeBrand(auth, input.brand)
 		: await brandForSend(auth.organizationId, [input]);
@@ -346,7 +348,9 @@ const sendBatch: Handler = async (req, auth) => {
 	if (!Array.isArray(raw) || !raw.length || raw.length > 100)
 		throw validation("The body must be an array of 1 to 100 emails");
 	const filled = await Promise.all(
-		raw.map((item, i) => applyTemplate(auth.organizationId, item, `[${i}].`)),
+		raw.map((item, i) =>
+			applyTemplate(auth.organizationId, item, `[${i}].`, { brand: auth.brandId }),
+		),
 	);
 	const inputs = filled.map((item, i) => {
 		const input = parseSend(item, `[${i}].`);
