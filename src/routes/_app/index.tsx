@@ -253,7 +253,9 @@ function Overview() {
 				}
 				actions={
 					<>
+						{/* On phones the two filters share a line and the range gets its own. */}
 						<BrandFilter
+							className="max-sm:basis-[calc(50%-0.25rem)]"
 							brands={data.brands}
 							value={search.brand}
 							onChange={(brand) =>
@@ -275,7 +277,7 @@ function Overview() {
 							>
 								<SelectTrigger
 									aria-label="Sending domain"
-									className="flex-1 sm:w-52 sm:flex-none"
+									className="flex-1 max-sm:basis-[calc(50%-0.25rem)] sm:w-52 sm:flex-none"
 								>
 									<SelectValue />
 								</SelectTrigger>
@@ -297,6 +299,7 @@ function Overview() {
 						<ToggleGroup
 							type="single"
 							variant="outline"
+							className="max-sm:w-full"
 							value={String(days)}
 							onValueChange={(v) =>
 								v &&
@@ -310,6 +313,7 @@ function Overview() {
 								<ToggleGroupItem
 									key={v}
 									value={String(v)}
+									className="max-sm:flex-1"
 									// Hovering a range fetches it, so the click shows it at once.
 									onPointerEnter={() =>
 										void router
@@ -864,7 +868,7 @@ function RateCard({
 							height={150}
 							format={(v) => formatPercent(v, digits)}
 							formatAxis={(v) => formatPercent(v, v < 0.01 ? 2 : 1)}
-							maxDomain={series.length ? undefined : 0}
+							fraction
 							sub={(row, key) => {
 								const n = Number(row[`n_${key}`]) || 0;
 								const whole = Number(row[base]) || 0;
