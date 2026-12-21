@@ -186,8 +186,9 @@ describe("the SDK", () => {
 		expect(urls).toHaveLength(asked);
 	});
 
-	it("isn't published by accident: its name and publishing are the owner's to decide", () => {
-		expect(pkg.private).toBe(true);
+	it("is published as mailroom-email, with no dependencies", () => {
+		// mailroom, mailroom-sdk and @mailroom/sdk on npm are other people's.
+		expect(pkg.name).toBe("mailroom-email");
 		expect(pkg).not.toHaveProperty("dependencies");
 		// `import "./sdk"` in an app that copied the folder must find index.ts, not a build.
 		expect(pkg).not.toHaveProperty("main");
