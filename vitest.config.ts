@@ -26,5 +26,7 @@ export default defineConfig(async () => ({
 	test: {
 		setupFiles: ["./test/setup.ts"],
 		testTimeout: 20_000,
+		// Vitest blanks CSS files: test/contrast.test.ts reads this one's text.
+		css: { include: [/styles\.css\?raw$/] },
 	},
 }));
