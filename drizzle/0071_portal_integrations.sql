@@ -30,3 +30,47 @@ CREATE TABLE `slack_threads` (
 );
 --> statement-breakpoint
 CREATE INDEX `slack_threads_conversation_idx` ON `slack_threads` (`conversation_id`);
+
+--> statement-breakpoint
+-- Billing: Stripe names the customer by id only on a subscription, so the email learned from
+-- checkouts, invoices and customers is kept with it.
+CREATE TABLE `billing_customers` (
+	`connector_id` text NOT NULL REFERENCES `billing_connectors`(`id`) ON DELETE cascade,
+	`customer_id` text NOT NULL,
+	`email` text NOT NULL,
+	`name` text,
+	`domain` text,
+	`event_at` text NOT NULL,
+	PRIMARY KEY (`connector_id`, `customer_id`)
+);
+--> statement-breakpoint
+CREATE INDEX `billing_customers_domain_idx` ON `billing_customers` (`domain`);
+--> statement-breakpoint
+-- Each subscription as its last event had it: a company's MRR is the sum of its people's.
+CREATE TABLE `billing_subscriptions` (
+	`connector_id` text NOT NULL REFERENCES `billing_connectors`(`id`) ON DELETE cascade,
+	`subscription_id` text NOT NULL,
+	`customer_id` text NOT NULL,
+	`status` text NOT NULL,
+	`plan` text,
+	`mrr` real,
+	`currency` text,
+	`event_at` text NOT NULL,
+	PRIMARY KEY (`connector_id`, `subscription_id`)
+);
+--> statement-breakpoint
+CREATE INDEX `billing_subscriptions_customer_idx` ON `billing_subscriptions` (`connector_id`, `customer_id`);
+--> statement-breakpoint
+-- Events that came before their customer's email was known (a subscription starts before its
+-- checkout completes): recorded once it is.
+CREATE TABLE `billing_pending` (
+	`id` text PRIMARY KEY NOT NULL,
+	`connector_id` text NOT NULL REFERENCES `billing_connectors`(`id`) ON DELETE cascade,
+	`customer_id` text NOT NULL,
+	`event` text NOT NULL,
+	`created_at` text NOT NULL
+);
+--> statement-breakpoint
+CREATE INDEX `billing_pending_customer_idx` ON `billing_pending` (`connector_id`, `customer_id`);
+--> statement-breakpoint
+CREATE INDEX `billing_pending_created_idx` ON `billing_pending` (`created_at`);

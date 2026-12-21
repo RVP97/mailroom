@@ -2977,3 +2977,67 @@ export const slackThreads = sqliteTable(
 		index("slack_threads_conversation_idx").on(t.conversation_id),
 	],
 );
+
+const billingConnectorId = () =>
+	text("connector_id")
+		.notNull()
+		.references(() => billingConnectors.id, { onDelete: "cascade" });
+
+/** The email behind a billing provider's customer id (src/server/billing-connectors.ts). */
+export const billingCustomers = sqliteTable(
+	"billing_customers",
+	{
+		connector_id: billingConnectorId(),
+		customer_id: text("customer_id").notNull(),
+		email: text("email").notNull(),
+		name: text("name"),
+		/** The email's domain when it's a company's; null for Gmail and the like. */
+		domain: text("domain"),
+		/** When the provider made the event this came from: older ones don't replace it. */
+		event_at: text("event_at").notNull(),
+	},
+	(t) => [
+		primaryKey({ columns: [t.connector_id, t.customer_id] }),
+		index("billing_customers_domain_idx").on(t.domain),
+	],
+);
+
+/** Each subscription as its last event had it. */
+export const billingSubscriptions = sqliteTable(
+	"billing_subscriptions",
+	{
+		connector_id: billingConnectorId(),
+		subscription_id: text("subscription_id").notNull(),
+		customer_id: text("customer_id").notNull(),
+		/** The provider's own word: active, trialing, past_due, canceled… */
+		status: text("status").notNull(),
+		plan: text("plan"),
+		/** Per month, in the currency's main unit; null when the event doesn't say. */
+		mrr: real("mrr"),
+		currency: text("currency"),
+		event_at: text("event_at").notNull(),
+	},
+	(t) => [
+		primaryKey({ columns: [t.connector_id, t.subscription_id] }),
+		index("billing_subscriptions_customer_idx").on(t.connector_id, t.customer_id),
+	],
+);
+
+/** Billing events waiting for their customer's email. */
+export const billingPending = sqliteTable(
+	"billing_pending",
+	{
+		id: text("id").primaryKey(),
+		connector_id: billingConnectorId(),
+		customer_id: text("customer_id").notNull(),
+		/** What recordEvent takes, without the email. */
+		event: text("event", { mode: "json" })
+			.$type<{ event: string; data: Record<string, unknown> }>()
+			.notNull(),
+		created_at: text("created_at").notNull(),
+	},
+	(t) => [
+		index("billing_pending_customer_idx").on(t.connector_id, t.customer_id),
+		index("billing_pending_created_idx").on(t.created_at),
+	],
+);

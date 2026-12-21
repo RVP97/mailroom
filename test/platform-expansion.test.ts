@@ -39,6 +39,13 @@ import {
 	saveBrandTransport,
 	sendViaExternalTransport,
 } from "../src/server/transports";
+import {
+	stripeEvent,
+	stripeInvoice,
+	stripePrice,
+	stripeRequest,
+	stripeSubscription,
+} from "./billing-payloads";
 import { seedOrg, uid } from "./helpers";
 
 async function hmacHex(secret: string, payload: string): Promise<string> {
@@ -190,19 +197,26 @@ describe("platform expansion", () => {
 			expect(connector.secret_hint).toBe(`…${secret.slice(-4)}`);
 			expect((await listBillingConnectors([org.id])).length).toBe(1);
 
-			const body = JSON.stringify({
-				type: "customer.subscription.created",
-				data: {
-					object: {
-						id: "sub_123",
-						customer_email: "ceo@hyperion.dev",
-						customer_name: "Elena Vance",
-						amount_paid: 49900,
-						currency: "usd",
-						plan: { nickname: "Scale" },
-					},
-				},
-			});
+			// The email comes with the invoice; a subscription has only the customer's id.
+			const invoice = stripeEvent(
+				"invoice.payment_succeeded",
+				stripeInvoice({ customer_email: "ceo@hyperion.dev", customer_name: "Elena Vance" }),
+				Date.now(),
+			);
+			const paid = await handleBillingWebhook(
+				connector.id,
+				await stripeRequest(secret, invoice, Date.now()),
+			);
+			expect(paid.status).toBe(200);
+			const body = JSON.stringify(
+				stripeEvent(
+					"customer.subscription.created",
+					stripeSubscription({}, [
+						{ price: stripePrice({ nickname: "Scale", unit_amount: 49900 }) },
+					]),
+					Date.now(),
+				),
+			);
 
 			// Bad signature -> 401
 			const badRes = await handleBillingWebhook(
