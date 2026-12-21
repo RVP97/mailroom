@@ -33,6 +33,10 @@ await mailroom.emails.reschedule(id, "2026-05-31T15:00:00Z");
 await mailroom.emails.cancel(id);
 ```
 
+## Tests
+
+An API key made with `test: true` (`mr_test_…`) sends to nobody. The address decides what happens: `delivered@resend.dev`, `bounced@resend.dev`, `complained@resend.dev` and `suppressed@resend.dev` do what they say, and any other address counts as delivered. Your webhooks get the events with `data.test: true`.
+
 ## Brands
 
 `brand` in the options is the brand every call is for: its id, slug or external id. A call that names its own `brand` uses that one.

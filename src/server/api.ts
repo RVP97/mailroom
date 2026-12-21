@@ -163,6 +163,7 @@ import {
 	templateView,
 	updateTemplate,
 } from "./templates";
+import { createTestEmails, testRoute } from "./test-mode";
 import { iso } from "./time";
 import { addTrackingHost, removeTrackingHost, setTracking } from "./tracking";
 import { brandWidget } from "./turnstile";
@@ -282,6 +283,8 @@ const domainView = (d: typeof schema.domains.$inferSelect) => ({
 	})),
 });
 
+export type EmailAnswer = Awaited<ReturnType<typeof emailView>>;
+
 async function emailView(scope: Scope, id: string) {
 	const row = await getEmail(scope, id);
 	if (!row) throw notFound("Email");
@@ -289,6 +292,8 @@ async function emailView(scope: Scope, id: string) {
 	return {
 		object: "email",
 		id: row.id,
+		/** Sent by a test key (src/server/test-mode.ts): it reached nobody. */
+		test: false as boolean,
 		brand_id: row.organization_id,
 		from: row.from,
 		to: row.to,
@@ -368,6 +373,12 @@ const withBrand = <T extends { brand?: string }>(input: T, url: URL): T => {
 	return brand ? { ...input, brand } : input;
 };
 
+const testOptions = (req: Request, auth: KeyAuth) => ({
+	apiKeyId: auth.id,
+	onlyDomainId: auth.domainId,
+	idempotencyKey: req.headers.get("idempotency-key"),
+});
+
 const sendEmail: Handler = async (req, auth, _p, url) => {
 	const input = withBrand(
 		parseSend(await applyTemplate(auth.organizationId, await body(req))),
@@ -376,6 +387,10 @@ const sendEmail: Handler = async (req, auth, _p, url) => {
 	const brand = auth.brandId
 		? await writeBrand(auth, input.brand)
 		: await brandForSend(auth.organizationId, [input]);
+	if (auth.test && !input.sandbox) {
+		const [id] = await createTestEmails(brand, [input], testOptions(req, auth));
+		return json({ id: id as string });
+	}
 	const [result] = await createEmails(brand, [input], {
 		sandbox: input.sandbox,
 		source: "api",
@@ -425,6 +440,12 @@ const sendBatch: Handler = async (req, auth, _p, url) => {
 	const brand = auth.brandId
 		? await writeBrand(auth, named)
 		: await brandForSend(auth.organizationId, inputs);
+	if (auth.test)
+		return json({
+			data: (await createTestEmails(brand, inputs, testOptions(req, auth))).map((id) => ({
+				id,
+			})),
+		});
 	const results = await createEmails(brand, inputs, {
 		source: "api",
 		apiKeyId: auth.id,
@@ -1254,6 +1275,7 @@ const routes: [string, RegExp, Handler][] = [
 				has_more: page.has_more,
 				data: page.data.map((r) => ({
 					...r,
+					test: false as boolean,
 					last_event: r.last_event ?? r.status,
 					scheduled_at: r.status === "scheduled" ? r.send_at : null,
 				})),
@@ -1620,6 +1642,7 @@ const routes: [string, RegExp, Handler][] = [
 					id: schema.apiKeys.id,
 					name: schema.apiKeys.name,
 					permission: schema.apiKeys.permission,
+					test: schema.apiKeys.test,
 					created_at: schema.apiKeys.created_at,
 					last_used_at: schema.apiKeys.last_used_at,
 				})
@@ -1639,6 +1662,7 @@ const routes: [string, RegExp, Handler][] = [
 				name: input.name,
 				permission: input.permission === "sending_access" ? "sending" : "full",
 				domainId: input.domain_id,
+				test: input.test,
 			});
 			return json(key, 201);
 		},
@@ -2137,6 +2161,7 @@ export async function handleApi(req: Request): Promise<Response> {
 					responseBody: (await responseBody?.catch(() => null)) ?? null,
 					durationMs,
 					at: started,
+					test: auth.test,
 				}),
 			),
 		);
@@ -2193,6 +2218,10 @@ async function route(
 			);
 		const auth = acting ? await actFor(key, acting) : key;
 		identified(auth);
+		if (auth.test) {
+			const simulated = await testRoute(req, path, url, auth);
+			if (simulated) return simulated;
+		}
 		for (const [method, pattern, handler] of routes) {
 			const m = pattern.exec(path);
 			if (m && method === req.method)

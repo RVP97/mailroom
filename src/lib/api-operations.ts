@@ -45,7 +45,7 @@ export const API_GROUPS: ApiGroup[] = [
 			"POST /emails",
 			"sendEmail",
 			"Send an email",
-			"Now, or at `scheduled_at`. Give `html`, `text` or both, or a `template`. An `Idempotency-Key` header makes a retry safe: the same key within 24 hours answers the first email's id instead of sending again.\n\nWith `sandbox: true` nothing is sent or recorded, and the answer says who would have got it.",
+			"Now, or at `scheduled_at`. Give `html`, `text` or both, or a `template`. An `Idempotency-Key` header makes a retry safe: the same key within 24 hours answers the first email's id instead of sending again.\n\nWith `sandbox: true` nothing is sent or recorded, and the answer says who would have got it. To run your whole flow, webhooks included, send with a test key instead.",
 		],
 		[
 			"POST /emails/batch",
@@ -578,7 +578,12 @@ export const API_GROUPS: ApiGroup[] = [
 	]),
 	group("api-keys", "API keys", "Keys for this API.", [
 		["GET /api-keys", "listApiKeys", "List API keys", "Without their tokens."],
-		["POST /api-keys", "createApiKey", "Create an API key", "The token is shown once."],
+		[
+			"POST /api-keys",
+			"createApiKey",
+			"Create an API key",
+			"The token is shown once.\n\nWith `test: true` it makes a test key (`mr_test_…`). It only sends, and reads back what it sent: nothing reaches anyone, and the address decides what happens. `delivered@`, `bounced@`, `complained@` and `suppressed@resend.dev` do what they say, with a `+label` if you like, and any other address counts as delivered.",
+		],
 		["DELETE /api-keys/{id}", "deleteApiKey", "Delete an API key", "It stops working at once."],
 	]),
 	group("status", "Status and stats", "Whether you can send, and how it's going.", [

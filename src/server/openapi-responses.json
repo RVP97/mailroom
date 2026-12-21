@@ -6,10 +6,11 @@
 				"id": { "type": "string" },
 				"name": { "type": "string" },
 				"permission": { "type": "string" },
+				"test": { "type": "boolean" },
 				"created_at": { "type": "string", "format": "date-time" },
 				"last_used_at": { "type": ["string", "null"], "format": "date-time" }
 			},
-			"required": ["id", "name", "permission", "created_at", "last_used_at"]
+			"required": ["id", "name", "permission", "test", "created_at", "last_used_at"]
 		},
 		"ArchiveFile": {
 			"type": "object",
@@ -2110,6 +2111,7 @@
 			"properties": {
 				"object": { "type": "string", "const": "email" },
 				"id": { "type": "string" },
+				"test": { "type": "boolean" },
 				"brand_id": { "type": "string" },
 				"from": { "type": "string" },
 				"to": { "type": "array", "items": { "type": "string" } },
@@ -2174,6 +2176,7 @@
 			"required": [
 				"object",
 				"id",
+				"test",
 				"brand_id",
 				"from",
 				"to",
@@ -2198,6 +2201,7 @@
 		"EmailSummary": {
 			"type": "object",
 			"properties": {
+				"test": { "type": "boolean" },
 				"last_event": { "type": "string" },
 				"scheduled_at": { "type": ["string", "null"], "format": "date-time" },
 				"id": { "type": "string" },
@@ -2250,6 +2254,7 @@
 				"click_count": { "type": "number" }
 			},
 			"required": [
+				"test",
 				"last_event",
 				"scheduled_at",
 				"id",
@@ -8681,37 +8686,55 @@
 				"200": {
 					"anyOf": [
 						{
-							"type": "object",
-							"properties": { "id": { "type": "string" } },
-							"required": ["id"]
+							"anyOf": [
+								{
+									"type": "object",
+									"properties": { "id": { "type": "string" } },
+									"required": ["id"]
+								},
+								{
+									"type": "object",
+									"properties": {
+										"object": { "type": "string", "const": "sandbox" },
+										"brand_id": { "type": "string" },
+										"would_send": { "type": "boolean" },
+										"recipients": {
+											"type": "object",
+											"properties": {
+												"to": {
+													"type": "array",
+													"items": { "type": "string" }
+												},
+												"cc": {
+													"type": "array",
+													"items": { "type": "string" }
+												},
+												"bcc": {
+													"type": "array",
+													"items": { "type": "string" }
+												}
+											},
+											"required": ["to", "cc", "bcc"]
+										},
+										"dropped_recipients": {
+											"type": "object",
+											"additionalProperties": { "type": "string" }
+										}
+									},
+									"required": [
+										"object",
+										"brand_id",
+										"would_send",
+										"recipients",
+										"dropped_recipients"
+									]
+								}
+							]
 						},
 						{
 							"type": "object",
-							"properties": {
-								"object": { "type": "string", "const": "sandbox" },
-								"brand_id": { "type": "string" },
-								"would_send": { "type": "boolean" },
-								"recipients": {
-									"type": "object",
-									"properties": {
-										"to": { "type": "array", "items": { "type": "string" } },
-										"cc": { "type": "array", "items": { "type": "string" } },
-										"bcc": { "type": "array", "items": { "type": "string" } }
-									},
-									"required": ["to", "cc", "bcc"]
-								},
-								"dropped_recipients": {
-									"type": "object",
-									"additionalProperties": { "type": "string" }
-								}
-							},
-							"required": [
-								"object",
-								"brand_id",
-								"would_send",
-								"recipients",
-								"dropped_recipients"
-							]
+							"properties": { "id": { "type": "string" } },
+							"required": ["id"]
 						}
 					]
 				}

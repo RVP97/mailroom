@@ -398,7 +398,7 @@ function operationOf(op: ApiOperation, group: string): OpenApiOperation {
 
 const DESCRIPTION = `Email over Amazon SES: sending, broadcasts, contacts, automations and shared inboxes. It follows Resend's API where both have the same thing, so Resend's SDKs work with this base URL.
 
-Authenticate with an API key: \`Authorization: Bearer mr_…\`. A full key can act on one of its organization's brands with the \`Mailroom-Brand\` header.
+Authenticate with an API key: \`Authorization: Bearer mr_…\`. A full key can act on one of its organization's brands with the \`Mailroom-Brand\` header. A test key (\`mr_test_…\`) only sends and reads test emails, which reach nobody.
 
 Fields are in snake_case; the camelCase names Resend's SDKs use work in bodies too.`;
 

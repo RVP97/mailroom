@@ -7,6 +7,7 @@ export type ApiKey = {
 	id: string;
 	name: string;
 	permission: string;
+	test: boolean;
 	created_at: string;
 	last_used_at: string | null;
 };
@@ -16,6 +17,8 @@ export type ApiKeyRequest = {
 	permission?: "full_access" | "sending_access";
 	/** With sending_access: the only domain the key can send from. */
 	domain_id?: string;
+	/** A test key (`mr_test_…`): what it sends is simulated and never reaches anyone. */
+	test?: boolean;
 };
 
 export type ArchiveFile = {
@@ -1331,6 +1334,7 @@ export type Draft = {
 export type Email = {
 	object: "email";
 	id: string;
+	test: boolean;
 	brand_id: string;
 	from: string;
 	to: Array<string>;
@@ -1373,6 +1377,7 @@ export type Email = {
 };
 
 export type EmailSummary = {
+	test: boolean;
 	last_event: string;
 	scheduled_at: string | null;
 	id: string;
@@ -3234,6 +3239,9 @@ export interface Operations {
 						bcc: Array<string>;
 					};
 					dropped_recipients: { [key: string]: string };
+			  }
+			| {
+					id: string;
 			  };
 	};
 	"GET /emails": {

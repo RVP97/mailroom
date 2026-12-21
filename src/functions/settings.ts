@@ -429,6 +429,7 @@ export const listKeysFn = createServerFn({ method: "GET" })
 				start: schema.apiKeys.start,
 				permission: schema.apiKeys.permission,
 				domain_id: schema.apiKeys.domain_id,
+				test: schema.apiKeys.test,
 				created_at: schema.apiKeys.created_at,
 				last_used_at: schema.apiKeys.last_used_at,
 			})
@@ -444,6 +445,7 @@ export const createKeyFn = createServerFn({ method: "POST" })
 			name: z.string().min(1).max(100),
 			permission: z.enum(["full", "sending"]),
 			domainId: z.string().nullish(),
+			test: z.boolean().optional(),
 		}),
 	)
 	.handler(({ data, context }) =>
@@ -452,6 +454,7 @@ export const createKeyFn = createServerFn({ method: "POST" })
 			name: data.name,
 			permission: data.permission,
 			domainId: data.domainId,
+			test: data.test,
 			createdBy: context.userId,
 		}),
 	);

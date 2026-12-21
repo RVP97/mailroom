@@ -1096,7 +1096,7 @@ export const TOOLS: Tool[] = [
 		name: "list_api_keys",
 		title: "List API keys",
 		description:
-			"The organization's API keys (names, permission, last use). Never their values.",
+			"The organization's API keys (names, permission, last use, and whether each is a test key, whose emails reach nobody). Never their values.",
 		input: { organization },
 		readOnly: true,
 		run: async (a, ctx) => {
@@ -1109,6 +1109,7 @@ export const TOOLS: Tool[] = [
 					start: k.start,
 					permission: k.permission,
 					domain_id: k.domain_id,
+					test: k.test,
 					created_at: k.created_at,
 					last_used_at: k.last_used_at,
 				})

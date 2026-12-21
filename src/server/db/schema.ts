@@ -262,6 +262,8 @@ export const apiKeys = sqliteTable(
 		permission: text("permission").notNull().default("full"),
 		/** A sending key may be held to one domain. */
 		domain_id: text("domain_id"),
+		/** A test key (mr_test_…): what it sends never leaves Mailroom (src/server/test-mode.ts). */
+		test: integer("test", { mode: "boolean" }).notNull().default(false),
 		created_by: text("created_by"),
 		created_at: text("created_at").notNull(),
 		last_used_at: text("last_used_at"),
@@ -2931,3 +2933,47 @@ export const portalTokens = sqliteTable(
 	},
 	(t) => [index("portal_tokens_org_email_idx").on(t.organization_id, t.email)],
 );
+
+/** What test API keys "sent" (src/server/test-mode.ts): never in `emails`, so nothing counts it. */
+export const testEmails = sqliteTable(
+	"test_emails",
+	{
+		id: text("id").primaryKey(),
+		organization_id: orgId(),
+		api_key_id: text("api_key_id"),
+		from: text("from").notNull(),
+		to: text("to", { mode: "json" }).$type<string[]>().notNull(),
+		cc: text("cc", { mode: "json" }).$type<string[]>(),
+		bcc: text("bcc", { mode: "json" }).$type<string[]>(),
+		reply_to: text("reply_to", { mode: "json" }).$type<string[]>(),
+		subject: text("subject").notNull(),
+		/** Its html, text and headers, compressed as email_bodies' are. */
+		content: blob("content", { mode: "buffer" }).notNull(),
+		tags: text("tags", { mode: "json" }).$type<{ name: string; value: string }[]>(),
+		unsubscribe_group: text("unsubscribe_group"),
+		status: text("status").$type<EmailStatus>().notNull(),
+		last_event: text("last_event"),
+		error: text("error"),
+		/** Its suppressed@ test addresses, and why. */
+		dropped: text("dropped", { mode: "json" }).$type<Record<string, string>>(),
+		events: text("events", { mode: "json" }).$type<TestEmailEvent[]>(),
+		/** When it's due: now, or its scheduled_at. */
+		send_at: text("send_at"),
+		idempotency_key: text("idempotency_key"),
+		request_hash: text("request_hash"),
+		created_at: text("created_at").notNull(),
+	},
+	(t) => [
+		index("test_emails_org_idx").on(t.organization_id, t.created_at),
+		index("test_emails_created_idx").on(t.created_at),
+		index("test_emails_due_idx").on(t.send_at).where(sql`status IN ('queued', 'scheduled')`),
+		uniqueIndex("test_emails_idempotency_uidx").on(t.organization_id, t.idempotency_key),
+	],
+);
+
+export interface TestEmailEvent {
+	type: string;
+	at: string;
+	recipient: string | null;
+	data: Record<string, unknown> | null;
+}

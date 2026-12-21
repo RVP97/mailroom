@@ -32,6 +32,8 @@ export async function runCron(scheduledTime: number) {
 		retryDueDeliveries(scheduledTime),
 		runBroadcasts(scheduledTime),
 		runAutomations(scheduledTime),
+		// Test keys' emails that are due (src/server/test-mode.ts).
+		import("./test-mode").then((m) => m.settleTestEmails(scheduledTime)),
 		// Website chats: the team's email about new messages, and the team's replies to
 		// visitors who left (src/server/chat.ts).
 		import("./chat").then(async (m) => {
@@ -212,6 +214,14 @@ export async function purge(now: number) {
 		);
 	await deleteInChunks("email_events", "at", logsBefore, 8, notArchivedRaw);
 	await deleteInChunks("emails", "created_at", logsBefore, 8, notArchivedRaw);
+	// Test keys' emails: as long as the API's logs. One still scheduled waits for its day.
+	await deleteInChunks(
+		"test_emails",
+		"created_at",
+		iso(now - requestLogRetentionDays() * 86_400_000),
+		8,
+		" AND status NOT IN ('queued', 'scheduled')",
+	);
 	await deleteInChunks("dmarc_rows", "begin_at", logsBefore);
 	await deleteInChunks("dmarc_reports", "begin_at", logsBefore);
 	await deleteInChunks(

@@ -105,6 +105,10 @@ export const apiKeyInput = z.object({
 		.string()
 		.optional()
 		.describe("With sending_access: the only domain the key can send from."),
+	test: z
+		.boolean()
+		.optional()
+		.describe("A test key (`mr_test_…`): what it sends is simulated and never reaches anyone."),
 });
 
 export const suppressionInput = z.object({
