@@ -2,7 +2,8 @@ import { waitUntil } from "cloudflare:workers";
 import { and, asc, eq, gte, inArray, lte, sql } from "drizzle-orm";
 import { utf8Base64 } from "./aws/mime";
 import { orgOf } from "./brands";
-import { batch, db, schema } from "./db";
+import { batch, db, raw, schema } from "./db";
+import { retrying } from "./db/retry";
 import { iso } from "./time";
 
 /**
@@ -64,10 +65,10 @@ export function newSecret() {
 
 /** Standard Webhooks' signature: base64 HMAC-SHA256 of «id.timestamp.body». */
 export async function sign(secret: string, id: string, timestamp: number, body: string) {
-	const raw = Uint8Array.from(atob(secret.replace(/^whsec_/, "")), (c) => c.charCodeAt(0));
+	const bytes = Uint8Array.from(atob(secret.replace(/^whsec_/, "")), (c) => c.charCodeAt(0));
 	const key = await crypto.subtle.importKey(
 		"raw",
-		raw,
+		bytes,
 		{ name: "HMAC", hash: "SHA-256" },
 		false,
 		["sign"],
@@ -149,23 +150,43 @@ export function payloadOf(
 	};
 }
 
+/** An event's deliveries, ready: the statements that record them, and their first try after. */
+export interface PreparedEvent {
+	statements: Parameters<typeof batch>[0];
+	/** Tries each one now, in the background; the cron takes any that never answers. Never throws. */
+	attempt: () => Promise<void>;
+}
+
+const NOTHING: PreparedEvent = { statements: [], attempt: async () => {} };
+
 /**
  * An email's event (of a brand) for its organization's webhooks: recorded for each subscribed endpoint and
  * tried right away (in the background).
  */
-export async function emitEvent(
+export async function emitEvent(...event: Parameters<typeof prepareEvent>) {
+	const { statements, attempt } = await prepareEvent(...event);
+	if (!statements.length) return;
+	await retrying(() => batch(statements));
+	await attempt();
+}
+
+/**
+ * The same, for a caller that records it with its own writes: in one batch, the event and its
+ * deliveries are both saved or neither is.
+ */
+export async function prepareEvent(
 	organizationId: string,
 	type: WebhookEvent,
 	emailId: string,
 	data: Record<string, unknown>,
 	now = Date.now(),
 	email?: EmailSummary | null,
-) {
+): Promise<PreparedEvent> {
 	// A brand's events go to its organization's webhooks (not to an inbox's own: those get only
 	// their inbox's conversation events, emitInboxEvent).
 	const org = await orgOf(organizationId);
 	const hooks = (await hooksOf(org)).filter((h) => h.events.includes(type) && !h.inbox_id);
-	if (!hooks.length) return;
+	if (!hooks.length) return NOTHING;
 	const summary =
 		email ??
 		(await db
@@ -195,7 +216,7 @@ export async function emitEvent(
 			now,
 		),
 	);
-	await queue(hooks, emailId, type, payload, now);
+	return prepareDeliveries(hooks, emailId, type, payload, now);
 }
 
 /**
@@ -222,19 +243,21 @@ export async function emitInboxEvent(
 	const about = (data.message_id ?? data.reply_id ?? data.draft_id ?? data.conversation_id) as
 		| string
 		| undefined;
-	await queue(hooks, about ?? null, type, payload, now);
+	const { statements, attempt } = prepareDeliveries(hooks, about ?? null, type, payload, now);
+	await retrying(() => batch(statements));
+	await attempt();
 }
 
 type Hook = typeof schema.webhooks.$inferSelect;
 
-/** Records a delivery for each endpoint and tries it right away (in the background). */
-async function queue(
+/** A delivery for each endpoint, and its first try. */
+function prepareDeliveries(
 	hooks: Hook[],
 	emailId: string | null,
 	type: string,
 	payload: string,
 	now: number,
-) {
+): PreparedEvent {
 	const rows = hooks.map((h) => ({
 		id: `msg_${crypto.randomUUID().replace(/-/g, "")}`,
 		webhook_id: h.id,
@@ -248,23 +271,37 @@ async function queue(
 		next_attempt_at: iso(h.down_since ? now + DOWN_WAIT_MS : now + IN_FLIGHT_MS),
 		created_at: iso(now),
 	}));
-	// Each webhook_deliveries row binds 9 parameters: chunk at 10 rows (90 <= D1's 100 limit).
-	const inserts = [];
-	for (let i = 0; i < rows.length; i += 10)
-		inserts.push(db.insert(schema.webhookDeliveries).values(rows.slice(i, i + 10)));
-	if (inserts.length === 1) await inserts[0];
-	else if (inserts.length > 1) await batch(inserts);
-	const attempt = Promise.all(
-		rows.map((r) => {
-			const hook = hooks.find((h) => h.id === r.webhook_id);
-			return hook && !hook.down_since ? deliverOne({ ...r, attempts: 0 }, hook) : null;
-		}),
-	).catch((error) => console.error("webhooks: first try failed", error));
-	try {
-		waitUntil(attempt);
-	} catch {
-		await attempt;
-	}
+	// An endpoint deleted since it was read (they're cached a few seconds) is skipped, not an
+	// error that would undo what's saved with it; a repeated try finds its own row.
+	const statements = rows.map((r) =>
+		raw(
+			`INSERT OR IGNORE INTO webhook_deliveries (id, webhook_id, organization_id, email_id, event_type, payload, status, next_attempt_at, created_at)
+			SELECT ?1, id, ?3, ?4, ?5, ?6, ?7, ?8, ?9 FROM webhooks WHERE id = ?2`,
+			r.id,
+			r.webhook_id,
+			r.organization_id,
+			r.email_id,
+			r.event_type,
+			r.payload,
+			r.status,
+			r.next_attempt_at,
+			r.created_at,
+		),
+	);
+	const attempt = async () => {
+		const tries = Promise.all(
+			rows.map((r) => {
+				const hook = hooks.find((h) => h.id === r.webhook_id);
+				return hook && !hook.down_since ? deliverOne({ ...r, attempts: 0 }, hook) : null;
+			}),
+		).catch((error) => console.error("webhooks: first try failed", error));
+		try {
+			waitUntil(tries);
+		} catch {
+			await tries;
+		}
+	};
+	return { statements, attempt };
 }
 
 /** Tries one delivery and records how it went. */
