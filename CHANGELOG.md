@@ -14,7 +14,7 @@ All notable changes to Mailroom are documented here.
 - **Drafts save themselves**: broadcasts and templates save as you write, ask before you leave with unsaved words, and name who changed them when two people edit at once (`if_updated_at` in the API and MCP).
 - **Public developer docs** at `/developers`: ten guides and a reference made from the OpenAPI spec, which now covers every route. CI fails when they stop matching the code.
 - **Test API keys** (`mr_test_…`), whose emails reach nobody but still call your webhooks.
-- **A typed SDK** made from the spec, ready to publish.
+- **A typed SDK on npm**: `npm install mailroom-email`, made from the spec, with the chat widget for React (`mailroom-email/react`).
 - **Undo** for resolving, snoozing and assigning a conversation; the reply's due time comes back too. Keys: X selects, Shift+J/K extends, E resolves.
 - **"Test connection"** and known models in Settings › AI (MCP `test_ai_connection`).
 - Failed WhatsApp and Telegram replies say why, with "Send again" (MCP `retry_chat_delivery`).
