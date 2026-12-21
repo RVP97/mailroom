@@ -371,7 +371,7 @@ export function DayBars({
 		0,
 		...data.map((r) => series.reduce((sum, s) => sum + (Number(r[s.key]) || 0), 0)),
 	);
-	const domainTop = fraction ? rateTop(top, reference?.value) : niceTop(top * 1.1);
+	const domainTop = fraction ? rateTop(top, reference?.value) : niceTop(top);
 	// What's drawn: a day past the top ends there. The tooltip always says the real numbers.
 	const drawn = data.map((r): Drawn => {
 		const { values, cut } = capRow(

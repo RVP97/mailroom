@@ -24,6 +24,7 @@ import {
 } from "@/components/ui/table";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { getRevenueFn } from "@/functions/insights";
+import { daysThrough } from "@/lib/chart-scale";
 import { formatAgo, formatMoney, formatNumber, formatPercent } from "@/lib/format";
 import { usePendingSearch } from "@/lib/pending";
 import { Ph, Sketch, SketchWhile, usePage } from "@/lib/sketch";
@@ -94,6 +95,10 @@ function Revenue() {
 	const cur = data.currency;
 	const main = data.totals[0];
 	const money = (n: number) => formatMoney(n, cur);
+	const came = new Map(data.daily.map((d) => [d.day, d]));
+	const daily = daysThrough([...came.keys()], new Date().toISOString().slice(0, 10)).map(
+		(day) => came.get(day) ?? { day, total: 0, credited: 0 },
+	);
 	return (
 		<Page>
 			<PageHeader
@@ -216,7 +221,7 @@ function Revenue() {
 							</div>
 							<div className="px-2 pt-4 pb-2 sm:px-3">
 								<DayBars
-									data={data.daily.map((d) => ({
+									data={daily.map((d) => ({
 										day: d.day,
 										credited: d.credited,
 										rest: Math.max(

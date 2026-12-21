@@ -1,4 +1,4 @@
-/** Where a chart's axis ends (src/components/metric-charts.tsx). */
+/** Where a chart's axis ends, and which days it has (src/components/metric-charts.tsx). */
 
 /** A round axis top (1, 2, 2.5, 4 or 5 times a power of ten), so its middle tick is round too. */
 export function niceTop(v: number) {
@@ -35,4 +35,16 @@ export function capRow(values: { key: string; value: number }[], top: number) {
 		left -= v;
 	}
 	return { values: out, cut };
+}
+
+/**
+ * The days (YYYY-MM-DD) from the first one with something to `end`, none skipped, so the bars stand
+ * as far apart as the days were.
+ */
+export function daysThrough(days: string[], end: string) {
+	const first = days.reduce((a, b) => (b < a ? b : a), end);
+	const out: string[] = [];
+	for (let t = Date.parse(first); t <= Date.parse(end); t += 86_400_000)
+		out.push(new Date(t).toISOString().slice(0, 10));
+	return out;
 }

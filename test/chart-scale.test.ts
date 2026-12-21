@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { capRow, niceTop, rateTop } from "@/lib/chart-scale";
+import { capRow, daysThrough, niceTop, rateTop } from "@/lib/chart-scale";
 
 describe("rateTop", () => {
 	const COMPLAINTS = 0.001;
@@ -52,4 +52,16 @@ describe("capRow", () => {
 
 it("niceTop rounds up to a top whose half is round", () => {
 	expect([0.0011, 7, 21, 230, 420].map(niceTop)).toEqual([0.002, 10, 25, 250, 500]);
+});
+
+describe("daysThrough", () => {
+	it("fills the days with nothing, over a month's end, up to the last one", () => {
+		expect(daysThrough(["2027-03-01", "2027-02-27"], "2027-03-02")).toEqual([
+			"2027-02-27",
+			"2027-02-28",
+			"2027-03-01",
+			"2027-03-02",
+		]);
+		expect(daysThrough([], "2027-03-02")).toEqual(["2027-03-02"]);
+	});
 });
