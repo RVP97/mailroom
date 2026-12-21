@@ -9,7 +9,7 @@ import type { ReplyAttachment } from "./db/schema";
 import { cfg } from "./env";
 import { ApiError, notFound, validation } from "./errors";
 import { attachmentsView, downloadUrl, parsedMessage, receivedView } from "./inbound";
-import { hasAutoAi, notifyInboxChange } from "./inbox-live";
+import { notifyInboxChange } from "./inbox-live";
 import {
 	afterSavedReply,
 	assertFree,
@@ -323,10 +323,6 @@ export async function threadReceived(
 		contact: row.from,
 		unread: true,
 	});
-	if (!row.held && (await hasAutoAi(row.organization_id))) {
-		const { maybeAutoRespond } = await import("./ai");
-		await maybeAutoRespond(row.organization_id, conversationId, now);
-	}
 	return { conversationId, created };
 }
 
@@ -2110,11 +2106,17 @@ export async function sendReply(
 				markdownToEmailHtml(text) ??
 				`<div style="font-family:-apple-system,Segoe UI,Helvetica,Arial,sans-serif;font-size:15px;line-height:1.5;white-space:pre-wrap">${escaped}</div>`,
 			...(sendAt ? { scheduled_at: iso(sendAt) } : {}),
-			...(parent
+			...(parent || o.automatic
 				? {
 						headers: {
-							"In-Reply-To": parent,
-							References: chain.map((r) => `<${r}>`).join(" "),
+							...(parent
+								? {
+										"In-Reply-To": parent,
+										References: chain.map((r) => `<${r}>`).join(" "),
+									}
+								: {}),
+							// Tells other machines not to answer it (RFC 3834): no loops.
+							...(o.automatic ? { "Auto-Submitted": "auto-replied" } : {}),
 						},
 					}
 				: {}),

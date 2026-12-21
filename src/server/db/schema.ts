@@ -559,6 +559,8 @@ export const conversations = sqliteTable(
 		/** Chat only: who the visitor is in the website's own accounts, when the site signed it
 		 * (identity verification, src/server/chat-identity.ts); with the site's signed details. */
 		visitor_user_id: text("visitor_user_id"),
+		/** The site signed visitor_email too (a token may leave it out, and then it was typed). */
+		visitor_email_verified: integer("visitor_email_verified", { mode: "boolean" }),
 		visitor_attributes: text("visitor_attributes", { mode: "json" }).$type<
 			Record<string, string | number | boolean>
 		>(),
@@ -2532,7 +2534,7 @@ export const orgAiSettings = sqliteTable("org_ai_settings", {
 		.references(() => organization.id, { onDelete: "cascade" }),
 	/** "anthropic" | "openai" | "compatible" */
 	provider: text("provider").notNull().default("anthropic"),
-	model: text("model").notNull().default("claude-sonnet-4-5"),
+	model: text("model").notNull().default("claude-sonnet-5-6"),
 	/** Optional base URL for OpenAI-compatible providers (OpenRouter, Workers AI, Ollama…). */
 	base_url: text("base_url"),
 	/** AES-GCM encrypted API key (derived from BETTER_AUTH_SECRET). */

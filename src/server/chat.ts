@@ -832,6 +832,7 @@ export async function startChat(
 			chat_key: newChatKey(),
 			visitor_seen_at: at,
 			visitor_user_id: who?.userId ?? null,
+			visitor_email_verified: !!who?.email,
 			visitor_attributes: who && Object.keys(who.attributes).length ? who.attributes : null,
 		}),
 		db.insert(cv).values({
@@ -928,6 +929,8 @@ async function postVisitorLine(
 		client_id: string | null;
 		via: "widget" | "email";
 		attachments?: ChatAttachment[] | null;
+		/** An automatic email (out of office): no machine answers it. */
+		automatic?: boolean;
 	},
 	o: {
 		now?: number;
@@ -995,10 +998,6 @@ async function postVisitorLine(
 		contact: x.visitor_name ?? x.visitor_email ?? x.contact,
 		unread: true,
 	});
-	if (await hasAutoAi(x.organization_id)) {
-		const { maybeAutoRespond } = await import("./ai");
-		await maybeAutoRespond(x.organization_id, x.id, now);
-	}
 	const { inboxEvent } = await import("./conversations");
 	const about = {
 		id: x.id,
@@ -1035,6 +1034,11 @@ async function postVisitorLine(
 	);
 	if (o.created) await inboxEvent(about, "inbox.conversation.created", summary, now);
 	await inboxEvent(about, "inbox.message.received", summary, now);
+	// Last, once the rules had their say (hold, assign, resolve), and after the response.
+	if (!m.automatic && (await hasAutoAi(x.organization_id))) {
+		const { autoRespondLater } = await import("./ai-auto");
+		autoRespondLater(x.organization_id, x.id, line.id, now);
+	}
 	return line;
 }
 
@@ -1066,6 +1070,7 @@ export async function identityOf(
 const identitySet = (who: NonNullable<Awaited<ReturnType<typeof identityOf>>>) => ({
 	visitor_user_id: who.userId,
 	visitor_attributes: Object.keys(who.attributes).length ? who.attributes : null,
+	visitor_email_verified: !!who.email,
 	...(who.email ? { visitor_email: who.email } : {}),
 	...(who.name ? { visitor_name: who.name } : {}),
 });
@@ -2105,6 +2110,8 @@ export interface ChatEmail {
 			content: ArrayBuffer | string;
 		}[];
 	} | null;
+	/** A machine sent it (src/server/auto-mail.ts): the AI doesn't answer it. */
+	automatic?: boolean;
 	now?: number;
 }
 
@@ -2192,7 +2199,13 @@ export async function chatEmailIn(e: ChatEmail): Promise<boolean> {
 	if (!inbox) return false;
 	await postVisitorLine(
 		{ conversation: x, inbox },
-		{ text, client_id: clientId, via: "email", attachments: files },
+		{
+			text,
+			client_id: clientId,
+			via: "email",
+			attachments: files,
+			automatic: e.automatic,
+		},
 		{ now },
 	);
 	return true;

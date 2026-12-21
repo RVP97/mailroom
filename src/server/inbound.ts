@@ -2,7 +2,7 @@ import { and, desc, eq, inArray, like, lt, ne, or, sql } from "drizzle-orm";
 import PostalMime, { type Address, type Email } from "postal-mime";
 import { maskedSearch } from "../lib/permissions";
 import { archiveBucket, archiveReceived, archivingBrands } from "./archive";
-import { ambiguousFrom } from "./auto-mail";
+import { ambiguousFrom, isAutomaticMail } from "./auto-mail";
 import {
 	activateRuleSet,
 	activeRuleSet,
@@ -39,6 +39,7 @@ import {
 } from "./env";
 import { ApiError, notFound, validation } from "./errors";
 import { answers, forward, rulesFor } from "./inbound-rules";
+import { hasAutoAi } from "./inbox-live";
 import {
 	assess,
 	HOLD_SCORE,
@@ -775,6 +776,7 @@ export async function receiveMessage(m: Arrival, now = Date.now()): Promise<Rece
 	// DMARC passed for one sender, but the message names several: which one isn't known.
 	if (m.verdicts.dmarc === "PASS" && ambiguousFrom(parsed))
 		m = { ...m, verdicts: { ...m.verdicts, dmarc: "GRAY" } };
+	const automatic = isAutomaticMail(parsed, m.source);
 	const h = m.headers ?? {};
 	const at = m.at;
 	const attachments = attachmentsOf(parsed);
@@ -802,6 +804,7 @@ export async function receiveMessage(m: Arrival, now = Date.now()): Promise<Rece
 				dmarc: m.verdicts.dmarc,
 				spf: m.verdicts.spf,
 				parsed,
+				automatic,
 				now,
 			}).catch((error) => {
 				console.error("inbound: chat reply not taken", error);
@@ -965,6 +968,12 @@ export async function receiveMessage(m: Arrival, now = Date.now()): Promise<Rece
 			};
 			if (thread.created) await inboxEvent(about, "inbox.conversation.created", summary, now);
 			await inboxEvent(about, "inbox.message.received", summary, now);
+			// Last, once the rules had their say (hold, assign, resolve), and in the background.
+			// Never for mail a machine sent, or that looks suspicious even where that isn't held.
+			if (!automatic && (flags?.score ?? 0) < HOLD_SCORE && (await hasAutoAi(o.brandId))) {
+				const { autoRespondLater } = await import("./ai-auto");
+				autoRespondLater(o.brandId, thread.conversationId, id, now);
+			}
 		}
 	}
 	return applied ? "applied" : "duplicate";
