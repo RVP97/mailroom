@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as AppRouteImport } from './routes/_app'
 import { Route as AboutRouteImport } from './routes/about'
+import { Route as DevelopersRouteImport } from './routes/developers'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as NewRouteImport } from './routes/new'
 import { Route as PrivacyRouteImport } from './routes/privacy'
@@ -26,6 +27,8 @@ import { Route as AppDocsRouteImport } from './routes/_app/docs'
 import { Route as AppRecipientsRouteImport } from './routes/_app/recipients'
 import { Route as AppSettingsRouteImport } from './routes/_app/settings'
 import { Route as AppTodayRouteImport } from './routes/_app/today'
+import { Route as DevelopersIndexRouteImport } from './routes/developers.index'
+import { Route as DevelopersGuideRouteImport } from './routes/developers.$guide'
 import { Route as OauthAuthorizeRouteImport } from './routes/oauth.authorize'
 import { Route as AppArticlesIndexRouteImport } from './routes/_app/articles.index'
 import { Route as AppArticlesIdRouteImport } from './routes/_app/articles.$id'
@@ -68,6 +71,8 @@ import { Route as AppTemplatesIdRouteImport } from './routes/_app/templates.$id'
 import { Route as AppWebhooksIndexRouteImport } from './routes/_app/webhooks.index'
 import { Route as AppWebhooksIdRouteImport } from './routes/_app/webhooks.$id'
 import { Route as ApiAuthSplatRouteImport } from './routes/api/auth/$'
+import { Route as DevelopersApiIndexRouteImport } from './routes/developers.api.index'
+import { Route as DevelopersApiGroupRouteImport } from './routes/developers.api.$group'
 import { Route as AppContactsFormsIndexRouteImport } from './routes/_app/contacts.forms.index'
 import { Route as AppContactsFormsIdRouteImport } from './routes/_app/contacts.forms.$id'
 import { Route as AppInsightsKindKeyRouteImport } from './routes/_app/insights.$kind.$key'
@@ -85,6 +90,11 @@ const AppRoute = AppRouteImport.update({
 const AboutRoute = AboutRouteImport.update({
   id: '/about',
   path: '/about',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DevelopersRoute = DevelopersRouteImport.update({
+  id: '/developers',
+  path: '/developers',
   getParentRoute: () => rootRouteImport,
 } as any)
 const LoginRoute = LoginRouteImport.update({
@@ -161,6 +171,16 @@ const AppTodayRoute = AppTodayRouteImport.update({
   id: '/today',
   path: '/today',
   getParentRoute: () => AppRoute,
+} as any)
+const DevelopersIndexRoute = DevelopersIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => DevelopersRoute,
+} as any)
+const DevelopersGuideRoute = DevelopersGuideRouteImport.update({
+  id: '/$guide',
+  path: '/$guide',
+  getParentRoute: () => DevelopersRoute,
 } as any)
 const OauthAuthorizeRoute = OauthAuthorizeRouteImport.update({
   id: '/oauth/authorize',
@@ -372,6 +392,16 @@ const ApiAuthSplatRoute = ApiAuthSplatRouteImport.update({
   path: '/api/auth/$',
   getParentRoute: () => rootRouteImport,
 } as any)
+const DevelopersApiIndexRoute = DevelopersApiIndexRouteImport.update({
+  id: '/api/',
+  path: '/api/',
+  getParentRoute: () => DevelopersRoute,
+} as any)
+const DevelopersApiGroupRoute = DevelopersApiGroupRouteImport.update({
+  id: '/api/$group',
+  path: '/api/$group',
+  getParentRoute: () => DevelopersRoute,
+} as any)
 const AppContactsFormsIndexRoute = AppContactsFormsIndexRouteImport.update({
   id: '/contacts/forms/',
   path: '/contacts/forms/',
@@ -421,6 +451,7 @@ const AppReceivedWorkflowIdRoute = AppReceivedWorkflowIdRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof AppIndexRoute
   '/about': typeof AboutRoute
+  '/developers': typeof DevelopersRouteWithChildren
   '/login': typeof LoginRoute
   '/new': typeof NewRoute
   '/privacy': typeof PrivacyRoute
@@ -435,7 +466,9 @@ export interface FileRoutesByFullPath {
   '/recipients': typeof AppRecipientsRoute
   '/settings': typeof AppSettingsRoute
   '/today': typeof AppTodayRoute
+  '/developers/$guide': typeof DevelopersGuideRoute
   '/oauth/authorize': typeof OauthAuthorizeRoute
+  '/developers/': typeof DevelopersIndexRoute
   '/articles/$id': typeof AppArticlesIdRoute
   '/automations/$id': typeof AppAutomationsIdRoute
   '/brands/$id': typeof AppBrandsIdRoute
@@ -460,6 +493,7 @@ export interface FileRoutesByFullPath {
   '/templates/$id': typeof AppTemplatesIdRoute
   '/webhooks/$id': typeof AppWebhooksIdRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
+  '/developers/api/$group': typeof DevelopersApiGroupRoute
   '/articles/': typeof AppArticlesIndexRoute
   '/automations/': typeof AppAutomationsIndexRoute
   '/brands/': typeof AppBrandsIndexRoute
@@ -477,6 +511,7 @@ export interface FileRoutesByFullPath {
   '/surveys/': typeof AppSurveysIndexRoute
   '/templates/': typeof AppTemplatesIndexRoute
   '/webhooks/': typeof AppWebhooksIndexRoute
+  '/developers/api/': typeof DevelopersApiIndexRoute
   '/contacts/forms/$id': typeof AppContactsFormsIdRoute
   '/insights/$kind/$key': typeof AppInsightsKindKeyRoute
   '/received/chat/$id': typeof AppReceivedChatIdRoute
@@ -503,8 +538,10 @@ export interface FileRoutesByTo {
   '/recipients': typeof AppRecipientsRoute
   '/settings': typeof AppSettingsRoute
   '/today': typeof AppTodayRoute
+  '/developers/$guide': typeof DevelopersGuideRoute
   '/oauth/authorize': typeof OauthAuthorizeRoute
   '/': typeof AppIndexRoute
+  '/developers': typeof DevelopersIndexRoute
   '/articles/$id': typeof AppArticlesIdRoute
   '/automations/$id': typeof AppAutomationsIdRoute
   '/brands/$id': typeof AppBrandsIdRoute
@@ -529,6 +566,7 @@ export interface FileRoutesByTo {
   '/templates/$id': typeof AppTemplatesIdRoute
   '/webhooks/$id': typeof AppWebhooksIdRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
+  '/developers/api/$group': typeof DevelopersApiGroupRoute
   '/articles': typeof AppArticlesIndexRoute
   '/automations': typeof AppAutomationsIndexRoute
   '/brands': typeof AppBrandsIndexRoute
@@ -546,6 +584,7 @@ export interface FileRoutesByTo {
   '/surveys': typeof AppSurveysIndexRoute
   '/templates': typeof AppTemplatesIndexRoute
   '/webhooks': typeof AppWebhooksIndexRoute
+  '/developers/api': typeof DevelopersApiIndexRoute
   '/contacts/forms/$id': typeof AppContactsFormsIdRoute
   '/insights/$kind/$key': typeof AppInsightsKindKeyRoute
   '/received/chat/$id': typeof AppReceivedChatIdRoute
@@ -560,6 +599,7 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/_app': typeof AppRouteWithChildren
   '/about': typeof AboutRoute
+  '/developers': typeof DevelopersRouteWithChildren
   '/login': typeof LoginRoute
   '/new': typeof NewRoute
   '/privacy': typeof PrivacyRoute
@@ -574,8 +614,10 @@ export interface FileRoutesById {
   '/_app/recipients': typeof AppRecipientsRoute
   '/_app/settings': typeof AppSettingsRoute
   '/_app/today': typeof AppTodayRoute
+  '/developers/$guide': typeof DevelopersGuideRoute
   '/oauth/authorize': typeof OauthAuthorizeRoute
   '/_app/': typeof AppIndexRoute
+  '/developers/': typeof DevelopersIndexRoute
   '/_app/articles/$id': typeof AppArticlesIdRoute
   '/_app/automations/$id': typeof AppAutomationsIdRoute
   '/_app/brands/$id': typeof AppBrandsIdRoute
@@ -600,6 +642,7 @@ export interface FileRoutesById {
   '/_app/templates/$id': typeof AppTemplatesIdRoute
   '/_app/webhooks/$id': typeof AppWebhooksIdRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
+  '/developers/api/$group': typeof DevelopersApiGroupRoute
   '/_app/articles/': typeof AppArticlesIndexRoute
   '/_app/automations/': typeof AppAutomationsIndexRoute
   '/_app/brands/': typeof AppBrandsIndexRoute
@@ -617,6 +660,7 @@ export interface FileRoutesById {
   '/_app/surveys/': typeof AppSurveysIndexRoute
   '/_app/templates/': typeof AppTemplatesIndexRoute
   '/_app/webhooks/': typeof AppWebhooksIndexRoute
+  '/developers/api/': typeof DevelopersApiIndexRoute
   '/_app/contacts/forms/$id': typeof AppContactsFormsIdRoute
   '/_app/insights/$kind/$key': typeof AppInsightsKindKeyRoute
   '/_app/received/chat/$id': typeof AppReceivedChatIdRoute
@@ -632,6 +676,7 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/about'
+    | '/developers'
     | '/login'
     | '/new'
     | '/privacy'
@@ -646,7 +691,9 @@ export interface FileRouteTypes {
     | '/recipients'
     | '/settings'
     | '/today'
+    | '/developers/$guide'
     | '/oauth/authorize'
+    | '/developers/'
     | '/articles/$id'
     | '/automations/$id'
     | '/brands/$id'
@@ -671,6 +718,7 @@ export interface FileRouteTypes {
     | '/templates/$id'
     | '/webhooks/$id'
     | '/api/auth/$'
+    | '/developers/api/$group'
     | '/articles/'
     | '/automations/'
     | '/brands/'
@@ -688,6 +736,7 @@ export interface FileRouteTypes {
     | '/surveys/'
     | '/templates/'
     | '/webhooks/'
+    | '/developers/api/'
     | '/contacts/forms/$id'
     | '/insights/$kind/$key'
     | '/received/chat/$id'
@@ -714,8 +763,10 @@ export interface FileRouteTypes {
     | '/recipients'
     | '/settings'
     | '/today'
+    | '/developers/$guide'
     | '/oauth/authorize'
     | '/'
+    | '/developers'
     | '/articles/$id'
     | '/automations/$id'
     | '/brands/$id'
@@ -740,6 +791,7 @@ export interface FileRouteTypes {
     | '/templates/$id'
     | '/webhooks/$id'
     | '/api/auth/$'
+    | '/developers/api/$group'
     | '/articles'
     | '/automations'
     | '/brands'
@@ -757,6 +809,7 @@ export interface FileRouteTypes {
     | '/surveys'
     | '/templates'
     | '/webhooks'
+    | '/developers/api'
     | '/contacts/forms/$id'
     | '/insights/$kind/$key'
     | '/received/chat/$id'
@@ -770,6 +823,7 @@ export interface FileRouteTypes {
     | '__root__'
     | '/_app'
     | '/about'
+    | '/developers'
     | '/login'
     | '/new'
     | '/privacy'
@@ -784,8 +838,10 @@ export interface FileRouteTypes {
     | '/_app/recipients'
     | '/_app/settings'
     | '/_app/today'
+    | '/developers/$guide'
     | '/oauth/authorize'
     | '/_app/'
+    | '/developers/'
     | '/_app/articles/$id'
     | '/_app/automations/$id'
     | '/_app/brands/$id'
@@ -810,6 +866,7 @@ export interface FileRouteTypes {
     | '/_app/templates/$id'
     | '/_app/webhooks/$id'
     | '/api/auth/$'
+    | '/developers/api/$group'
     | '/_app/articles/'
     | '/_app/automations/'
     | '/_app/brands/'
@@ -827,6 +884,7 @@ export interface FileRouteTypes {
     | '/_app/surveys/'
     | '/_app/templates/'
     | '/_app/webhooks/'
+    | '/developers/api/'
     | '/_app/contacts/forms/$id'
     | '/_app/insights/$kind/$key'
     | '/_app/received/chat/$id'
@@ -841,6 +899,7 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   AppRoute: typeof AppRouteWithChildren
   AboutRoute: typeof AboutRoute
+  DevelopersRoute: typeof DevelopersRouteWithChildren
   LoginRoute: typeof LoginRoute
   NewRoute: typeof NewRoute
   PrivacyRoute: typeof PrivacyRoute
@@ -864,6 +923,13 @@ declare module '@tanstack/react-router' {
       path: '/about'
       fullPath: '/about'
       preLoaderRoute: typeof AboutRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/developers': {
+      id: '/developers'
+      path: '/developers'
+      fullPath: '/developers'
+      preLoaderRoute: typeof DevelopersRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/login': {
@@ -970,6 +1036,20 @@ declare module '@tanstack/react-router' {
       fullPath: '/today'
       preLoaderRoute: typeof AppTodayRouteImport
       parentRoute: typeof AppRoute
+    }
+    '/developers/': {
+      id: '/developers/'
+      path: '/'
+      fullPath: '/developers/'
+      preLoaderRoute: typeof DevelopersIndexRouteImport
+      parentRoute: typeof DevelopersRoute
+    }
+    '/developers/$guide': {
+      id: '/developers/$guide'
+      path: '/$guide'
+      fullPath: '/developers/$guide'
+      preLoaderRoute: typeof DevelopersGuideRouteImport
+      parentRoute: typeof DevelopersRoute
     }
     '/oauth/authorize': {
       id: '/oauth/authorize'
@@ -1265,6 +1345,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiAuthSplatRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/developers/api/': {
+      id: '/developers/api/'
+      path: '/api'
+      fullPath: '/developers/api/'
+      preLoaderRoute: typeof DevelopersApiIndexRouteImport
+      parentRoute: typeof DevelopersRoute
+    }
+    '/developers/api/$group': {
+      id: '/developers/api/$group'
+      path: '/api/$group'
+      fullPath: '/developers/api/$group'
+      preLoaderRoute: typeof DevelopersApiGroupRouteImport
+      parentRoute: typeof DevelopersRoute
+    }
     '/_app/contacts/forms/': {
       id: '/_app/contacts/forms/'
       path: '/contacts/forms'
@@ -1457,9 +1551,28 @@ const AppRouteChildren: AppRouteChildren = {
 
 const AppRouteWithChildren = AppRoute._addFileChildren(AppRouteChildren)
 
+interface DevelopersRouteChildren {
+  DevelopersGuideRoute: typeof DevelopersGuideRoute
+  DevelopersIndexRoute: typeof DevelopersIndexRoute
+  DevelopersApiGroupRoute: typeof DevelopersApiGroupRoute
+  DevelopersApiIndexRoute: typeof DevelopersApiIndexRoute
+}
+
+const DevelopersRouteChildren: DevelopersRouteChildren = {
+  DevelopersGuideRoute: DevelopersGuideRoute,
+  DevelopersIndexRoute: DevelopersIndexRoute,
+  DevelopersApiGroupRoute: DevelopersApiGroupRoute,
+  DevelopersApiIndexRoute: DevelopersApiIndexRoute,
+}
+
+const DevelopersRouteWithChildren = DevelopersRoute._addFileChildren(
+  DevelopersRouteChildren,
+)
+
 const rootRouteChildren: RootRouteChildren = {
   AppRoute: AppRouteWithChildren,
   AboutRoute: AboutRoute,
+  DevelopersRoute: DevelopersRouteWithChildren,
   LoginRoute: LoginRoute,
   NewRoute: NewRoute,
   PrivacyRoute: PrivacyRoute,

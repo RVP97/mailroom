@@ -4,7 +4,23 @@ import { z } from "zod";
 import { checkContent } from "../lib/content-check";
 import { EMAIL_FILTERS, type EmailFilterValue } from "../lib/email-status";
 import { PROVIDERS, type Provider } from "../lib/providers";
+import { parseWhen, WHEN_HELP } from "../lib/schedule-time";
 import { keyName, logAccess } from "./access-log";
+import {
+	apiKeyInput,
+	brandInput,
+	brandRemoveInput,
+	brandUpdateInput,
+	contactTopicsInput,
+	contentCheckInput,
+	domainInput,
+	domainUpdateInput,
+	emailUpdateInput,
+	firewallInput,
+	signupInput,
+	suppressionInput,
+	unsubscribeInput,
+} from "./api-inputs";
 import { authenticate, createKey, deleteKey, type KeyAuth } from "./api-keys";
 import {
 	ARCHIVE_KINDS,
@@ -44,7 +60,7 @@ import {
 	createBroadcast,
 	deleteBroadcast,
 	getBroadcast,
-	listBroadcasts,
+	pageBroadcasts,
 	resendBroadcast,
 	runBroadcasts,
 	sendBroadcast,
@@ -91,7 +107,6 @@ import {
 	attachmentsView,
 	getReceived,
 	listReceived,
-	RECEIVING_PREFIX_RE,
 	receivedView,
 	receiveMessage,
 	setDomainReceiving,
@@ -148,10 +163,11 @@ import {
 	templateView,
 	updateTemplate,
 } from "./templates";
+import { createTestEmails, testRoute } from "./test-mode";
 import { iso } from "./time";
-import { addTrackingHost, removeTrackingHost, setTracking, TRACKING_PREFIX } from "./tracking";
+import { addTrackingHost, removeTrackingHost, setTracking } from "./tracking";
 import { brandWidget } from "./turnstile";
-import { addUnsubscribe, GROUP, listUnsubscribes, resubscribe } from "./unsubscribes";
+import { addUnsubscribe, listUnsubscribes, resubscribe } from "./unsubscribes";
 import { createWebhook, deleteWebhook, updateWebhook } from "./webhook-admin";
 import { replayFailed } from "./webhooks";
 
@@ -267,6 +283,8 @@ const domainView = (d: typeof schema.domains.$inferSelect) => ({
 	})),
 });
 
+export type EmailAnswer = Awaited<ReturnType<typeof emailView>>;
+
 async function emailView(scope: Scope, id: string) {
 	const row = await getEmail(scope, id);
 	if (!row) throw notFound("Email");
@@ -274,6 +292,8 @@ async function emailView(scope: Scope, id: string) {
 	return {
 		object: "email",
 		id: row.id,
+		/** Sent by a test key (src/server/test-mode.ts): it reached nobody. */
+		test: false as boolean,
 		brand_id: row.organization_id,
 		from: row.from,
 		to: row.to,
@@ -289,6 +309,7 @@ async function emailView(scope: Scope, id: string) {
 		created_at: row.created_at,
 		tags: row.tags,
 		unsubscribe_group: row.unsubscribe_group ?? null,
+		topic_id: /^topic:(.+)$/.exec(row.unsubscribe_group ?? "")?.[1] ?? null,
 		error: row.error,
 		dropped_recipients: row.dropped,
 		events: events.map((ev) => ({
@@ -307,11 +328,69 @@ async function receivedOf(auth: KeyAuth, id: string) {
 	return row;
 }
 
-const sendEmail: Handler = async (req, auth) => {
-	const input = parseSend(await applyTemplate(auth.organizationId, await body(req)));
+/** A webhook with Mailroom's names and Resend's (endpoint, status), never its secret. */
+function webhookView<T extends { url: string; enabled: boolean }>(row: T) {
+	const { secret: _s, ...r } = row as T & { secret?: string };
+	return {
+		object: "webhook",
+		...(r as Omit<T, "secret">),
+		endpoint: row.url,
+		status: row.enabled ? "enabled" : "disabled",
+	};
+}
+
+/** A list's id cursors, as Resend's: `after` goes on to older rows, `before` back to newer ones. */
+function cursors(url: URL) {
+	const after = url.searchParams.get("after");
+	const before = url.searchParams.get("before");
+	if (after && before) throw validation("Use either `after` or `before`, not both");
+	return { after, before };
+}
+
+/** The cursor of a list that only goes on to older rows. */
+function onlyAfter(url: URL) {
+	const { after, before } = cursors(url);
+	if (before) throw validation("This list has no `before`: go on with `after`");
+	return after;
+}
+
+/** A suppression: its id is the address, and Resend's names (email, origin) say the same. */
+function suppressionView({ organization_id, ...r }: typeof schema.suppressions.$inferSelect) {
+	return {
+		object: "suppression",
+		id: r.address,
+		email: r.address,
+		origin: r.reason,
+		source_id: r.email_id,
+		...r,
+		brand_id: organization_id,
+	};
+}
+
+/** An email's brand: the body's `brand`, else `?brand=`. */
+const withBrand = <T extends { brand?: string }>(input: T, url: URL): T => {
+	const brand = input.brand ?? url.searchParams.get("brand");
+	return brand ? { ...input, brand } : input;
+};
+
+const testOptions = (req: Request, auth: KeyAuth) => ({
+	apiKeyId: auth.id,
+	onlyDomainId: auth.domainId,
+	idempotencyKey: req.headers.get("idempotency-key"),
+});
+
+const sendEmail: Handler = async (req, auth, _p, url) => {
+	const input = withBrand(
+		parseSend(await applyTemplate(auth.organizationId, await body(req))),
+		url,
+	);
 	const brand = auth.brandId
 		? await writeBrand(auth, input.brand)
 		: await brandForSend(auth.organizationId, [input]);
+	if (auth.test && !input.sandbox) {
+		const [id] = await createTestEmails(brand, [input], testOptions(req, auth));
+		return json({ id: id as string });
+	}
 	const [result] = await createEmails(brand, [input], {
 		sandbox: input.sandbox,
 		source: "api",
@@ -341,7 +420,7 @@ const sendEmail: Handler = async (req, auth) => {
 	return json({ id: result.id });
 };
 
-const sendBatch: Handler = async (req, auth) => {
+const sendBatch: Handler = async (req, auth, _p, url) => {
 	const raw = await body<unknown[]>(req);
 	if (!Array.isArray(raw) || !raw.length || raw.length > 100)
 		throw validation("The body must be an array of 1 to 100 emails");
@@ -355,12 +434,18 @@ const sendBatch: Handler = async (req, auth) => {
 		if (input.scheduled_at || input.scheduledAt)
 			throw validation(`[${i}].scheduled_at: batch emails can't be scheduled`);
 		if (input.sandbox) throw validation(`[${i}].sandbox: only single sends take sandbox`);
-		return input;
+		return withBrand(input, url);
 	});
 	const named = inputs.find((i) => i.brand)?.brand;
 	const brand = auth.brandId
 		? await writeBrand(auth, named)
 		: await brandForSend(auth.organizationId, inputs);
+	if (auth.test)
+		return json({
+			data: (await createTestEmails(brand, inputs, testOptions(req, auth))).map((id) => ({
+				id,
+			})),
+		});
 	const results = await createEmails(brand, inputs, {
 		source: "api",
 		apiKeyId: auth.id,
@@ -391,7 +476,7 @@ const contactRoutes: [string, RegExp, Handler][] = [
 			const page = await listContacts(brand, {
 				segment: url.searchParams.get("segment_id") ?? url.searchParams.get("audience_id"),
 				search: url.searchParams.get("search"),
-				after: url.searchParams.get("after"),
+				...cursors(url),
 				limit: Number(url.searchParams.get("limit")) || 50,
 				unsubscribed: unsub === null ? null : unsub === "true",
 			});
@@ -548,10 +633,9 @@ const contactRoutes: [string, RegExp, Handler][] = [
 			const brand = await listBrand(auth, url);
 			const c = await getContact(brand, p.id as string);
 			const raw = await body<unknown>(req);
-			const list = z
-				.array(z.object({ id: z.string(), subscription: z.enum(["opt_in", "opt_out"]) }))
-				.max(100)
-				.parse(Array.isArray(raw) ? raw : (raw as { topics?: unknown })?.topics);
+			const list = contactTopicsInput.parse(
+				Array.isArray(raw) ? raw : (raw as { topics?: unknown })?.topics,
+			);
 			await setTopics(brand, c.id, list);
 			return json({ object: "contact", id: c.id });
 		},
@@ -611,67 +695,68 @@ const contactRoutes: [string, RegExp, Handler][] = [
 					return json(as({ object: "segment", id: s.id, deleted: true }));
 				},
 			],
+			// The segment's contacts (Resend's SDK lists and adds them here).
+			[
+				"GET",
+				new RegExp(`^/${word}/(?<segment>[^/]+)/contacts$`),
+				async (_req, auth, p, url) => {
+					const brand = await listBrand(auth, url);
+					await segmentOf(brand, p.segment as string);
+					const page = await listContacts(brand, {
+						segment: p.segment,
+						...cursors(url),
+						limit: Number(url.searchParams.get("limit")) || 50,
+					});
+					return json({
+						object: "list",
+						has_more: page.has_more,
+						next: page.next,
+						data: page.data.map(contactView),
+					});
+				},
+			],
+			[
+				"POST",
+				new RegExp(`^/${word}/(?<segment>[^/]+)/contacts$`),
+				async (req, auth, p, url) => {
+					const brand = await listBrand(auth, url);
+					const { contact } = await upsertContact(brand, {
+						...(await body<Record<string, unknown>>(req)),
+						segments: [p.segment],
+					});
+					return json({ object: "contact", id: contact.id }, 201);
+				},
+			],
+			[
+				"GET",
+				new RegExp(`^/${word}/(?<segment>[^/]+)/contacts/(?<id>[^/]+)$`),
+				async (_req, auth, p, url) =>
+					json(contactView(await getContact(await listBrand(auth, url), p.id as string))),
+			],
+			[
+				"PATCH",
+				new RegExp(`^/${word}/(?<segment>[^/]+)/contacts/(?<id>[^/]+)$`),
+				async (req, auth, p, url) => {
+					const c = await updateContact(
+						await listBrand(auth, url),
+						p.id as string,
+						await body(req),
+					);
+					return json({ object: "contact", id: c.id });
+				},
+			],
+			[
+				"DELETE",
+				new RegExp(`^/${word}/(?<segment>[^/]+)/contacts/(?<id>[^/]+)$`),
+				async (_req, auth, p, url) => {
+					const brand = await listBrand(auth, url);
+					const c = await getContact(brand, p.id as string);
+					await removeFromSegment(brand, c.id, p.segment as string);
+					return json({ object: "contact", id: c.id, deleted: true });
+				},
+			],
 		];
 	}),
-	// Resend's older shape: an audience's contacts.
-	[
-		"GET",
-		/^\/audiences\/(?<audience>[^/]+)\/contacts$/,
-		async (_req, auth, p, url) => {
-			const brand = await listBrand(auth, url);
-			await segmentOf(brand, p.audience as string);
-			const page = await listContacts(brand, {
-				segment: p.audience,
-				after: url.searchParams.get("after"),
-				limit: Number(url.searchParams.get("limit")) || 50,
-			});
-			return json({
-				object: "list",
-				has_more: page.has_more,
-				data: page.data.map(contactView),
-			});
-		},
-	],
-	[
-		"POST",
-		/^\/audiences\/(?<audience>[^/]+)\/contacts$/,
-		async (req, auth, p, url) => {
-			const brand = await listBrand(auth, url);
-			const { contact } = await upsertContact(brand, {
-				...(await body<Record<string, unknown>>(req)),
-				segments: [p.audience],
-			});
-			return json({ object: "contact", id: contact.id }, 201);
-		},
-	],
-	[
-		"GET",
-		/^\/audiences\/(?<audience>[^/]+)\/contacts\/(?<id>[^/]+)$/,
-		async (_req, auth, p, url) =>
-			json(contactView(await getContact(await listBrand(auth, url), p.id as string))),
-	],
-	[
-		"PATCH",
-		/^\/audiences\/(?<audience>[^/]+)\/contacts\/(?<id>[^/]+)$/,
-		async (req, auth, p, url) => {
-			const c = await updateContact(
-				await listBrand(auth, url),
-				p.id as string,
-				await body(req),
-			);
-			return json({ object: "contact", id: c.id });
-		},
-	],
-	[
-		"DELETE",
-		/^\/audiences\/(?<audience>[^/]+)\/contacts\/(?<id>[^/]+)$/,
-		async (_req, auth, p, url) => {
-			const brand = await listBrand(auth, url);
-			const c = await getContact(brand, p.id as string);
-			await removeFromSegment(brand, c.id, p.audience as string);
-			return json({ object: "contact", id: c.id, deleted: true });
-		},
-	],
 	[
 		"GET",
 		/^\/topics$/,
@@ -778,14 +863,15 @@ const broadcastRoutes: [string, RegExp, Handler][] = [
 		"GET",
 		/^\/broadcasts$/,
 		async (_req, auth, _p, url) => {
-			const rows = await listBroadcasts(await broadcastBrands(auth, url), {
+			const page = await pageBroadcasts(await broadcastBrands(auth, url), {
+				...cursors(url),
 				limit: Number(url.searchParams.get("limit")) || 100,
 			});
 			return json({
 				object: "list",
-				has_more: false,
+				has_more: page.has_more,
 				// The content is left out of the list (GET /broadcasts/:id has it).
-				data: rows.map((x) => {
+				data: page.data.map((x) => {
 					const { html: _h, text: _t, ...v } = broadcastView(x);
 					return v;
 				}),
@@ -955,14 +1041,7 @@ const ruleRoutes: [string, RegExp, Handler][] = [
 		"POST",
 		/^\/emails\/check$/,
 		async (req) => {
-			const v = z
-				.object({
-					subject: z.string().max(998).default(""),
-					html: z.string().max(2_000_000).nullish(),
-					text: z.string().max(2_000_000).nullish(),
-					marketing: z.boolean().optional(),
-				})
-				.parse((await body(req)) ?? {});
+			const v = contentCheckInput.parse((await body(req)) ?? {});
 			const findings = checkContent(v);
 			return json({
 				object: "content_check",
@@ -1098,17 +1177,7 @@ const formRoutes: [string, RegExp, Handler][] = [
 				const from = (/<([^>]+)>/.exec(x.from)?.[1] ?? x.from).trim().toLowerCase();
 				if (!from.endsWith(`@${d.name.toLowerCase()}`)) throw notFound("Sign-up form");
 			}
-			const v = z
-				.object({
-					email: z.string().max(320),
-					name: z.string().max(200).nullish(),
-					utm_source: z.string().max(100).nullish(),
-					// The visitor's own Turnstile token and IP, when the site passes them on: then
-					// the brand's widget and the per-IP limit apply as on the public form.
-					turnstile: z.string().trim().min(1).max(2048).nullish(),
-					ip: z.union([z.ipv4(), z.ipv6()]).nullish(),
-				})
-				.parse((await body(req)) ?? {});
+			const v = signupInput.parse((await body(req)) ?? {});
 			const r = await signUpWith(
 				x.id,
 				{ email: v.email, name: v.name, source: v.utm_source, turnstile: v.turnstile },
@@ -1198,7 +1267,7 @@ const routes: [string, RegExp, Handler][] = [
 						: null,
 				search: url.searchParams.get("search"),
 				tag: url.searchParams.get("tag"),
-				after: url.searchParams.get("after"),
+				...cursors(url),
 				limit: Number(url.searchParams.get("limit")) || 20,
 			});
 			return json({
@@ -1206,6 +1275,7 @@ const routes: [string, RegExp, Handler][] = [
 				has_more: page.has_more,
 				data: page.data.map((r) => ({
 					...r,
+					test: false as boolean,
 					last_event: r.last_event ?? r.status,
 					scheduled_at: r.status === "scheduled" ? r.send_at : null,
 				})),
@@ -1221,7 +1291,7 @@ const routes: [string, RegExp, Handler][] = [
 			const page = await listReceived(await readScope(auth, url), {
 				search: url.searchParams.get("search"),
 				domain: url.searchParams.get("domain"),
-				after: url.searchParams.get("after"),
+				after: onlyAfter(url),
 				limit: Number(url.searchParams.get("limit")) || 20,
 			});
 			return json({
@@ -1335,10 +1405,10 @@ const routes: [string, RegExp, Handler][] = [
 		/^\/emails\/(?<id>[^/]+)$/,
 		async (req, auth, p) => {
 			full(auth);
-			const { scheduled_at } = z.object({ scheduled_at: z.string() }).parse(await body(req));
-			const at = Date.parse(scheduled_at);
-			if (Number.isNaN(at) || at < Date.now())
-				throw validation("scheduled_at must be a future ISO 8601 date");
+			const { scheduled_at } = emailUpdateInput.parse(await body(req));
+			const at = parseWhen(scheduled_at);
+			if (at === null) throw validation(`scheduled_at must be ${WHEN_HELP}`);
+			if (at < Date.now()) throw validation("scheduled_at must be in the future");
 			const [row] = await db
 				.update(schema.emails)
 				.set({ send_at: iso(at) })
@@ -1404,12 +1474,7 @@ const routes: [string, RegExp, Handler][] = [
 				new RegExp(`^/${word}$`),
 				async (req, auth) => {
 					const org = orgLevel(auth);
-					const input = z
-						.object({
-							name: z.string().trim().min(1).max(80),
-							external_id: z.string().trim().min(1).max(200).optional(),
-						})
-						.parse(await body(req));
+					const input = brandInput.parse(await body(req));
 					const { brand, created } = await createBrand(org, {
 						name: input.name,
 						externalId: input.external_id,
@@ -1438,12 +1503,7 @@ const routes: [string, RegExp, Handler][] = [
 				new RegExp(`^/${word}/(?<id>[^/]+)$`),
 				async (req, auth, p) => {
 					const org = orgLevel(auth);
-					const input = z
-						.object({
-							name: z.string().trim().min(1).max(80).optional(),
-							paused: z.boolean().optional(),
-						})
-						.parse(await body(req));
+					const input = brandUpdateInput.parse(await body(req));
 					let b = await getBrand(org, p.id as string);
 					if (input.name) b = await renameBrand(org, b.id, input.name);
 					if (input.paused !== undefined)
@@ -1459,9 +1519,7 @@ const routes: [string, RegExp, Handler][] = [
 					const moveTo =
 						url.searchParams.get("move_domains_to") ??
 						(req.headers.get("content-type")?.includes("json")
-							? z
-									.object({ move_domains_to: z.string().optional() })
-									.parse(await body(req)).move_domains_to
+							? brandRemoveInput.parse(await body(req)).move_domains_to
 							: undefined) ??
 						org;
 					const r = await removeBrand(org, p.id as string, moveTo);
@@ -1482,6 +1540,7 @@ const routes: [string, RegExp, Handler][] = [
 				.orderBy(desc(schema.domains.created_at));
 			return json({
 				object: "list",
+				has_more: false,
 				data: rows.map((d) => ({
 					id: d.id,
 					name: d.name,
@@ -1500,17 +1559,7 @@ const routes: [string, RegExp, Handler][] = [
 		/^\/domains$/,
 		async (req, auth) => {
 			full(auth);
-			const input = z
-				.object({
-					name: z.string(),
-					brand: z.string().optional(),
-					purpose: z.enum(["transactional", "marketing"]).optional(),
-					// What it's for: sending (the default), receiving, or both.
-					sending: z.boolean().optional(),
-					receiving: z.boolean().optional(),
-					replace_mx: z.boolean().optional(),
-				})
-				.parse(await body(req));
+			const input = domainInput.parse(await body(req));
 			const brand = await writeBrand(auth, input.brand);
 			return json(
 				domainView(
@@ -1537,26 +1586,7 @@ const routes: [string, RegExp, Handler][] = [
 		/^\/domains\/(?<id>[^/]+)$/,
 		async (req, auth, p) => {
 			full(auth);
-			const input = z
-				.object({
-					open_tracking: z.boolean().optional(),
-					click_tracking: z.boolean().optional(),
-					// links.<domain> as the tracking host (its CNAME then shows in `records`); null stops it.
-					tracking_subdomain: z.string().regex(TRACKING_PREFIX).nullable().optional(),
-					purpose: z.enum(["transactional", "marketing"]).optional(),
-					paused: z.boolean().optional(),
-					// Brands send from it (false: only for receiving).
-					sending: z.boolean().optional(),
-					// Mailroom receives the domain's email (its MX then shows in `records`).
-					receiving: z.boolean().optional(),
-					// Where: <prefix>.<domain> (reply by default); "" for the domain itself.
-					receiving_prefix: z
-						.union([z.string().regex(RECEIVING_PREFIX_RE), z.literal("")])
-						.optional(),
-					// Receive even though that host's MX sends its mail elsewhere today.
-					replace_mx: z.boolean().optional(),
-				})
-				.parse(await body(req));
+			const input = domainUpdateInput.parse(await body(req));
 			const id = p.id as string;
 			const brand = (await domainOf(auth, id)).organization_id;
 			if (input.purpose) await setDomainPurpose(brand, id, input.purpose);
@@ -1612,12 +1642,13 @@ const routes: [string, RegExp, Handler][] = [
 					id: schema.apiKeys.id,
 					name: schema.apiKeys.name,
 					permission: schema.apiKeys.permission,
+					test: schema.apiKeys.test,
 					created_at: schema.apiKeys.created_at,
 					last_used_at: schema.apiKeys.last_used_at,
 				})
 				.from(schema.apiKeys)
 				.where(eq(schema.apiKeys.organization_id, auth.organizationId));
-			return json({ object: "list", data: rows });
+			return json({ object: "list", has_more: false, data: rows });
 		},
 	],
 	[
@@ -1625,18 +1656,13 @@ const routes: [string, RegExp, Handler][] = [
 		/^\/api-keys$/,
 		async (req, auth) => {
 			full(auth);
-			const input = z
-				.object({
-					name: z.string().min(1).max(100),
-					permission: z.enum(["full_access", "sending_access"]).default("full_access"),
-					domain_id: z.string().optional(),
-				})
-				.parse(await body(req));
+			const input = apiKeyInput.parse(await body(req));
 			const key = await createKey({
 				organizationId: auth.organizationId,
 				name: input.name,
 				permission: input.permission === "sending_access" ? "sending" : "full",
 				domainId: input.domain_id,
+				test: input.test,
 			});
 			return json(key, 201);
 		},
@@ -1647,7 +1673,7 @@ const routes: [string, RegExp, Handler][] = [
 		async (_req, auth, p) => {
 			full(auth);
 			if (!(await deleteKey(auth.organizationId, p.id as string))) throw notFound("API key");
-			return new Response(null, { status: 200 });
+			return json({ object: "api_key", id: p.id, deleted: true });
 		},
 	],
 	[
@@ -1659,7 +1685,7 @@ const routes: [string, RegExp, Handler][] = [
 				.select()
 				.from(schema.webhooks)
 				.where(eq(schema.webhooks.organization_id, auth.organizationId));
-			return json({ object: "list", data: rows.map(({ secret: _s, ...r }) => r) });
+			return json({ object: "list", has_more: false, data: rows.map(webhookView) });
 		},
 	],
 	[
@@ -1667,7 +1693,27 @@ const routes: [string, RegExp, Handler][] = [
 		/^\/webhooks$/,
 		async (req, auth) => {
 			full(auth);
-			return json(await createWebhook(auth.organizationId, await body(req)), 201);
+			const { secret, ...row } = await createWebhook(auth.organizationId, await body(req));
+			return json({ ...webhookView(row), secret, signing_secret: secret }, 201);
+		},
+	],
+	[
+		"GET",
+		/^\/webhooks\/(?<id>[^/]+)$/,
+		async (_req, auth, p) => {
+			full(auth);
+			const row = await db
+				.select()
+				.from(schema.webhooks)
+				.where(
+					and(
+						eq(schema.webhooks.id, p.id as string),
+						eq(schema.webhooks.organization_id, auth.organizationId),
+					),
+				)
+				.get();
+			if (!row) throw notFound("Webhook");
+			return json({ ...webhookView(row), signing_secret: row.secret });
 		},
 	],
 	[
@@ -1675,7 +1721,11 @@ const routes: [string, RegExp, Handler][] = [
 		/^\/webhooks\/(?<id>[^/]+)$/,
 		async (req, auth, p) => {
 			full(auth);
-			return json(await updateWebhook(auth.organizationId, p.id as string, await body(req)));
+			return json(
+				webhookView(
+					await updateWebhook(auth.organizationId, p.id as string, await body(req)),
+				),
+			);
 		},
 	],
 	[
@@ -1692,7 +1742,8 @@ const routes: [string, RegExp, Handler][] = [
 		/^\/suppressions$/,
 		async (_req, auth, _p, url) => {
 			full(auth);
-			const reason = url.searchParams.get("reason");
+			// `origin` is Resend's name for the reason.
+			const reason = url.searchParams.get("reason") ?? url.searchParams.get("origin");
 			const page = await listSuppressions(await readScope(auth, url), {
 				search: url.searchParams.get("search"),
 				reason: (SUPPRESSION_REASONS as readonly string[]).includes(reason ?? "")
@@ -1700,14 +1751,12 @@ const routes: [string, RegExp, Handler][] = [
 					: null,
 				limit: Number(url.searchParams.get("limit")) || 100,
 				offset: Number(url.searchParams.get("offset")) || 0,
+				after: onlyAfter(url),
 			});
 			return json({
 				object: "list",
 				has_more: page.has_more,
-				data: page.data.map(({ organization_id, ...r }) => ({
-					...r,
-					brand_id: organization_id,
-				})),
+				data: page.data.map(suppressionView),
 			});
 		},
 	],
@@ -1716,16 +1765,11 @@ const routes: [string, RegExp, Handler][] = [
 		/^\/suppressions$/,
 		async (req, auth) => {
 			full(auth);
-			const { email, reason, brand } = z
-				.object({
-					email: z.string().email(),
-					reason: z.string().max(200).optional(),
-					brand: z.string().optional(),
-				})
-				.parse(await body(req));
+			const { email, reason, brand } = suppressionInput.parse(await body(req));
 			const id = await writeBrand(auth, brand);
 			await addSuppression(id, email, reason);
-			return json({ object: "suppression", email: email.toLowerCase(), brand_id: id }, 201);
+			const address = email.toLowerCase();
+			return json({ object: "suppression", id: address, email: address, brand_id: id }, 201);
 		},
 	],
 	[
@@ -1739,8 +1783,7 @@ const routes: [string, RegExp, Handler][] = [
 				decodeURIComponent(p.email as string),
 			);
 			if (!row) throw notFound("Suppression");
-			const { organization_id, ...r } = row;
-			return json({ object: "suppression", ...r, brand_id: organization_id });
+			return json(suppressionView(row));
 		},
 	],
 	[
@@ -1764,7 +1807,7 @@ const routes: [string, RegExp, Handler][] = [
 				channel: "api",
 				actor: await keyName(auth.id),
 			});
-			return json({ object: "suppression", email, deleted: true });
+			return json({ object: "suppression", id: email, email, deleted: true });
 		},
 	],
 	[
@@ -1798,13 +1841,7 @@ const routes: [string, RegExp, Handler][] = [
 		async (req, auth) => {
 			full(auth);
 			// Someone who asked the app itself (by phone, in its own settings).
-			const { email, group, brand } = z
-				.object({
-					email: z.string().email(),
-					group: z.string().regex(GROUP),
-					brand: z.string().optional(),
-				})
-				.parse(await body(req));
+			const { email, group, brand } = unsubscribeInput.parse(await body(req));
 			const id = await writeBrand(auth, brand);
 			await addUnsubscribe(id, group, email);
 			return json(
@@ -1865,16 +1902,7 @@ const routes: [string, RegExp, Handler][] = [
 		/^\/firewall$/,
 		async (req, auth) => {
 			full(auth);
-			const { brand, ...patch } = z
-				.object({
-					brand: z.string().optional(),
-					block_disposable: z.boolean().optional(),
-					block_free: z.boolean().optional(),
-					block_plus: z.boolean().optional(),
-					never: z.array(z.string().max(320)).max(1000).optional(),
-					always: z.array(z.string().max(320)).max(1000).optional(),
-				})
-				.parse(await body(req));
+			const { brand, ...patch } = firewallInput.parse(await body(req));
 			const id = await writeBrand(auth, brand);
 			return json({ object: "firewall", brand_id: id, ...(await setFirewall(id, patch)) });
 		},
@@ -1976,9 +2004,7 @@ const routes: [string, RegExp, Handler][] = [
 		"GET",
 		/^\/companies$/,
 		async (_req, auth, _p, url) => {
-			full(auth);
-			const brands = auth.brandId ? [auth.brandId] : await brandIds(auth.organizationId);
-			const data = await listCompanies(brands, {
+			const data = await listCompanies(await broadcastBrands(auth, url), {
 				search: url.searchParams.get("search") ?? undefined,
 				plan: url.searchParams.get("plan") ?? undefined,
 				limit: Number(url.searchParams.get("limit")) || undefined,
@@ -1989,50 +2015,51 @@ const routes: [string, RegExp, Handler][] = [
 	[
 		"POST",
 		/^\/companies$/,
-		async (req, auth) => {
-			full(auth);
+		async (req, auth, _p, url) => {
 			const raw = (await body<Record<string, unknown>>(req)) ?? {};
-			const brandId = await writeBrand(
-				auth,
-				typeof raw.brand === "string" ? raw.brand : null,
-			);
-			const company = await upsertCompany(brandId, raw);
+			const company = await upsertCompany(await listBrand(auth, url, raw.brand), raw);
 			return json(company, 201);
 		},
 	],
 	[
 		"GET",
 		/^\/companies\/(?<id>[^/]+)$/,
-		async (_req, auth, p) => {
-			full(auth);
-			const brands = auth.brandId ? [auth.brandId] : await brandIds(auth.organizationId);
-			const detail = await getCompany(brands, decodeURIComponent(p.id as string));
+		async (_req, auth, p, url) => {
+			const detail = await getCompany(
+				await broadcastBrands(auth, url),
+				decodeURIComponent(p.id as string),
+			);
 			return json(detail);
 		},
 	],
 	[
 		"PATCH",
 		/^\/companies\/(?<id>[^/]+)$/,
-		async (req, auth, p) => {
-			full(auth);
+		async (req, auth, p, url) => {
 			const raw = (await body<Record<string, unknown>>(req)) ?? {};
-			const brandId = await writeBrand(
-				auth,
-				typeof raw.brand === "string" ? raw.brand : null,
-			);
-			const company = await upsertCompany(brandId, raw, {
-				id: decodeURIComponent(p.id as string),
-			});
+			const brand = await listBrand(auth, url, raw.brand);
+			const id = decodeURIComponent(p.id as string);
+			const now = await db
+				.select({ name: schema.companies.name })
+				.from(schema.companies)
+				.where(
+					and(eq(schema.companies.id, id), eq(schema.companies.organization_id, brand)),
+				)
+				.get();
+			// Only what's given changes: its name stays when left out.
+			const company = await upsertCompany(brand, { name: now?.name, ...raw }, { id });
 			return json(company);
 		},
 	],
 	[
 		"DELETE",
 		/^\/companies\/(?<id>[^/]+)$/,
-		async (_req, auth, p) => {
-			full(auth);
-			const brands = auth.brandId ? [auth.brandId] : await brandIds(auth.organizationId);
-			return json(await deleteCompany(brands, decodeURIComponent(p.id as string)));
+		async (_req, auth, p, url) => {
+			const gone = await deleteCompany(
+				await broadcastBrands(auth, url),
+				decodeURIComponent(p.id as string),
+			);
+			return json({ object: "company", ...gone });
 		},
 	],
 	[
@@ -2058,6 +2085,17 @@ const routes: [string, RegExp, Handler][] = [
 		},
 	],
 ];
+
+/** Every registered route, as the OpenAPI spec writes them (test/openapi.test.ts compares). */
+export const apiRoutes = () =>
+	[...routes, ...adminRoutes, ...agentRoutes].map(
+		([method, pattern]) =>
+			`${method} ${pattern.source
+				.replace(/^\^|\$$/g, "")
+				.replaceAll("\\/", "/")
+				.replace(/\(\?<([a-z_]+)>\[\^\/\]\+\)/g, "{$1}")
+				.replace(/\(\?<([a-z_]+)>\[\^\\\/\]\+\)/g, "{$1}")}`,
+	);
 
 /** The biggest message POST /emails/receiving takes (SES receives up to 40 MB). */
 const MAX_RAW_MESSAGE = 25 * 1024 * 1024;
@@ -2123,6 +2161,7 @@ export async function handleApi(req: Request): Promise<Response> {
 					responseBody: (await responseBody?.catch(() => null)) ?? null,
 					durationMs,
 					at: started,
+					test: auth.test,
 				}),
 			),
 		);
@@ -2179,6 +2218,10 @@ async function route(
 			);
 		const auth = acting ? await actFor(key, acting) : key;
 		identified(auth);
+		if (auth.test) {
+			const simulated = await testRoute(req, path, url, auth);
+			if (simulated) return simulated;
+		}
 		for (const [method, pattern, handler] of routes) {
 			const m = pattern.exec(path);
 			if (m && method === req.method)

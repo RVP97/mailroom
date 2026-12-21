@@ -1,70 +1,108 @@
 /**
- * Official zero-dependency TypeScript SDK for Mailroom.
- * Works in Node 18+, Bun, Deno, Cloudflare Workers, and browsers.
+ * Mailroom's TypeScript SDK. No dependencies: Node 20+, Bun, Deno, Cloudflare Workers and
+ * browsers.
  *
  *   import { Mailroom } from "./sdk";
  *   const mr = new Mailroom({ url: "https://mail.yourapp.com", apiKey: process.env.MAILROOM_API_KEY! });
  *   await mr.emails.send({ from: "hi@yourapp.com", to: "ana@acme.com", subject: "Welcome", html: "<p>Hi!</p>" });
+ *
+ * Types come from the API's OpenAPI spec (types.ts, made by `bun run api:generate`), so a path or
+ * field the API doesn't have doesn't compile.
  */
+import type {
+	ApiKeyRequest,
+	AutomationRequest,
+	BrandRequest,
+	BroadcastRequest,
+	CheckEmailRequest,
+	CompanyRequest,
+	ContactRequest,
+	DomainRequest,
+	EventRequest,
+	ImportContactsRequest,
+	Operations,
+	ReplyRequest,
+	SegmentRequest,
+	SendBroadcastRequest,
+	SendEmailRequest,
+	SuppressionRequest,
+	TemplateRequest,
+	TopicRequest,
+	UpdateAutomationRequest,
+	UpdateBroadcastRequest,
+	UpdateCompanyRequest,
+	UpdateContactRequest,
+	UpdateConversationRequest,
+	UpdateDomainRequest,
+	UpdateSegmentRequest,
+	UpdateTemplateRequest,
+	UpdateTopicRequest,
+	UpdateWebhookRequest,
+	WebhookPayload,
+	WebhookRequest,
+} from "./types.js";
+
+export type * from "./types.js";
 
 export interface MailroomOptions {
 	/** Base URL of your Mailroom deployment, e.g. https://mail.yourapp.com */
 	url: string;
 	/** Organization API key (mr_…) */
 	apiKey: string;
-	/** Optional default brand slug or id */
+	/** The brand everything is for (its id, slug or external id), unless a call names another. */
 	brand?: string;
-	/** Optional custom fetch implementation */
+	/** Another fetch: a proxy, or a fake in tests. */
 	fetch?: typeof globalThis.fetch;
 }
 
-export interface SendEmailInput {
-	from: string;
-	to: string | string[];
-	cc?: string | string[];
-	bcc?: string | string[];
-	reply_to?: string | string[];
-	subject?: string;
-	html?: string;
-	text?: string;
-	scheduled_at?: string;
-	unsubscribe_group?: string;
-	template?: { id: string; variables?: Record<string, string | number> };
-	tags?: { name: string; value: string }[];
+/** A file: its bytes (or base64), or a `path` Mailroom downloads it from. */
+export interface Attachment {
+	filename: string;
+	content?: string | Uint8Array | ArrayBuffer;
+	path?: string;
+	content_type?: string;
+	/** Shows an image in the HTML: `<img src="cid:logo">` for content_id "logo". */
+	content_id?: string;
+}
+
+export interface SendEmailInput extends Omit<SendEmailRequest, "attachments"> {
+	attachments?: Attachment[];
+	/** Makes a retry safe: the same key within 24 hours answers the first email's id. */
 	idempotencyKey?: string;
 }
+export type UpsertContactInput = ContactRequest;
+export type UpsertCompanyInput = CompanyRequest;
 
-export interface UpsertContactInput {
-	email: string;
-	first_name?: string;
-	last_name?: string;
-	unsubscribed?: boolean;
-	properties?: Record<string, string | number>;
-	segments?: string[];
-	topics?: { id: string; subscription: "opt_in" | "opt_out" }[];
-}
+type Answer<K extends keyof Operations> = Operations[K]["answer"];
+type Query<K extends keyof Operations> = Operations[K]["query"];
+/** What `sandbox: true` answers: who would have got it. */
+export type SandboxResult = Extract<Answer<"POST /emails">, { object: "sandbox" }>;
 
-export interface UpsertCompanyInput {
-	name: string;
-	domain?: string | null;
-	plan?: string | null;
-	mrr?: number | null;
-	seats?: number | null;
-	renewal_at?: string | null;
-	website?: string | null;
-	notes?: string | null;
-	properties?: Record<string, string | number>;
-}
-
+/** An error the API answered. `code` is its name (`validation_error`), for code to check. */
 export class MailroomError extends Error {
 	status: number;
 	code: string;
-	constructor(status: number, code: string, message: string) {
+	/** Seconds to wait before trying again, on a 429. */
+	retryAfter?: number;
+	constructor(status: number, code: string, message: string, retryAfter?: number) {
 		super(message);
 		this.name = "MailroomError";
 		this.status = status;
 		this.code = code;
+		if (retryAfter !== undefined) this.retryAfter = retryAfter;
 	}
+}
+
+type Params = Record<string, string>;
+type QueryValues = Record<string, string | number | boolean | string[] | undefined>;
+
+function base64(content: Uint8Array | ArrayBuffer) {
+	const bytes = content instanceof Uint8Array ? content : new Uint8Array(content);
+	let text = "";
+	// In parts: a big file's bytes are too many arguments for one call.
+	for (let i = 0; i < bytes.length; i += 0x8000)
+		text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+	return btoa(text);
 }
 
 export class Mailroom {
@@ -80,29 +118,37 @@ export class Mailroom {
 		this.fetcher = options.fetch ?? globalThis.fetch.bind(globalThis);
 	}
 
+	/** Any path of the API, untyped. `call` is the typed one. */
 	async request<T = unknown>(
-		method: "GET" | "POST" | "PATCH" | "DELETE",
+		method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE",
 		path: string,
-		opts: {
-			body?: unknown;
-			query?: Record<string, string | number | boolean | undefined>;
-			headers?: Record<string, string>;
-		} = {},
+		opts: { body?: unknown; query?: QueryValues; headers?: Record<string, string> } = {},
 	): Promise<T> {
 		const url = new URL(`${this.baseUrl}/api${path.startsWith("/") ? path : `/${path}`}`);
-		const query = { ...(this.brand ? { brand: this.brand } : {}), ...opts.query };
+		// A call that names its own brand is for that one, in the URL too.
+		const named = (opts.body as { brand?: unknown } | undefined)?.brand;
+		const brand = typeof named === "string" ? named : this.brand;
+		const query: QueryValues = { ...(brand ? { brand } : {}), ...opts.query };
 		for (const [k, v] of Object.entries(query)) {
-			if (v !== undefined && v !== "") url.searchParams.set(k, String(v));
+			if (Array.isArray(v)) for (const one of v) url.searchParams.append(k, one);
+			else if (v !== undefined && v !== "") url.searchParams.set(k, String(v));
 		}
+		const raw = opts.body instanceof Uint8Array;
 		const res = await this.fetcher(url.toString(), {
 			method,
 			headers: {
 				authorization: `Bearer ${this.apiKey}`,
-				...(opts.body !== undefined ? { "content-type": "application/json" } : {}),
+				...(opts.body !== undefined
+					? { "content-type": raw ? "message/rfc822" : "application/json" }
+					: {}),
 				...opts.headers,
 			},
-			...(opts.body !== undefined ? { body: JSON.stringify(opts.body) } : {}),
+			...(opts.body !== undefined
+				? { body: raw ? (opts.body as unknown as BodyInit) : JSON.stringify(opts.body) }
+				: {}),
 		});
+		if (res.ok && res.headers.get("content-type")?.includes("gzip"))
+			return (await res.arrayBuffer()) as T;
 		const text = await res.text();
 		let data: Record<string, unknown> | null = null;
 		try {
@@ -111,115 +157,344 @@ export class Mailroom {
 			data = { message: text };
 		}
 		if (!res.ok) {
+			const wait = Number(res.headers.get("retry-after"));
 			throw new MailroomError(
 				res.status,
 				String(data?.name ?? "api_error"),
 				String(data?.message ?? res.statusText),
+				wait > 0 ? wait : undefined,
 			);
 		}
 		return data as T;
 	}
 
+	/**
+	 * Any operation of the API, typed: `mr.call("GET /inboxes/{id}", { params: { id } })`. The
+	 * methods below are this, named.
+	 */
+	call<K extends keyof Operations & string>(
+		operation: K,
+		opts: {
+			params?: Params;
+			query?: Query<K>;
+			body?: Operations[K]["body"];
+			headers?: Record<string, string>;
+		} = {},
+	): Promise<Answer<K>> {
+		const [method, path] = operation.split(" ") as ["GET", string];
+		const filled = path.replace(/\{(\w+)\}/g, (_all, name: string) => {
+			const value = opts.params?.[name];
+			// An empty id would reach another path (the list, or everything).
+			if (!value) throw new TypeError(`${operation}: ${name} is missing`);
+			return encodeURIComponent(value);
+		});
+		return this.request<Answer<K>>(method, filled, {
+			body: opts.body,
+			query: opts.query as QueryValues | undefined,
+			headers: opts.headers,
+		});
+	}
+
+	/** The body with the client's brand, unless it names one. */
+	private branded<T extends { brand?: string }>(body: T): T {
+		return this.brand && !body.brand ? { ...body, brand: this.brand } : body;
+	}
+
+	private email(input: SendEmailInput): SendEmailRequest {
+		const { idempotencyKey: _key, attachments, ...email } = input;
+		return this.branded({
+			...email,
+			...(attachments
+				? {
+						attachments: attachments.map(({ content, ...a }) => ({
+							...a,
+							...(content === undefined
+								? {}
+								: {
+										content:
+											typeof content === "string" ? content : base64(content),
+									}),
+						})),
+					}
+				: {}),
+		});
+	}
+
 	readonly emails = {
-		send: (input: SendEmailInput) => {
+		/** Sends an email now, or at `scheduled_at`. */
+		send: <T extends SendEmailInput>(input: T) =>
+			this.call("POST /emails", {
+				body: this.email(input),
+				headers: input.idempotencyKey
+					? { "Idempotency-Key": input.idempotencyKey }
+					: undefined,
+			}) as Promise<T extends { sandbox: true } ? SandboxResult : { id: string }>,
+		/** Up to 100 emails, without attachments or `scheduled_at`. One key covers them all. */
+		batch: (emails: SendEmailInput[], opts: { idempotencyKey?: string } = {}) =>
+			this.call("POST /emails/batch", {
+				body: emails.map((e) => this.email(e)),
+				headers: opts.idempotencyKey
+					? { "Idempotency-Key": opts.idempotencyKey }
+					: undefined,
+			}),
+		list: (query?: Query<"GET /emails">) => this.call("GET /emails", { query }),
+		get: (id: string) => this.call("GET /emails/{id}", { params: { id } }),
+		/** Moves a scheduled email to another time: ISO 8601, or "in 1 hour". */
+		reschedule: (id: string, scheduled_at: string) =>
+			this.call("PATCH /emails/{id}", { params: { id }, body: { scheduled_at } }),
+		cancel: (id: string) => this.call("POST /emails/{id}/cancel", { params: { id } }),
+		/** What could hurt it: Gmail clipping, image-only bodies, URL shorteners and more. */
+		check: (body: CheckEmailRequest) => this.call("POST /emails/check", { body }),
+	};
+
+	readonly received = {
+		list: (query?: Query<"GET /emails/receiving">) =>
+			this.call("GET /emails/receiving", { query }),
+		get: (id: string) => this.call("GET /emails/receiving/{id}", { params: { id } }),
+		attachments: (id: string) =>
+			this.call("GET /emails/receiving/{id}/attachments", { params: { id } }),
+	};
+
+	readonly templates = {
+		list: () => this.call("GET /templates"),
+		get: (idOrAlias: string) => this.call("GET /templates/{id}", { params: { id: idOrAlias } }),
+		create: (body: TemplateRequest) => this.call("POST /templates", { body }),
+		update: (id: string, body: UpdateTemplateRequest) =>
+			this.call("PATCH /templates/{id}", { params: { id }, body }),
+		publish: (id: string) => this.call("POST /templates/{id}/publish", { params: { id } }),
+		duplicate: (id: string) => this.call("POST /templates/{id}/duplicate", { params: { id } }),
+		delete: (id: string) => this.call("DELETE /templates/{id}", { params: { id } }),
+	};
+
+	readonly contacts = {
+		list: (query?: Query<"GET /contacts">) => this.call("GET /contacts", { query }),
+		/** Adds a contact, or updates the one with that address. */
+		upsert: (body: UpsertContactInput) =>
+			this.call("POST /contacts", { body: this.branded(body) }),
+		get: (idOrEmail: string) => this.call("GET /contacts/{id}", { params: { id: idOrEmail } }),
+		update: (idOrEmail: string, body: UpdateContactRequest) =>
+			this.call("PATCH /contacts/{id}", { params: { id: idOrEmail }, body }),
+		delete: (idOrEmail: string) =>
+			this.call("DELETE /contacts/{id}", { params: { id: idOrEmail } }),
+		/** Up to 1,000 at a time. */
+		import: (body: ImportContactsRequest) =>
+			this.call("POST /contacts/import", { body: this.branded(body) }),
+		addToSegment: (idOrEmail: string, segment: string) =>
+			this.call("POST /contacts/{id}/segments/{segment}", {
+				params: { id: idOrEmail, segment },
+			}),
+		removeFromSegment: (idOrEmail: string, segment: string) =>
+			this.call("DELETE /contacts/{id}/segments/{segment}", {
+				params: { id: idOrEmail, segment },
+			}),
+		topics: (idOrEmail: string) =>
+			this.call("GET /contacts/{id}/topics", { params: { id: idOrEmail } }),
+		setTopics: (idOrEmail: string, body: Operations["PATCH /contacts/{id}/topics"]["body"]) =>
+			this.call("PATCH /contacts/{id}/topics", { params: { id: idOrEmail }, body }),
+	};
+
+	readonly segments = {
+		list: () => this.call("GET /segments"),
+		get: (id: string) => this.call("GET /segments/{id}", { params: { id } }),
+		create: (body: SegmentRequest) => this.call("POST /segments", { body: this.branded(body) }),
+		update: (id: string, body: UpdateSegmentRequest) =>
+			this.call("PATCH /segments/{id}", { params: { id }, body }),
+		delete: (id: string) => this.call("DELETE /segments/{id}", { params: { id } }),
+	};
+
+	readonly topics = {
+		list: () => this.call("GET /topics"),
+		get: (id: string) => this.call("GET /topics/{id}", { params: { id } }),
+		create: (body: TopicRequest) => this.call("POST /topics", { body: this.branded(body) }),
+		update: (id: string, body: UpdateTopicRequest) =>
+			this.call("PATCH /topics/{id}", { params: { id }, body }),
+		delete: (id: string) => this.call("DELETE /topics/{id}", { params: { id } }),
+	};
+
+	readonly companies = {
+		list: (query?: Query<"GET /companies">) => this.call("GET /companies", { query }),
+		/** Adds a company, or updates the one with that domain. */
+		upsert: (body: UpsertCompanyInput) =>
+			this.call("POST /companies", { body: this.branded(body) }),
+		get: (id: string) => this.call("GET /companies/{id}", { params: { id } }),
+		update: (id: string, body: UpdateCompanyRequest) =>
+			this.call("PATCH /companies/{id}", { params: { id }, body }),
+		delete: (id: string) => this.call("DELETE /companies/{id}", { params: { id } }),
+	};
+
+	readonly events = {
+		/** Something a contact did. Automations listening for it start. */
+		track: (body: EventRequest) => this.call("POST /events", { body: this.branded(body) }),
+	};
+
+	readonly broadcasts = {
+		list: (query?: Query<"GET /broadcasts">) => this.call("GET /broadcasts", { query }),
+		get: (id: string) => this.call("GET /broadcasts/{id}", { params: { id } }),
+		create: (body: BroadcastRequest) =>
+			this.call("POST /broadcasts", { body: this.branded(body) }),
+		update: (id: string, body: UpdateBroadcastRequest) =>
+			this.call("PATCH /broadcasts/{id}", { params: { id }, body }),
+		/** Now, or at `scheduled_at`. */
+		send: (id: string, body: SendBroadcastRequest = {}) =>
+			this.call("POST /broadcasts/{id}/send", { params: { id }, body }),
+		cancel: (id: string) => this.call("POST /broadcasts/{id}/cancel", { params: { id } }),
+		delete: (id: string) => this.call("DELETE /broadcasts/{id}", { params: { id } }),
+	};
+
+	readonly automations = {
+		list: () => this.call("GET /automations"),
+		get: (id: string) => this.call("GET /automations/{id}", { params: { id } }),
+		create: (body: AutomationRequest) =>
+			this.call("POST /automations", { body: this.branded(body) }),
+		update: (id: string, body: UpdateAutomationRequest) =>
+			this.call("PATCH /automations/{id}", { params: { id }, body }),
+		runs: (id: string) => this.call("GET /automations/{id}/runs", { params: { id } }),
+		delete: (id: string) => this.call("DELETE /automations/{id}", { params: { id } }),
+	};
+
+	readonly inbox = {
+		listConversations: (query?: Query<"GET /conversations">) =>
+			this.call("GET /conversations", { query }),
+		getConversation: (id: string, query?: Query<"GET /conversations/{id}">) =>
+			this.call("GET /conversations/{id}", { params: { id }, query }),
+		updateConversation: (id: string, body: UpdateConversationRequest) =>
+			this.call("PATCH /conversations/{id}", { params: { id }, body }),
+		reply: (id: string, input: ReplyRequest & { idempotencyKey?: string }) => {
 			const { idempotencyKey, ...body } = input;
-			return this.request<{ id: string }>("POST", "/emails", {
+			return this.call("POST /conversations/{id}/reply", {
+				params: { id },
 				body,
 				headers: idempotencyKey ? { "Idempotency-Key": idempotencyKey } : undefined,
 			});
 		},
-		batch: (emails: SendEmailInput[]) =>
-			this.request<{ data: { id: string }[] }>("POST", "/emails/batch", { body: emails }),
-		list: (query?: { status?: string; search?: string; limit?: number; after?: string }) =>
-			this.request<{ data: unknown[]; has_more: boolean }>("GET", "/emails", { query }),
-		get: (id: string) =>
-			this.request<Record<string, unknown>>("GET", `/emails/${encodeURIComponent(id)}`),
-		check: (input: { subject: string; html?: string; text?: string; marketing?: boolean }) =>
-			this.request<{ findings: unknown[] }>("POST", "/emails/check", { body: input }),
 	};
 
-	readonly templates = {
-		list: () => this.request<{ data: unknown[] }>("GET", "/templates"),
-		get: (idOrAlias: string) =>
-			this.request<Record<string, unknown>>(
-				"GET",
-				`/templates/${encodeURIComponent(idOrAlias)}`,
-			),
-		create: (body: Record<string, unknown>) =>
-			this.request<{ id: string }>("POST", "/templates", { body }),
-		update: (id: string, body: Record<string, unknown>) =>
-			this.request<Record<string, unknown>>("PATCH", `/templates/${encodeURIComponent(id)}`, {
-				body,
-			}),
-		publish: (id: string) =>
-			this.request<Record<string, unknown>>(
-				"POST",
-				`/templates/${encodeURIComponent(id)}/publish`,
-			),
+	readonly domains = {
+		list: () => this.call("GET /domains"),
+		get: (id: string) => this.call("GET /domains/{id}", { params: { id } }),
+		/** Adds a domain. Create the DNS `records` it answers, then `verify` it. */
+		create: (body: DomainRequest) => this.call("POST /domains", { body: this.branded(body) }),
+		update: (id: string, body: UpdateDomainRequest) =>
+			this.call("PATCH /domains/{id}", { params: { id }, body }),
+		verify: (id: string) => this.call("POST /domains/{id}/verify", { params: { id } }),
+		health: (id: string) => this.call("GET /domains/{id}/health", { params: { id } }),
+		delete: (id: string) => this.call("DELETE /domains/{id}", { params: { id } }),
 	};
 
-	readonly contacts = {
-		list: (query?: { search?: string; segment_id?: string; limit?: number; after?: string }) =>
-			this.request<{ data: unknown[]; has_more: boolean }>("GET", "/contacts", { query }),
-		upsert: (body: UpsertContactInput) =>
-			this.request<Record<string, unknown>>("POST", "/contacts", { body }),
-		get: (idOrEmail: string) =>
-			this.request<Record<string, unknown>>(
-				"GET",
-				`/contacts/${encodeURIComponent(idOrEmail)}`,
-			),
-		delete: (idOrEmail: string) =>
-			this.request<Record<string, unknown>>(
-				"DELETE",
-				`/contacts/${encodeURIComponent(idOrEmail)}`,
-			),
+	readonly webhooks = {
+		list: () => this.call("GET /webhooks"),
+		get: (id: string) => this.call("GET /webhooks/{id}", { params: { id } }),
+		/** Adds a webhook. Keep the `signing_secret` it answers, to verify what arrives. */
+		create: (body: WebhookRequest) => this.call("POST /webhooks", { body }),
+		update: (id: string, body: UpdateWebhookRequest) =>
+			this.call("PATCH /webhooks/{id}", { params: { id }, body }),
+		/** Sends again what it gave up on in the last 7 days. */
+		replayFailed: (id: string) =>
+			this.call("POST /webhooks/{id}/replay_failed", { params: { id } }),
+		delete: (id: string) => this.call("DELETE /webhooks/{id}", { params: { id } }),
+		/** The same as `verifyWebhook`. */
+		verify: (input: VerifyWebhookInput) => verifyWebhook(input),
 	};
 
-	readonly companies = {
-		list: (query?: { search?: string; plan?: string; limit?: number }) =>
-			this.request<{ data: unknown[] }>("GET", "/companies", { query }),
-		upsert: (body: UpsertCompanyInput) =>
-			this.request<Record<string, unknown>>("POST", "/companies", { body }),
-		get: (id: string) =>
-			this.request<Record<string, unknown>>("GET", `/companies/${encodeURIComponent(id)}`),
-		delete: (id: string) =>
-			this.request<Record<string, unknown>>("DELETE", `/companies/${encodeURIComponent(id)}`),
+	readonly suppressions = {
+		list: (query?: Query<"GET /suppressions">) => this.call("GET /suppressions", { query }),
+		get: (email: string) => this.call("GET /suppressions/{email}", { params: { email } }),
+		add: (body: SuppressionRequest) =>
+			this.call("POST /suppressions", { body: this.branded(body) }),
+		/** Sends to the address again. */
+		remove: (email: string) => this.call("DELETE /suppressions/{email}", { params: { email } }),
 	};
 
-	readonly events = {
-		track: (input: {
-			event: string;
-			email?: string;
-			contact_id?: string;
-			data?: Record<string, unknown>;
-		}) => this.request<Record<string, unknown>>("POST", "/events", { body: input }),
+	readonly apiKeys = {
+		list: () => this.call("GET /api-keys"),
+		/** The `token` is answered only now. */
+		create: (body: ApiKeyRequest) => this.call("POST /api-keys", { body }),
+		delete: (id: string) => this.call("DELETE /api-keys/{id}", { params: { id } }),
 	};
 
-	readonly broadcasts = {
-		list: () => this.request<{ data: unknown[] }>("GET", "/broadcasts"),
-		create: (body: Record<string, unknown>) =>
-			this.request<Record<string, unknown>>("POST", "/broadcasts", { body }),
-		send: (id: string, body?: Record<string, unknown>) =>
-			this.request<Record<string, unknown>>(
-				"POST",
-				`/broadcasts/${encodeURIComponent(id)}/send`,
-				{ body },
-			),
-	};
-
-	readonly inbox = {
-		listConversations: (query?: { status?: string; search?: string; limit?: number }) =>
-			this.request<{ data: unknown[] }>("GET", "/inboxes/conversations", { query }),
-		getConversation: (id: string) =>
-			this.request<Record<string, unknown>>(
-				"GET",
-				`/inboxes/conversations/${encodeURIComponent(id)}`,
-			),
+	readonly brands = {
+		list: () => this.call("GET /brands"),
+		get: (id: string) => this.call("GET /brands/{id}", { params: { id } }),
+		create: (body: BrandRequest) => this.call("POST /brands", { body }),
 	};
 
 	readonly status = {
-		get: () => this.request<Record<string, unknown>>("GET", "/status"),
-		stats: (days = 30) =>
-			this.request<Record<string, unknown>>("GET", "/stats", { query: { days } }),
+		get: () => this.call("GET /status"),
+		stats: (days = 30) => this.call("GET /stats", { query: { days } }),
 	};
+}
+
+// ── Webhooks ─────────────────────────────────────────────────────────────────
+
+export interface VerifyWebhookInput {
+	/** The request's body as it came, before JSON.parse: one changed space breaks the signature. */
+	payload: string;
+	/** The request's headers: a `Headers`, or an object (Node's `req.headers`). */
+	headers: Headers | Record<string, string | string[] | undefined>;
+	/** The webhook's signing secret (whsec_…). */
+	secret: string;
+	/** Seconds its time may be off, so an old delivery can't be sent again. 300 by default. */
+	tolerance?: number;
+}
+
+/** What didn't match. Answer 400 and do nothing with the event. */
+export class WebhookVerificationError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = "WebhookVerificationError";
+	}
+}
+
+/**
+ * Checks that a webhook came from your Mailroom and answers its event. Throws a
+ * WebhookVerificationError when it didn't.
+ *
+ *   const event = await verifyWebhook({ payload: await request.text(), headers: request.headers, secret });
+ */
+export async function verifyWebhook({
+	payload,
+	headers,
+	secret,
+	tolerance = 300,
+}: VerifyWebhookInput): Promise<WebhookPayload> {
+	const header = (name: string) => {
+		if (typeof (headers as Headers).get === "function")
+			return (headers as Headers).get(name) ?? undefined;
+		const all = headers as Record<string, string | string[] | undefined>;
+		const found =
+			all[name] ?? all[Object.keys(all).find((k) => k.toLowerCase() === name) ?? name];
+		return Array.isArray(found) ? found[0] : found;
+	};
+	const id = header("webhook-id") ?? header("svix-id");
+	const timestamp = header("webhook-timestamp") ?? header("svix-timestamp");
+	const signature = header("webhook-signature") ?? header("svix-signature");
+	if (!id || !timestamp || !signature)
+		throw new WebhookVerificationError("The webhook's signature headers are missing");
+	const age = Math.abs(Date.now() / 1000 - Number(timestamp));
+	if (!(age <= tolerance))
+		throw new WebhookVerificationError("The webhook's timestamp is too old or too new");
+	const bytes = (text: string) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
+	const key = await crypto.subtle.importKey(
+		"raw",
+		bytes(secret.replace(/^whsec_/, "")),
+		{ name: "HMAC", hash: "SHA-256" },
+		false,
+		["verify"],
+	);
+	const signed = new TextEncoder().encode(`${id}.${timestamp}.${payload}`);
+	// Several signatures, separated by spaces, while a secret is being changed.
+	for (const part of signature.split(" ")) {
+		const [version, value] = part.split(",");
+		if (version !== "v1" || !value) continue;
+		let given: Uint8Array<ArrayBuffer>;
+		try {
+			given = bytes(value);
+		} catch {
+			continue;
+		}
+		// subtle.verify compares in constant time.
+		if (await crypto.subtle.verify("HMAC", key, given, signed))
+			return JSON.parse(payload) as WebhookPayload;
+	}
+	throw new WebhookVerificationError("The webhook's signature doesn't match");
 }

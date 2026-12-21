@@ -29,7 +29,7 @@ import {
 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
-import { ApiDrawer, type Call, pretty } from "@/components/api-drawer";
+import { ApiDrawer } from "@/components/api-drawer";
 import { Confirm } from "@/components/confirm";
 import { CopyIcon, CopyValue, useCopy } from "@/components/copy";
 import { Page } from "@/components/page";
@@ -54,6 +54,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { cancelEmailFn, getEmailFn } from "@/functions/emails";
+import { type Call, pretty } from "@/lib/api-snippets";
 import { explainBounce } from "@/lib/bounces";
 import { leftOutLabel, shownStatus, statusInfo } from "@/lib/email-status";
 import { errorMessage } from "@/lib/errors";

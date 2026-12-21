@@ -93,6 +93,8 @@ export async function recordRequest(o: {
 	responseBody: string | null;
 	durationMs: number;
 	at: number;
+	/** By a test key: the email it made isn't a real one to link to. */
+	test?: boolean;
 }) {
 	const id = crypto.randomUUID();
 	try {
@@ -110,7 +112,7 @@ export async function recordRequest(o: {
 					user_agent: o.userAgent?.slice(0, 300) ?? null,
 					request_body: keptBody(o.requestBody),
 					response_body: keptBody(o.responseBody),
-					email_id: createdEmail(o.path, o.method, o.responseBody),
+					email_id: o.test ? null : createdEmail(o.path, o.method, o.responseBody),
 					duration_ms: Math.round(o.durationMs),
 					created_at: iso(o.at),
 				})

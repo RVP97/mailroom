@@ -205,7 +205,12 @@ export function CopyField({
 				onClick={() => copy(value)}
 				className="group/copy flex h-9 min-w-0 cursor-pointer items-center gap-2 rounded-lg bg-muted/70 pr-2.5 pl-3 text-left font-mono text-[13px] text-foreground shadow-[inset_0_0_0_1px_var(--border)] transition-colors duration-150 hover:bg-muted hover:shadow-[inset_0_0_0_1px_var(--border-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
 			>
-				<span className="min-w-0 flex-1 truncate">{value}</span>
+				<span
+					data-ph
+					className="min-w-0 flex-1 truncate"
+				>
+					{value}
+				</span>
 				<CopyIcon
 					copied={copied}
 					className="text-faint transition-colors group-hover/copy:text-foreground"

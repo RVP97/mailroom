@@ -326,6 +326,10 @@ describe("API", () => {
 		expect(res.status).toBe(200);
 		expect(await res.json()).toEqual({
 			object: "suppression",
+			id: "rebote@cliente.test",
+			email: "rebote@cliente.test",
+			origin: "bounce",
+			source_id: "em_1",
 			address: "rebote@cliente.test",
 			reason: "bounce",
 			detail: "smtp; 550 5.1.1 user unknown",

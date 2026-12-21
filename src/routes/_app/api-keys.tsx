@@ -44,6 +44,7 @@ import {
 } from "@/components/ui/empty";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import {
 	Select,
 	SelectContent,
@@ -52,6 +53,7 @@ import {
 	SelectValue,
 } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
+import { Switch } from "@/components/ui/switch";
 import {
 	Table,
 	TableBody,
@@ -95,6 +97,7 @@ function ApiKeysSketch() {
 					name: pick(i, ["Production", "Staging server", "Website"]),
 					start: "mr_ab12",
 					permission: "full",
+					test: false,
 					domain_id: null,
 					last_used_at: ago(60 * 3),
 					created_at: ago(60 * 24 * 30),
@@ -140,6 +143,12 @@ function ApiKeys() {
 									path: "/api-keys",
 									body: { name: "Production", permission: "sending_access" },
 								},
+								{
+									title: "Create a test key",
+									method: "POST",
+									path: "/api-keys",
+									body: { name: "Tests", test: true },
+								},
 								{ title: "Delete a key", method: "DELETE", path: "/api-keys/{id}" },
 							]}
 						/>
@@ -168,8 +177,13 @@ function ApiKeys() {
 						<TableHeader>
 							<TableRow>
 								<TableHead>Name</TableHead>
-								<TableHead className="hidden sm:table-cell">Token</TableHead>
-								<TableHead>Access</TableHead>
+								{/* As wide as their widest value, whatever keys there are. */}
+								<TableHead className="hidden sm:table-cell">
+									<div className="w-24">Token</div>
+								</TableHead>
+								<TableHead>
+									<div className="w-20">Access</div>
+								</TableHead>
 								<TableHead className="hidden md:table-cell">Last used</TableHead>
 								<TableHead className="hidden md:table-cell">Created</TableHead>
 								<TableHead className="w-12" />
@@ -179,9 +193,12 @@ function ApiKeys() {
 							{keys.map((k) => (
 								<TableRow key={k.id}>
 									<TableCell className="w-full max-w-0">
-										<p className="truncate font-medium">
-											<Ph>{k.name}</Ph>
-										</p>
+										<div className="flex min-w-0 items-center gap-2">
+											<p className="truncate font-medium">
+												<Ph>{k.name}</Ph>
+											</p>
+											{k.test && <Badge variant="outline">Test</Badge>}
+										</div>
 										<p className="font-mono text-xs text-muted-foreground sm:hidden">
 											<Ph>{k.start}…</Ph>
 										</p>
@@ -264,15 +281,17 @@ function KeyMenu({ k, onDelete }: { k: Key; onDelete: () => void }) {
 							View its logs
 						</Link>
 					</DropdownMenuItem>
-					<DropdownMenuItem asChild>
-						<Link
-							to="/emails"
-							search={{ key: k.id }}
-						>
-							<Mail />
-							Emails it sent
-						</Link>
-					</DropdownMenuItem>
+					{!k.test && (
+						<DropdownMenuItem asChild>
+							<Link
+								to="/emails"
+								search={{ key: k.id }}
+							>
+								<Mail />
+								Emails it sent
+							</Link>
+						</DropdownMenuItem>
+					)}
 					<DropdownMenuSeparator />
 					<DropdownMenuItem
 						variant="destructive"
@@ -301,22 +320,25 @@ function CreateKey({ domains }: { domains: { id: string; name: string }[] }) {
 	const [name, setName] = useState("");
 	const [permission, setPermission] = useState<"full" | "sending">("sending");
 	const [domainId, setDomainId] = useState("all");
+	const [test, setTest] = useState(false);
 	const [busy, setBusy] = useState(false);
 	const [token, setToken] = useState<string | null>(null);
 	const { copied, copy } = useCopy(2000);
+	// Closed any way (Done, Cancel, the ✕): the list gets the new key and the next one starts blank.
+	const change = (v: boolean) => {
+		setOpen(v);
+		if (v) return;
+		setToken(null);
+		setName("");
+		setPermission("sending");
+		setDomainId("all");
+		setTest(false);
+		void router.invalidate();
+	};
 	return (
 		<Dialog
 			open={open}
-			onOpenChange={(v) => {
-				setOpen(v);
-				if (!v) {
-					setToken(null);
-					setName("");
-					setPermission("sending");
-					setDomainId("all");
-					void router.invalidate();
-				}
-			}}
+			onOpenChange={change}
 		>
 			<DialogTrigger asChild>
 				<Button>
@@ -352,13 +374,13 @@ function CreateKey({ domains }: { domains: { id: string; name: string }[] }) {
 								<span className="min-w-0 break-words">
 									Send it as{" "}
 									<code className="font-mono break-all">
-										Authorization: Bearer {token.slice(0, 7)}…
+										Authorization: Bearer {token.slice(0, test ? 12 : 7)}…
 									</code>
 								</span>
 							</p>
 						</DialogBody>
 						<DialogFooter>
-							<Button onClick={() => setOpen(false)}>Done</Button>
+							<Button onClick={() => change(false)}>Done</Button>
 						</DialogFooter>
 					</>
 				) : (
@@ -376,6 +398,7 @@ function CreateKey({ domains }: { domains: { id: string; name: string }[] }) {
 											permission === "sending" && domainId !== "all"
 												? domainId
 												: null,
+										test,
 									},
 								});
 								setToken(r.token);
@@ -454,12 +477,25 @@ function CreateKey({ domains }: { domains: { id: string; name: string }[] }) {
 									</Select>
 								</Field>
 							)}
+							<Label className="flex items-start justify-between gap-4 font-normal">
+								<span className="grid gap-1">
+									<span className="font-medium">Test key</span>
+									<span className="text-xs text-muted-foreground">
+										Its emails reach nobody. Webhooks still get their events, so
+										you can try your whole flow.
+									</span>
+								</span>
+								<Switch
+									checked={test}
+									onCheckedChange={setTest}
+								/>
+							</Label>
 						</DialogBody>
 						<DialogFooter>
 							<Button
 								type="button"
 								variant="ghost"
-								onClick={() => setOpen(false)}
+								onClick={() => change(false)}
 							>
 								Cancel
 							</Button>

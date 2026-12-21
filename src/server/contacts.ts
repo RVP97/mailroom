@@ -96,6 +96,10 @@ export const propertyInput = z.object({
 	fallback_value: z.union([z.string().max(2000), z.number()]).nullish(),
 });
 
+export const propertyUpdate = z.object({
+	fallback_value: z.union([z.string().max(2000), z.number()]).nullish(),
+});
+
 export const propertyView = (p: typeof pr.$inferSelect) => ({
 	object: "contact_property",
 	id: p.id,
@@ -146,9 +150,7 @@ async function propertyOf(brand: string, ref: string) {
 
 export async function updateProperty(brand: string, ref: string, raw: unknown) {
 	const p = await propertyOf(brand, ref);
-	const v = z
-		.object({ fallback_value: z.union([z.string().max(2000), z.number()]).nullish() })
-		.parse(raw);
+	const v = propertyUpdate.parse(raw);
 	const [row] = await db
 		.update(pr)
 		.set({ fallback_value: v.fallback_value == null ? null : String(v.fallback_value) })
@@ -377,7 +379,9 @@ export async function listContacts(
 	o: {
 		segment?: string | null;
 		search?: string | null;
+		/** The cursor to go on from, and `before` to go back (without `after`). */
 		after?: string | null;
+		before?: string | null;
 		limit?: number;
 		unsubscribed?: boolean | null;
 	} = {},
@@ -403,14 +407,27 @@ export async function listContacts(
 	}
 	if (o.unsubscribed !== undefined && o.unsubscribed !== null)
 		where.push(eq(ct.unsubscribed, o.unsubscribed));
-	// Newest first; the cursor is the last row's created_at and id.
-	if (o.after) {
-		const [at, id] = o.after.split("|");
+	// Newest first; the cursor is the last row's created_at and id, or its id alone (Resend's).
+	const back = !o.after && !!o.before;
+	const given = o.after ?? o.before;
+	if (given) {
+		const cursor = given.includes("|")
+			? given
+			: await db
+					.select({ at: ct.created_at })
+					.from(ct)
+					.where(and(eq(ct.organization_id, brand), eq(ct.id, given)))
+					.get()
+					.then((r) => (r ? `${r.at}|${given}` : ""));
+		const [at, id] = cursor.split("|");
 		if (at && id)
 			where.push(
 				or(
-					sql`${ct.created_at} < ${at}`,
-					and(eq(ct.created_at, at), sql`${ct.id} < ${id}`),
+					back ? sql`${ct.created_at} > ${at}` : sql`${ct.created_at} < ${at}`,
+					and(
+						eq(ct.created_at, at),
+						back ? sql`${ct.id} > ${id}` : sql`${ct.id} < ${id}`,
+					),
 				) as ReturnType<typeof eq>,
 			);
 	}
@@ -418,14 +435,18 @@ export async function listContacts(
 		.select()
 		.from(ct)
 		.where(and(...where))
-		.orderBy(sql`${ct.created_at} DESC, ${ct.id} DESC`)
+		.orderBy(
+			back
+				? sql`${ct.created_at} ASC, ${ct.id} ASC`
+				: sql`${ct.created_at} DESC, ${ct.id} DESC`,
+		)
 		.limit(limit + 1);
-	const data = rows.slice(0, limit);
+	const data = back ? rows.slice(0, limit).reverse() : rows.slice(0, limit);
 	const last = data.at(-1);
 	return {
 		data,
 		has_more: rows.length > limit,
-		next: rows.length > limit && last ? `${last.created_at}|${last.id}` : null,
+		next: (back || rows.length > limit) && last ? `${last.created_at}|${last.id}` : null,
 	};
 }
 
@@ -588,7 +609,7 @@ export const segmentView = (
 	...(contacts !== undefined ? { contacts } : {}),
 });
 
-const segmentInput = z.object({
+export const segmentInput = z.object({
 	name: z.string().trim().min(1).max(120),
 	/** Rules make it a live segment; null makes it a list again (its members stay). */
 	rules: z.unknown().optional(),
@@ -749,6 +770,39 @@ export async function topicOf(brand: string, id: string) {
 		.get();
 	if (!row) throw notFound("Topic");
 	return row;
+}
+
+/**
+ * Of these addresses, the ones a topic's emails skip because nobody opted them in: everyone
+ * without an "opt_in" of their own, when the topic's default is "opt_out" (as Resend). People
+ * who opted out are in its unsubscribe group already.
+ */
+export async function notOptedIn(brand: string, group: string, addresses: string[]) {
+	const topic = await db
+		.select({ id: tp.id, default_subscription: tp.default_subscription })
+		.from(tp)
+		.where(and(eq(tp.organization_id, brand), eq(tp.id, group.slice("topic:".length))))
+		.get();
+	const out = new Set<string>();
+	if (topic?.default_subscription !== "opt_out") return out;
+	for (const a of addresses) out.add(a);
+	// D1 takes up to 100 parameters a statement.
+	for (let i = 0; i < addresses.length; i += 90) {
+		const rows = await db
+			.select({ email: ct.email })
+			.from(ct)
+			.innerJoin(ctp, eq(ctp.contact_id, ct.id))
+			.where(
+				and(
+					eq(ct.organization_id, brand),
+					eq(ctp.topic_id, topic.id),
+					eq(ctp.subscription, "opt_in"),
+					inArray(ct.email, addresses.slice(i, i + 90)),
+				),
+			);
+		for (const r of rows) out.delete(r.email);
+	}
+	return out;
 }
 
 export async function createTopic(brand: string, raw: unknown) {

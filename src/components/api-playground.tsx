@@ -1,7 +1,7 @@
 import { Check, Copy, Play } from "lucide-react";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
-import { Method } from "@/components/api-drawer";
+import { Method } from "@/components/api-method";
 import { CodeTabs } from "@/components/code-block";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";

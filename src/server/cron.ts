@@ -32,6 +32,8 @@ export async function runCron(scheduledTime: number) {
 		retryDueDeliveries(scheduledTime),
 		runBroadcasts(scheduledTime),
 		runAutomations(scheduledTime),
+		// Test keys' emails that are due (src/server/test-mode.ts).
+		import("./test-mode").then((m) => m.settleTestEmails(scheduledTime)),
 		// Website chats: the team's email about new messages, and the team's replies to
 		// visitors who left (src/server/chat.ts).
 		import("./chat").then(async (m) => {
@@ -307,6 +309,15 @@ export async function purge(
 				iso(now - requestLogRetentionDays() * 86_400_000),
 				until,
 				{ via: "organization_id IN (SELECT id FROM organization)" },
+			),
+		// Test keys' emails: as long as the API's logs. One still scheduled waits for its day.
+		() =>
+			deleteOlder(
+				"test_emails",
+				"created_at",
+				iso(now - requestLogRetentionDays() * 86_400_000),
+				until,
+				{ also: " AND status NOT IN ('queued', 'scheduled')" },
 			),
 		() => import("./address-checks").then((m) => m.purgeMailDomains(now)),
 		() => import("./mailbox-checks").then((m) => m.purgeMailboxChecks(now)),

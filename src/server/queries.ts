@@ -4,6 +4,7 @@ import {
 	asc,
 	desc,
 	eq,
+	gt,
 	gte,
 	inArray,
 	like,
@@ -63,32 +64,40 @@ export interface EmailFilter {
 	days?: number | null;
 	/** Cursor: the last id of the previous page. */
 	after?: string | null;
+	/** Cursor: the first id of the page after it, to go back (without `after`). */
+	before?: string | null;
 	limit?: number;
 }
 
 export async function listEmails(scope: Scope, f: EmailFilter = {}, max = 100) {
-	const { query, limit } = await listQuery(scope, f, max);
+	const { query, limit, back } = await listQuery(scope, f, max);
 	const rows = await query;
-	return { data: rows.slice(0, limit), has_more: rows.length > limit };
+	const data = rows.slice(0, limit);
+	return { data: back ? data.reverse() : data, has_more: rows.length > limit };
 }
 
 /** The Emails list's statement (its page cursor looked up first). */
 export async function listQuery(scope: Scope, f: EmailFilter = {}, max = 100) {
 	const limit = Math.min(Math.max(f.limit ?? 50, 1), max);
 	const conds = emailConditions(scope, f);
-	if (f.after) {
+	const back = !f.after && !!f.before;
+	const from = f.after ?? f.before;
+	if (from) {
 		const cursor = await db
 			.select({ created_at: e.created_at })
 			.from(e)
-			.where(eq(e.id, f.after))
+			.where(eq(e.id, from))
 			.get();
+		const past = back ? gt : lt;
 		if (cursor)
 			// A range on created_at first, so the index starts at the cursor.
 			conds.push(
-				lte(e.created_at, cursor.created_at),
-				or(lt(e.created_at, cursor.created_at), lt(e.id, f.after)) as never,
+				(back ? gte : lte)(e.created_at, cursor.created_at),
+				or(past(e.created_at, cursor.created_at), past(e.id, from)) as never,
 			);
 	}
+	// Going back, the rows nearest the cursor come first; listEmails turns them round.
+	const order = back ? [asc(e.created_at), asc(e.id)] : [desc(e.created_at), desc(e.id)];
 	// A whole organization: each brand's newest page by its own index, then the newest of those.
 	// One condition over every brand would read and sort all of the organization's emails.
 	const where =
@@ -97,7 +106,7 @@ export async function listQuery(scope: Scope, f: EmailFilter = {}, max = 100) {
 			: sql`${e.id} IN (SELECT x.id FROM (SELECT ${scope.org} AS id UNION ALL SELECT organization_id FROM managed_organizations WHERE parent_id = ${scope.org}) AS b CROSS JOIN emails AS x WHERE x.rowid IN (SELECT emails.rowid FROM emails WHERE ${and(
 					sql`${e.organization_id} = b.id`,
 					...conds.slice(1),
-				)} ORDER BY ${e.created_at} DESC, ${e.id} DESC LIMIT ${limit + 1}))`;
+				)} ORDER BY ${sql.join(order, sql`, `)} LIMIT ${limit + 1}))`;
 	const query = db
 		.select({
 			id: e.id,
@@ -123,9 +132,9 @@ export async function listQuery(scope: Scope, f: EmailFilter = {}, max = 100) {
 		})
 		.from(e)
 		.where(where)
-		.orderBy(desc(e.created_at), desc(e.id))
+		.orderBy(...order)
 		.limit(limit + 1);
-	return { query, limit };
+	return { query, limit, back };
 }
 
 /** The conditions a filter puts on the emails (all but the page cursor); the first is the scope. */
@@ -455,10 +464,13 @@ export async function listSuppressions(
 		reason?: SuppressionReason | null;
 		limit?: number;
 		offset?: number;
+		/** The address the last page ended at (instead of an offset). */
+		after?: string | null;
 	} = {},
 ) {
 	const sp = schema.suppressions;
 	const q = o.search?.trim().toLowerCase();
+	const [cursor] = o.after ? await suppressionsOf(scope, o.after) : [];
 	const rows = await db
 		.select()
 		.from(sp)
@@ -467,9 +479,18 @@ export async function listSuppressions(
 				inScope(sp.organization_id, scope),
 				o.reason ? eq(sp.reason, o.reason) : undefined,
 				q ? like(sp.address, `%${q.replace(/[%_]/g, "")}%`) : undefined,
+				cursor
+					? or(
+							lt(sp.created_at, cursor.created_at),
+							and(
+								eq(sp.created_at, cursor.created_at),
+								lt(sp.address, cursor.address),
+							),
+						)
+					: undefined,
 			),
 		)
-		.orderBy(desc(sp.created_at))
+		.orderBy(desc(sp.created_at), desc(sp.address))
 		.limit((o.limit ?? 100) + 1)
 		.offset(o.offset ?? 0);
 	return { data: rows.slice(0, o.limit ?? 100), has_more: rows.length > (o.limit ?? 100) };

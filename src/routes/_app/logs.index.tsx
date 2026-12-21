@@ -1,7 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { ScrollText, Search } from "lucide-react";
 import { z } from "zod";
-import { Method } from "@/components/api-drawer";
+import { Method } from "@/components/api-method";
 import { Page, PageHeader, TableCard, TablePager } from "@/components/page";
 import { RowsPending } from "@/components/route-states";
 import { SearchBox } from "@/components/search-box";

@@ -1,5 +1,5 @@
 import { eq } from "drizzle-orm";
-import { z } from "zod";
+import { claimInput, messageUpdateInput, ruleOrderInput } from "./api-inputs";
 import type { KeyAuth } from "./api-keys";
 import { brandIds, brandIn } from "./brands";
 import {
@@ -250,12 +250,7 @@ export const agentRoutes: [string, RegExp, Handler][] = [
 		"POST",
 		/^\/conversations\/(?<id>[^/]+)\/claim$/,
 		async (req, actor, p) => {
-			const v = z
-				.object({
-					minutes: z.number().int().min(1).max(240).optional(),
-					force: z.boolean().optional(),
-				})
-				.parse(await body(req));
+			const v = claimInput.parse(await body(req));
 			return json(await claimConversation(actor, p.id as string, v));
 		},
 	],
@@ -439,7 +434,7 @@ export const agentRoutes: [string, RegExp, Handler][] = [
 		"PATCH",
 		/^\/messages\/(?<id>[^/]+)$/,
 		async (req, actor, p) => {
-			const v = z.object({ read: z.boolean() }).parse(await body(req));
+			const v = messageUpdateInput.parse(await body(req));
 			return json({
 				object: "message",
 				...(await markMessage(actor, p.id as string, v.read)),
@@ -703,7 +698,7 @@ adminRoutes.push(
 		/^\/inboxes\/(?<id>[^/]+)\/rules\/order$/,
 		async (req, auth, p) => {
 			const inbox = await inboxFor(await keyActor(auth), p.id as string);
-			const v = z.object({ ids: z.array(z.string()).max(200) }).parse(await body(req));
+			const v = ruleOrderInput.parse(await body(req));
 			await orderRules(inbox, v.ids);
 			return json({ object: "list", data: (await listRules(inbox.id)).map(ruleView) });
 		},

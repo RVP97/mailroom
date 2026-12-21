@@ -209,6 +209,16 @@ describe("an organization's Emails list", () => {
 		expect(await pages({ status: "failed" })).toEqual(
 			order(all.filter((x) => x.status === "failed")),
 		);
+
+		// Back from the oldest: the same emails in the same order, nearest the cursor first.
+		const newest = order(all);
+		const oldest = newest.at(-1) as string;
+		const back = await listEmails({ org: org.id }, { before: oldest, limit: 5 });
+		expect(back.data.map((r) => r.id)).toEqual(newest.slice(-6, -1));
+		expect(back.has_more).toBe(true);
+		const rest = await listEmails({ org: org.id }, { before: newest[3], limit: 5 });
+		expect(rest.data.map((r) => r.id)).toEqual(newest.slice(0, 3));
+		expect(rest.has_more).toBe(false);
 	});
 });
 
