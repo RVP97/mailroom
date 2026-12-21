@@ -29,6 +29,8 @@ import {
 } from "react";
 import { toast } from "sonner";
 import { MacrosPopover } from "@/components/inbox/macros-popover";
+import type { Triage } from "@/components/inbox/rows";
+import type { TriageOptions } from "@/components/inbox/use-triage";
 import { Avatar, PickMoment } from "@/components/inbox-triage";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -52,7 +54,6 @@ import {
 	saveConversationDraftFn,
 	sendConversationReplyFn,
 	unsendReplyFn,
-	updateConversationFn,
 } from "@/functions/inboxes";
 import { errorMessage } from "@/lib/errors";
 import { formatDateTime } from "@/lib/format";
@@ -163,6 +164,7 @@ export function UnifiedComposer({
 	lastInbound,
 	ask,
 	onReload,
+	onTriage,
 	onDone,
 	onTypingChange,
 	onChatSendText,
@@ -175,6 +177,8 @@ export function UnifiedComposer({
 	lastInbound?: string;
 	ask?: { mode: "reply" | "note"; n: number };
 	onReload: () => Promise<void> | void;
+	/** "Send & resolve", "Send & snooze": what happens to the conversation once it's sent. */
+	onTriage: (patch: Triage, o: TriageOptions) => void;
 	onDone?: () => void;
 	onTypingChange?: (typing: boolean) => void;
 	onChatSendText?: (text: string) => void;
@@ -422,6 +426,24 @@ export function UnifiedComposer({
 
 	const send = async (o: { at?: Date; resolve?: boolean; snooze?: Date } = {}) => {
 		if (!text.trim()) return;
+		// Its own save: the reply went, so a failure here says so and never invites a second one.
+		const after = () => {
+			if (o.resolve)
+				onTriage(
+					{ status: "resolved" },
+					{ done: "Resolved", undo: true, failed: "Sent, but not resolved", stay: true },
+				);
+			else if (o.snooze)
+				onTriage(
+					{ snooze_until: o.snooze.toISOString() },
+					{
+						done: `Snoozed until ${shortDate.format(o.snooze)}`,
+						undo: true,
+						failed: "Sent, but not snoozed",
+						stay: true,
+					},
+				);
+		};
 		if (mode === "note") {
 			setBusy("note");
 			try {
@@ -450,18 +472,7 @@ export function UnifiedComposer({
 			onChatSendText(msg);
 			// Keep focus in the composer so rapid chat replies stay seamless on desktop & mobile.
 			requestAnimationFrame(() => box.current?.focus());
-			if (o.resolve) {
-				await updateConversationFn({ data: { id: c.id, status: "resolved" } }).catch(
-					() => {},
-				);
-				await onReload();
-			} else if (o.snooze) {
-				await updateConversationFn({
-					data: { id: c.id, snooze_until: o.snooze.toISOString() },
-				}).catch(() => {});
-				toast.success(`Snoozed until ${shortDate.format(o.snooze)}`);
-				await onReload();
-			}
+			after();
 			return;
 		}
 		setBusy("send");
@@ -470,15 +481,10 @@ export function UnifiedComposer({
 				data: { ...emailPayload(), ...(o.at ? { send_at: o.at.toISOString() } : {}) },
 			});
 			announceSend(sent, !!o.at, workflow.undo_seconds, onReload);
-			if (o.resolve) await updateConversationFn({ data: { id: c.id, status: "resolved" } });
-			else if (o.snooze) {
-				await updateConversationFn({
-					data: { id: c.id, snooze_until: o.snooze.toISOString() },
-				});
-			}
 			clear();
 			setPreviewHtml(false);
 			onDone?.();
+			after();
 			await onReload();
 		} catch (error) {
 			const message = await errorMessage(error);

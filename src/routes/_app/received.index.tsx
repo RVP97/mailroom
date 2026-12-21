@@ -2,8 +2,8 @@ import { createFileRoute, Link, useRouter } from "@tanstack/react-router";
 import {
 	AlertTriangle,
 	BarChart3,
-	Bot,
 	CheckCheck,
+	ChevronDown,
 	CircleCheck,
 	Clock,
 	Filter,
@@ -22,14 +22,39 @@ import {
 	X,
 	Zap,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { toast } from "sonner";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { z } from "zod";
 import { BrandFilter } from "@/components/brand-filter";
-import { type ConversationData, ConversationPane } from "@/components/inbox/conversation-pane";
+import {
+	type ConversationData,
+	ConversationPane,
+	REOPEN,
+	RESOLVE,
+	withChange,
+} from "@/components/inbox/conversation-pane";
+import {
+	type FolderSearch,
+	InboxFolders,
+	PRIORITIES,
+	type Queue,
+	VIEWS,
+	type View,
+} from "@/components/inbox/folders";
 import { NewConversationDialog } from "@/components/inbox/inbox-dialogs";
-import { InboxNotificationToggle, SavedViewsSection } from "@/components/inbox/saved-views-rail";
-import { broadcastUnreadCount, useInboxLive } from "@/components/inbox/use-inbox-live";
+import {
+	applyRows,
+	gather,
+	mergeRows,
+	neighborsOf,
+	nextAfter,
+	type Row,
+	type RowsChange,
+	rangeSelection,
+	type Triage,
+} from "@/components/inbox/rows";
+import { InboxNotificationToggle } from "@/components/inbox/saved-views-rail";
+import { broadcastUnreadCount, changedIds, useInboxLive } from "@/components/inbox/use-inbox-live";
+import { type TriageOptions, useTriage } from "@/components/inbox/use-triage";
 import { Avatar, PriorityFlag, SlaText, Stars, TagChip } from "@/components/inbox-triage";
 import { CopyText, TablePager } from "@/components/page";
 import { RowsPending } from "@/components/route-states";
@@ -61,15 +86,11 @@ import {
 	SelectValue,
 } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
-import {
-	bulkUpdateConversationsFn,
-	getConversationFn,
-	listConversationsFn,
-	updateConversationFn,
-} from "@/functions/inboxes";
+import { conversationRowsFn, getConversationFn, listConversationsFn } from "@/functions/inboxes";
 import { errorMessage } from "@/lib/errors";
 import { formatAgo, formatDateTime } from "@/lib/format";
 import { useMe } from "@/lib/me";
+import { useOptimisticState } from "@/lib/optimistic";
 import { usePendingSearch } from "@/lib/pending";
 import { allows } from "@/lib/permissions";
 import { rememberOrder } from "@/lib/received-order";
@@ -89,19 +110,6 @@ import {
 import { cn } from "@/lib/utils";
 
 const STATUSES = ["open", "resolved", "all"] as const;
-const VIEWS = [
-	"open",
-	"mine",
-	"unassigned",
-	"snoozed",
-	"overdue",
-	"held",
-	"resolved",
-	"all",
-] as const;
-type View = (typeof VIEWS)[number];
-const PRIORITIES = ["urgent", "high", "normal", "low"] as const;
-
 const viewQuery = (view: View) =>
 	({
 		open: { status: "open" as const },
@@ -113,6 +121,22 @@ const viewQuery = (view: View) =>
 		resolved: { status: "resolved" as const },
 		all: { status: "all" as const },
 	})[view];
+
+/** What the list asks the server for, from the page's address. */
+function filterOf(s: FolderSearch & { after?: string }) {
+	const q = viewQuery(s.view ?? s.status ?? "open");
+	return {
+		search: s.q,
+		brand: s.brand,
+		inbox: s.inbox,
+		unread: s.unread,
+		tag: s.tag,
+		priority: s.priority,
+		...q,
+		assignee: "assignee" in q ? q.assignee : s.assignee,
+		after: s.after,
+	};
+}
 
 export const Route = createFileRoute("/_app/received/")({
 	validateSearch: z.object({
@@ -142,41 +166,29 @@ export const Route = createFileRoute("/_app/received/")({
 		after: search.after,
 	}),
 	pendingMs: Number.POSITIVE_INFINITY,
-	loader: ({ deps }) => {
-		const q = viewQuery(deps.view ?? deps.status ?? "open");
-		return listConversationsFn({
-			data: {
-				search: deps.q,
-				brand: deps.brand,
-				inbox: deps.inbox,
-				unread: deps.unread,
-				tag: deps.tag,
-				priority: deps.priority,
-				...q,
-				assignee: "assignee" in q ? q.assignee : deps.assignee,
-				after: deps.after,
-			},
-		});
-	},
+	loader: ({ deps }) => listConversationsFn({ data: filterOf(deps) }),
 	head: () => ({ meta: [{ title: "Inbox · Mailroom" }] }),
 	component: InboxWorkspace,
 	pendingComponent: InboxSketch,
 });
 
-type Row = Awaited<ReturnType<typeof listConversationsFn>>["data"][number];
-
 const senderName = (from: string) =>
 	/^(.+?)\s*<[^>]+>$/.exec(from)?.[1]?.replace(/^"|"$/g, "") ?? from;
 
-/** In-memory LRU cache of opened/preloaded conversations so switching chats is instant (0 ms). */
+type Page = Awaited<ReturnType<typeof listConversationsFn>>;
+
+/**
+ * Conversations opened or loaded ahead (hover, the neighbors of the open one), so going to one is
+ * instant. `peeked`: loaded ahead, so the server still has it unread.
+ */
 const CONV_CACHE_MAX = 25;
 const CONV_FRESH_MS = 2_000;
-const convCache = new Map<string, { data: ConversationData; at: number }>();
+const PEEK_FRESH_MS = 30_000;
+type Cached = { data: ConversationData; at: number; peeked: boolean };
+const convCache = new Map<string, Cached>();
 const convInFlight = new Map<string, Promise<ConversationData>>();
 
-function cacheKey(orgId: string | undefined, id: string) {
-	return `${orgId ?? ""}:${id}`;
-}
+const cacheKey = (orgId: string | undefined, id: string) => `${orgId ?? ""}:${id}`;
 
 function getCachedConv(orgId: string | undefined, id: string) {
 	const key = cacheKey(orgId, id);
@@ -188,31 +200,69 @@ function getCachedConv(orgId: string | undefined, id: string) {
 	return hit;
 }
 
-function setCachedConv(orgId: string | undefined, id: string, data: ConversationData) {
-	const key = cacheKey(orgId, id);
+function setCachedConv(key: string, entry: Cached) {
+	const now = convCache.get(key);
+	// Asked for before the one already here.
+	if (now && now.at > entry.at) return;
 	convCache.delete(key);
-	convCache.set(key, { data, at: Date.now() });
+	convCache.set(key, entry);
 	if (convCache.size > CONV_CACHE_MAX) {
 		const oldest = convCache.keys().next().value;
 		if (oldest) convCache.delete(oldest);
 	}
 }
 
-function fetchConvDeduped(orgId: string | undefined, id: string): Promise<ConversationData> {
+/**
+ * Loads a conversation; opening it (not `peek`) marks it read. Asking twice shares one request,
+ * unless it's a refresh (`anew`): one already on its way may have missed what changed.
+ */
+function fetchConv(
+	orgId: string | undefined,
+	id: string,
+	{ peek = false, anew = false } = {},
+): Promise<ConversationData> {
 	const key = cacheKey(orgId, id);
-	const existing = convInFlight.get(key);
-	if (existing) return existing;
-	const p = getConversationFn({ data: { id } })
+	const flight = `${key}:${peek}`;
+	const existing = convInFlight.get(flight);
+	if (existing && !anew) return existing;
+	const at = Date.now();
+	const p = getConversationFn({ data: { id, peek } })
 		.then((data) => {
-			setCachedConv(orgId, id, data);
+			setCachedConv(key, { data, at, peeked: peek });
 			return data;
 		})
 		.finally(() => {
-			convInFlight.delete(key);
+			if (convInFlight.get(flight) === p) convInFlight.delete(flight);
 		});
-	convInFlight.set(key, p);
+	convInFlight.set(flight, p);
 	return p;
 }
+
+/** The loaded lists with what changed since: row by row, instead of loading them again. */
+const patchedPages = new WeakMap<Page, Page>();
+
+function usePatchedPage(loaded: Page) {
+	const [, render] = useReducer((n: number) => n + 1, 0);
+	const now = useRef(loaded);
+	now.current = loaded;
+	const patchPage = useCallback((change: (page: Page) => Page) => {
+		const of = now.current;
+		patchedPages.set(of, change(patchedPages.get(of) ?? of));
+		render();
+	}, []);
+	return [patchedPages.get(loaded) ?? loaded, patchPage, now] as const;
+}
+
+/** More rows than this at once: the list loads again instead. */
+const MAX_ROWS = 20;
+const nothingToReload = async () => {};
+const readRow = (r: Row): Row => ({ ...r, unread: false });
+const isWide = () => typeof window !== "undefined" && window.innerWidth >= 1024;
+const typingOrMenu = (e: KeyboardEvent) =>
+	!!(e.target as HTMLElement | null)?.closest?.(
+		"input, textarea, select, [contenteditable=true]",
+	) ||
+	!!document.querySelector("[role=dialog], [role=menu], [data-radix-popper-content-wrapper]");
 
 function InboxSketch() {
 	return (
@@ -287,7 +337,8 @@ function InboxSketch() {
  * and crisp mail-app list on phones.
  */
 function InboxWorkspace() {
-	const { data: page, search: current } = usePage(Route);
+	const { data: loaded, search: current } = usePage(Route);
+	const [savedPage, patchPage, loadedNow] = usePatchedPage(loaded);
 	const router = useRouter();
 	const navigate = Route.useNavigate();
 	const me = useMe();
@@ -295,6 +346,27 @@ function InboxWorkspace() {
 	const canAgents = allows(me.active?.access, "inbox:agents");
 	const { search, loading } = usePendingSearch(current);
 	const sketching = useSketching();
+
+	// The conversation in the desktop split pane, as loaded
+	const [active, setActive] = useState<{
+		id: string;
+		data: ConversationData | null;
+		loading: boolean;
+		error: string | null;
+	}>({ id: "", data: null, loading: false, error: null });
+
+	// The list and the open conversation, with triage actions on them before the server answers
+	const scope = useMemo(() => filterOf(current), [current]);
+	const mine = loaded.me;
+	const saved = useMemo(() => ({ page: savedPage, conv: active.data }), [savedPage, active.data]);
+	const apply = useCallback(
+		(v: typeof saved, change: RowsChange) => ({
+			page: applyRows(v.page, change, scope, mine),
+			conv: v.conv && withChange(v.conv, change),
+		}),
+		[scope, mine],
+	);
+	const [{ page, conv }, save] = useOptimisticState(saved, apply, nothingToReload);
 
 	useRememberRows("received", loading ? undefined : page.data.length);
 	useRememberRows("received:more", loading ? undefined : page.has_more ? 1 : 0);
@@ -326,56 +398,45 @@ function InboxWorkspace() {
 	);
 	const peopleMap = useMemo(() => new Map(page.people.map((p) => [p.reader, p])), [page.people]);
 
-	// Active conversation in the desktop split pane
-	const selectedId = current.c ?? page.data[0]?.id ?? null;
-	const [active, setActive] = useState<{
-		id: string;
-		data: ConversationData | null;
-		loading: boolean;
-		error: string | null;
-	}>({ id: "", data: null, loading: false, error: null });
+	// Without one in the address, the first; it stays put when newer mail goes on top of it.
+	const first = useRef<string | null>(null);
+	if (!page.data.some((r) => r.id === first.current)) first.current = page.data[0]?.id ?? null;
+	const selectedId = current.c ?? first.current;
 	const [composeOpen, setComposeOpen] = useState(false);
+	const [foldersOpen, setFoldersOpen] = useState(false);
 
-	// Bulk selection
+	// Bulk selection, and where Shift+J/K started it from
 	const [checked, setChecked] = useState<Set<string>>(() => new Set());
-	const [bulkBusy, setBulkBusy] = useState(false);
+	const range = useRef<{ anchor: string; base: ReadonlySet<string> } | null>(null);
 
 	const orgId = me.active?.id;
 	const activeRef = useRef(active);
 	activeRef.current = active;
+	const selectedRef = useRef(selectedId);
+	selectedRef.current = selectedId;
+	/** Marked unread while it's open: refreshing it doesn't mark it read again. */
+	const keptUnread = useRef<string | null>(null);
+	/** How many times each conversation was saved from here. */
+	const written = useRef(new Map<string, number>());
 
 	const preloadConversation = useCallback(
 		(id: string) => {
 			if (!id || id.startsWith("sketch-")) return;
-			if (typeof window !== "undefined" && window.innerWidth < 1024) {
+			if (!isWide()) {
 				void router.preloadRoute({ to: "/received/$id", params: { id } }).catch(() => {});
 				return;
 			}
 			const hit = getCachedConv(orgId, id);
-			if (hit && Date.now() - hit.at < CONV_FRESH_MS) return;
-			void fetchConvDeduped(orgId, id).catch(() => {});
+			if (hit && Date.now() - hit.at < PEEK_FRESH_MS) return;
+			void fetchConv(orgId, id, { peek: true }).catch(() => {});
 		},
 		[orgId, router],
 	);
 
+	/** Loads the open conversation, which marks it read. `silent`: what's shown stays until then. */
 	const loadConversation = useCallback(
 		async (id: string, silent = false) => {
 			if (!id || id.startsWith("sketch-")) return;
-			const hit = getCachedConv(orgId, id);
-			if (hit && !silent) {
-				// Answer immediately from cache; silently refresh in background if stale.
-				setActive({ id, data: hit.data, loading: false, error: null });
-				if (Date.now() - hit.at < CONV_FRESH_MS) return;
-				try {
-					const fresh = await fetchConvDeduped(orgId, id);
-					setActive((prev) =>
-						prev.id === id ? { id, data: fresh, loading: false, error: null } : prev,
-					);
-				} catch {
-					// Keep cached conversation visible on background refresh failure.
-				}
-				return;
-			}
 			if (!silent)
 				setActive((prev) => ({
 					id,
@@ -383,50 +444,141 @@ function InboxWorkspace() {
 					loading: true,
 					error: null,
 				}));
+			const peek = keptUnread.current === id;
 			try {
-				const data = await fetchConvDeduped(orgId, id);
+				const writes = () => written.current.get(id) ?? 0;
+				let before = writes();
+				let data = await fetchConv(orgId, id, { peek, anew: silent });
+				// Something was saved in it while that was on its way: it may be from before.
+				while (before !== writes()) {
+					before = writes();
+					data = await fetchConv(orgId, id, { peek, anew: true });
+				}
+				// A later request may have answered first.
+				const newest = convCache.get(cacheKey(orgId, id))?.data ?? data;
 				setActive((prev) =>
-					prev.id === id || !prev.id ? { id, data, loading: false, error: null } : prev,
+					prev.id === id || !prev.id
+						? { id, data: newest, loading: false, error: null }
+						: prev,
 				);
+				if (!peek)
+					patchPage((p) =>
+						p.data.some((r) => r.id === id && r.unread)
+							? { ...p, data: p.data.map((r) => (r.id === id ? readRow(r) : r)) }
+							: p,
+					);
 			} catch (error) {
 				const msg = await errorMessage(error);
+				// A refresh that didn't get through leaves what's shown; a deleted one goes.
+				const gone = error instanceof Response && error.status === 404;
 				setActive((prev) =>
-					prev.id === id ? { id, data: null, loading: false, error: msg } : prev,
+					prev.id !== id || (prev.data && !gone)
+						? prev
+						: { id, data: null, loading: false, error: msg },
 				);
 			}
 		},
-		[orgId],
+		[orgId, patchPage],
 	);
 
 	useEffect(() => {
 		if (sketching || !selectedId || selectedId.startsWith("sketch-")) return;
-		// Only fetch split-pane detail on desktop widths so mobile doesn't waste a request.
-		if (typeof window !== "undefined" && window.innerWidth < 1024) return;
-		void loadConversation(selectedId);
-	}, [selectedId, sketching, loadConversation]);
+		// Only the split pane shows it here; phones open its own page.
+		if (!isWide()) return;
+		keptUnread.current = null;
+		const hit = getCachedConv(orgId, selectedId);
+		if (!hit) {
+			void loadConversation(selectedId);
+			// Being loaded ahead already: shown as soon as that lands, if it's first.
+			convInFlight
+				.get(`${cacheKey(orgId, selectedId)}:true`)
+				?.then((data) =>
+					setActive((prev) =>
+						prev.id === selectedId && !prev.data
+							? { id: selectedId, data, loading: false, error: null }
+							: prev,
+					),
+				)
+				.catch(() => {});
+			return;
+		}
+		setActive({ id: selectedId, data: hit.data, loading: false, error: null });
+		if (!hit.peeked && Date.now() - hit.at < CONV_FRESH_MS) return;
+		// Once J or K stops here: the ones passed over stay unread.
+		const t = setTimeout(() => void loadConversation(selectedId, true), 150);
+		return () => clearTimeout(t);
+	}, [selectedId, sketching, orgId, loadConversation]);
 
-	// Debounce list refreshes triggered by live hub events so rapid chat bursts don't storm D1.
-	const invalidateTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-	useEffect(() => () => clearTimeout(invalidateTimer.current), []);
+	// The ones J and K go to next are loaded before they're pressed.
+	const ahead =
+		!sketching && !loading && active.data && active.id === selectedId
+			? neighborsOf(page.data, active.id).join(" ")
+			: "";
+	useEffect(() => {
+		if (!ahead || !isWide()) return;
+		const t = setTimeout(() => {
+			for (const id of ahead.split(" ")) preloadConversation(id);
+		}, 100);
+		return () => clearTimeout(t);
+	}, [ahead, preloadConversation]);
 
-	// Real-time org inbox hub: refreshes list + active thread and tracks teammate presence!
+	/** Asks for some rows as they are now and puts them in the list. */
+	const again = useRef(new Set<string>());
+	const refreshRows = useCallback(
+		async (ids: string[]) => {
+			if (!ids.length) return;
+			if (ids.length > MAX_ROWS) {
+				await router.invalidate({ filter: (m) => m.routeId === Route.id });
+				return;
+			}
+			const of = loadedNow.current;
+			const fresh = await conversationRowsFn({ data: { ...scope, ids } });
+			// The list loaded again meanwhile, or is loading and may answer with older rows.
+			if (of !== loadedNow.current || router.state.status === "pending")
+				for (const id of ids) again.current.add(id);
+			if (of === loadedNow.current) patchPage((p) => mergeRows(p, ids, fresh));
+		},
+		[router, scope, loadedNow, patchPage],
+	);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: once per loaded list
+	useEffect(() => {
+		const ids = [...again.current];
+		again.current.clear();
+		refreshRows(ids).catch(() => {});
+	}, [loaded]);
+
+	// Live events, a group at a time: only the rows they name are looked up.
+	const refreshLater = useRef(refreshRows);
+	refreshLater.current = refreshRows;
+	const [rowQueue] = useState(() =>
+		gather((ids: string[]) => {
+			refreshLater.current([...new Set(ids)]).catch(() => {});
+		}),
+	);
+	useEffect(() => () => rowQueue.cancel(), [rowQueue]);
+
 	const { connected, viewers, setTyping } = useInboxLive({
 		enabled: !sketching,
 		viewing: selectedId && !selectedId.startsWith("sketch-") ? selectedId : null,
-		onChange: (ev) => {
-			clearTimeout(invalidateTimer.current);
-			invalidateTimer.current = setTimeout(() => {
-				void router.invalidate();
-			}, 250);
-			if (selectedId && (!ev.conversation_id || ev.conversation_id === selectedId)) {
-				const curChannel = activeRef.current.data?.conversation.channel;
-				const isActiveChat =
-					curChannel === "chat" || curChannel === "whatsapp" || curChannel === "telegram";
-				// Live chat lines already stream straight into ChatThread over its WebSocket room;
-				// skip re-fetching all 12 conversation queries on every reply/message!
-				if (isActiveChat && (ev.kind === "reply" || ev.kind === "message")) return;
-				void loadConversation(selectedId, true);
-			}
+		onChange: (events) => {
+			const { ids, all } = changedIds(events);
+			if (all) void router.invalidate({ filter: (m) => m.routeId === Route.id });
+			else refreshRows(ids).catch(() => {});
+			if (all) convCache.clear();
+			for (const id of ids) if (id !== selectedId) convCache.delete(cacheKey(orgId, id));
+			if (!selectedId || !isWide()) return;
+			const channel = activeRef.current.data?.conversation.channel;
+			const isActiveChat =
+				channel === "chat" || channel === "whatsapp" || channel === "telegram";
+			const reload = events.some(
+				(ev) =>
+					(ev.conversation_id === selectedId ||
+						(!ev.conversation_id && ev.kind !== "bulk")) &&
+					// Live chat lines already stream straight into ChatThread over its WebSocket
+					// room; skip re-fetching all 12 conversation queries on every reply!
+					!(isActiveChat && (ev.kind === "reply" || ev.kind === "message")),
+			);
+			if (reload) void loadConversation(selectedId, true);
 		},
 	});
 
@@ -439,52 +591,155 @@ function InboxWorkspace() {
 				void router.navigate({ to: "/received/$id", params: { id } });
 				return;
 			}
+			// Going to where it already is would load the whole list again.
+			if (id === current.c) return;
 			void navigate({
 				search: { ...search, c: id },
 				replace: true,
 				resetScroll: false,
 			});
 		},
-		[navigate, router, search],
+		[navigate, router, search, current.c],
 	);
 
-	const reloadAll = useCallback(async () => {
-		await router.invalidate();
-		if (selectedId && !selectedId.startsWith("sketch-")) {
-			await loadConversation(selectedId, true);
-		}
-	}, [router, selectedId, loadConversation]);
+	/** After something in the open conversation changed: it, and its row. `list`: every row. */
+	const reloadAll = useCallback(
+		async (o?: { list?: boolean }) => {
+			const id = selectedRef.current;
+			if (o?.list || !id) await router.invalidate();
+			if (!id || id.startsWith("sketch-")) return;
+			await Promise.all([
+				o?.list ? undefined : refreshRows([id]).catch(() => {}),
+				loadConversation(id, true),
+			]);
+		},
+		[router, refreshRows, loadConversation],
+	);
 
-	// Keyboard j/k navigation across the conversation list on desktop
-	const listRef = useRef(page.data);
-	listRef.current = page.data;
-	useEffect(() => {
-		const onKey = (e: KeyboardEvent) => {
-			if (e.metaKey || e.ctrlKey || e.altKey) return;
-			const el = e.target as HTMLElement | null;
-			if (el?.closest("input, textarea, select, [contenteditable=true]")) return;
-			if (
-				document.querySelector(
-					"[role=dialog], [role=menu], [data-radix-popper-content-wrapper]",
-				)
-			)
-				return;
-			if (e.key !== "j" && e.key !== "k") return;
-			const rows = listRef.current;
-			if (!rows.length) return;
-			const idx = rows.findIndex((r) => r.id === selectedId);
-			const next =
-				e.key === "j"
-					? rows[Math.min(rows.length - 1, idx + 1)]
-					: rows[Math.max(0, idx - 1)];
-			if (next && next.id !== selectedId) {
-				e.preventDefault();
-				selectRow(next.id);
+	const runTriage = useTriage({
+		save,
+		people: page.people,
+		listed: page.data,
+		onWritten: (ids, change, fresh) => {
+			for (const id of ids) {
+				written.current.set(id, (written.current.get(id) ?? 0) + 1);
+				const key = cacheKey(orgId, id);
+				const hit = convCache.get(key);
+				if (hit && change)
+					convCache.set(key, { ...hit, data: withChange(hit.data, change, fresh) });
+				rowQueue.add(id);
 			}
-		};
-		window.addEventListener("keydown", onKey);
-		return () => window.removeEventListener("keydown", onKey);
-	}, [selectedId, selectRow]);
+			if (!change) return;
+			patchPage((p) => applyRows(p, change, scope, mine));
+			setActive((prev) =>
+				prev.data ? { ...prev, data: withChange(prev.data, change, fresh) } : prev,
+			);
+		},
+		onOpen: (id) => selectRow(id),
+	});
+
+	/** Triage from here: the open conversation moves on to the next when it leaves the list. */
+	const triage = (rows: readonly Row[], patch: Triage, o: TriageOptions) => {
+		const leaving = new Set(
+			patch.status === "resolved" || patch.snooze_until ? rows.map((r) => r.id) : [],
+		);
+		if (selectedId && isWide()) {
+			const next =
+				leaving.has(selectedId) && !o.stay
+					? nextAfter(page.data, selectedId, leaving)
+					: undefined;
+			if (next) selectRow(next);
+			// Kept in the address, so it stays open if this takes it off the list.
+			else if (!current.c && rows.some((r) => r.id === selectedId)) selectRow(selectedId);
+			if (patch.read === false && rows.some((r) => r.id === selectedId))
+				keptUnread.current = selectedId;
+		}
+		return runTriage(rows, patch, o);
+	};
+
+	const toggleChecked = (id: string) => {
+		range.current = null;
+		setChecked((prev) => {
+			const next = new Set(prev);
+			if (next.has(id)) next.delete(id);
+			else next.add(id);
+			return next;
+		});
+	};
+	const clearChecked = () => {
+		range.current = null;
+		setChecked(new Set());
+	};
+
+	const allChecked = page.data.length > 0 && page.data.every((r) => checked.has(r.id));
+	const toggleAll = () => {
+		if (allChecked) clearChecked();
+		else setChecked(new Set(page.data.map((r) => r.id)));
+	};
+
+	const runBulk = (patch: Triage, done: string, o: Omit<TriageOptions, "done">) => {
+		const rows = page.data.filter((r) => checked.has(r.id));
+		if (!rows.length) return;
+		clearChecked();
+		void triage(rows, patch, { ...o, done: `${done} (${rows.length})` });
+	};
+	const resolveChecked = () =>
+		runBulk({ status: "resolved" }, "Resolved", { undo: true, failed: "Not resolved" });
+
+	const quickResolve = (row: Row) =>
+		row.status === "open"
+			? triage([row], { status: "resolved" }, RESOLVE)
+			: triage([row], { status: "open" }, REOPEN);
+
+	const quickToggleUnread = (row: Row) =>
+		triage(
+			[row],
+			{ read: row.unread },
+			{ failed: row.unread ? "Not marked read" : "Not marked unread" },
+		);
+
+	// J/K move through the list, X and Shift+J/K select in it (on the way down, before the
+	// conversation's own shortcuts: E is for the selected ones when there are any).
+	const onKey = useRef<(e: KeyboardEvent) => void>(() => {});
+	const lastG = useRef(0);
+	onKey.current = (e) => {
+		if (e.metaKey || e.ctrlKey || e.altKey || !isWide() || typingOrMenu(e)) return;
+		// G starts a "go to" (G then E opens Emails): its second key isn't ours.
+		if (e.key === "g") lastG.current = Date.now();
+		if (Date.now() - lastG.current < 1000) return;
+		const rows = page.data;
+		const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+		const at = rows.findIndex((r) => r.id === selectedId);
+		if (key === "j" || key === "k") {
+			const next =
+				rows[key === "j" ? Math.min(rows.length - 1, at + 1) : Math.max(0, at - 1)];
+			if (!next) return;
+			e.preventDefault();
+			if (e.shiftKey) {
+				const here = rows[at]?.id ?? next.id;
+				range.current ??= { anchor: here, base: checked };
+				setChecked(rangeSelection(rows, range.current.base, range.current.anchor, next.id));
+			} else range.current = null;
+			if (next.id !== selectedId) selectRow(next.id);
+			document
+				.querySelector(`[data-conversation="${CSS.escape(next.id)}"]`)
+				?.scrollIntoView({ block: "nearest" });
+		} else if (key === "x" && !e.shiftKey && rows[at]) {
+			e.preventDefault();
+			toggleChecked(rows[at].id);
+		} else if (checked.size > 0 && key === "e" && canReply) {
+			e.preventDefault();
+			resolveChecked();
+		} else if (checked.size > 0 && key === "Escape") {
+			e.preventDefault();
+			clearChecked();
+		}
+	};
+	useEffect(() => {
+		const handler = (e: KeyboardEvent) => onKey.current(e);
+		window.addEventListener("keydown", handler, true);
+		return () => window.removeEventListener("keydown", handler, true);
+	}, []);
 
 	// Clicking a browser desktop notification selects that conversation immediately.
 	useEffect(() => {
@@ -495,61 +750,6 @@ function InboxWorkspace() {
 		window.addEventListener("mailroom:inbox-select", onSelect);
 		return () => window.removeEventListener("mailroom:inbox-select", onSelect);
 	}, [selectRow]);
-
-	const toggleChecked = (id: string) => {
-		setChecked((prev) => {
-			const next = new Set(prev);
-			if (next.has(id)) next.delete(id);
-			else next.add(id);
-			return next;
-		});
-	};
-
-	const allChecked = page.data.length > 0 && page.data.every((r) => checked.has(r.id));
-	const toggleAll = () => {
-		if (allChecked) setChecked(new Set());
-		else setChecked(new Set(page.data.map((r) => r.id)));
-	};
-
-	const runBulk = async (
-		patch: Omit<Parameters<typeof bulkUpdateConversationsFn>[0]["data"], "ids">,
-		label: string,
-	) => {
-		const ids = [...checked];
-		if (!ids.length) return;
-		setBulkBusy(true);
-		try {
-			const r = await bulkUpdateConversationsFn({ data: { ids, ...patch } });
-			toast.success(`${label} (${r.updated})`);
-			setChecked(new Set());
-			await reloadAll();
-		} catch (error) {
-			toast.error(await errorMessage(error));
-		} finally {
-			setBulkBusy(false);
-		}
-	};
-
-	const quickResolve = async (row: Row) => {
-		try {
-			await updateConversationFn({
-				data: { id: row.id, status: row.status === "open" ? "resolved" : "open" },
-			});
-			toast.success(row.status === "open" ? "Resolved" : "Reopened");
-			await reloadAll();
-		} catch (error) {
-			toast.error(await errorMessage(error));
-		}
-	};
-
-	const quickToggleUnread = async (row: Row) => {
-		try {
-			await updateConversationFn({ data: { id: row.id, read: row.unread } });
-			await reloadAll();
-		} catch (error) {
-			toast.error(await errorMessage(error));
-		}
-	};
 
 	const activeFilterCount =
 		(search.unread ? 1 : 0) +
@@ -562,14 +762,7 @@ function InboxWorkspace() {
 	const now = Date.now();
 	const filtered = Boolean(search.q || activeFilterCount > 0 || view !== "open");
 
-	const queues: {
-		id: View;
-		label: string;
-		icon: typeof Inbox;
-		count?: number;
-		tone?: "danger" | "warn";
-		hideWhenZero?: boolean;
-	}[] = [
+	const queues: Queue[] = [
 		{ id: "open", label: "All open", icon: Inbox, count: page.views.open },
 		{ id: "mine", label: "Mine", icon: UserCheck, count: page.views.mine },
 		{ id: "unassigned", label: "Unassigned", icon: UserX, count: page.views.unassigned },
@@ -594,10 +787,30 @@ function InboxWorkspace() {
 		{ id: "all", label: "All", icon: MailOpen },
 	];
 
+	const folders = (
+		<InboxFolders
+			queues={queues}
+			view={view}
+			search={search}
+			inboxes={page.inboxes}
+			tags={page.tags}
+			filtered={filtered}
+			canAgents={canAgents}
+			onChange={(patch) => {
+				setFoldersOpen(false);
+				void to(patch);
+			}}
+		/>
+	);
+
 	return (
-		<div className="flex min-h-[calc(100dvh-3rem)] w-full overflow-x-clip lg:h-[calc(100svh-1rem)] lg:overflow-hidden lg:rounded-xl">
-			{/* PANE 1: Compact Queue / Inbox / Tag Rail (desktop xl+) */}
-			<aside className="hidden w-52 shrink-0 flex-col border-r border-border bg-muted/15 p-3 xl:flex">
+		<div className="@container/inbox flex min-h-[calc(100dvh-3rem)] w-full overflow-x-clip lg:h-[calc(100svh-1rem)] lg:overflow-hidden lg:rounded-xl">
+			{/* PANE 1: Folders, when there's room for them beside the list, the conversation and its
+			    details; below that they're the button at the top of the list. */}
+			<aside
+				aria-label="Folders"
+				className="hidden w-52 shrink-0 flex-col border-r border-border bg-muted/15 p-3 @min-[87.5rem]/inbox:flex"
+			>
 				<div className="flex items-center justify-between gap-2 px-1 pb-2.5">
 					<div className="flex items-center gap-1.5">
 						<h1 className="text-base font-semibold tracking-tight">Inbox</h1>
@@ -623,236 +836,52 @@ function InboxWorkspace() {
 						)}
 					</div>
 				</div>
-
-				<div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">
-					{/* Queues */}
-					<div className="flex flex-col gap-0.5">
-						{queues
-							.filter((q) => !q.hideWhenZero || (q.count ?? 0) > 0 || view === q.id)
-							.map((q) => {
-								const activeQueue = view === q.id;
-								return (
-									<button
-										key={q.id}
-										type="button"
-										onClick={() =>
-											to({
-												view: q.id === "open" ? undefined : q.id,
-												status: undefined,
-												...(q.id === "mine" || q.id === "unassigned"
-													? { assignee: undefined }
-													: {}),
-											})
-										}
-										className={cn(
-											"flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-sm transition-colors",
-											activeQueue
-												? "bg-background font-medium text-foreground shadow-button dark:bg-white/[0.08]"
-												: "text-muted-foreground hover:bg-accent hover:text-foreground",
-										)}
-									>
-										<q.icon
-											className={cn(
-												"size-3.5 shrink-0",
-												q.tone === "danger"
-													? "text-destructive"
-													: q.tone === "warn"
-														? "text-warning"
-														: activeQueue
-															? "text-foreground"
-															: "text-faint",
-											)}
-										/>
-										<span className="min-w-0 flex-1 truncate">{q.label}</span>
-										{q.count !== undefined && q.count > 0 && (
-											<span
-												className={cn(
-													"text-xs tabular-nums",
-													q.tone === "danger"
-														? "font-medium text-destructive"
-														: "text-muted-foreground",
-												)}
-											>
-												<Ph>{q.count}</Ph>
-											</span>
-										)}
-									</button>
-								);
-							})}
-					</div>
-
-					{/* Custom saved views */}
-					{!sketching && (
-						<SavedViewsSection
-							currentFilters={{
-								view: view !== "open" ? view : undefined,
-								brand: search.brand,
-								inbox: search.inbox,
-								tag: search.tag,
-								priority: search.priority,
-								assignee: search.assignee,
-								unread: search.unread,
-								q: search.q,
-							}}
-							hasActiveFilters={filtered}
-							onApply={(f) =>
-								to({
-									view: (f.view as View | undefined) ?? undefined,
-									status: undefined,
-									brand: f.brand,
-									inbox: f.inbox,
-									tag: f.tag,
-									priority: f.priority as (typeof PRIORITIES)[number] | undefined,
-									assignee: f.assignee,
-									unread: f.unread,
-									q: f.q,
-								})
-							}
-						/>
-					)}
-
-					{/* Inboxes */}
-					{page.inboxes.length > 0 && (
-						<div className="flex flex-col gap-0.5">
-							<p className="eyebrow px-2 pb-1">Inboxes</p>
-							<button
-								type="button"
-								onClick={() => to({ inbox: undefined })}
-								className={cn(
-									"flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-xs transition-colors",
-									!search.inbox
-										? "bg-muted font-medium text-foreground"
-										: "text-muted-foreground hover:bg-accent hover:text-foreground",
-								)}
-							>
-								<span className="truncate">All inboxes</span>
-							</button>
-							{page.inboxes.map((i) => (
-								<button
-									key={i.id}
-									type="button"
-									onClick={() =>
-										to({ inbox: search.inbox === i.id ? undefined : i.id })
-									}
-									className={cn(
-										"flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-xs transition-colors",
-										search.inbox === i.id
-											? "bg-muted font-medium text-foreground"
-											: "text-muted-foreground hover:bg-accent hover:text-foreground",
-									)}
-								>
-									<Bot className="size-3 shrink-0 text-faint" />
-									<span className="min-w-0 flex-1 truncate">{i.name}</span>
-								</button>
-							))}
-						</div>
-					)}
-
-					{/* Tags */}
-					{page.tags.length > 0 && (
-						<div className="flex flex-col gap-1">
-							<p className="eyebrow px-2">Tags</p>
-							<div className="flex flex-wrap gap-1 px-1">
-								{page.tags.slice(0, 12).map((t) => (
-									<button
-										key={t.name}
-										type="button"
-										onClick={() =>
-											to({ tag: search.tag === t.name ? undefined : t.name })
-										}
-										className={cn(
-											"rounded-md transition-opacity",
-											search.tag && search.tag !== t.name && "opacity-50",
-										)}
-									>
-										<TagChip
-											tag={t.name}
-											catalog={page.tags}
-										/>
-									</button>
-								))}
-							</div>
-						</div>
-					)}
-				</div>
-
-				{/* Manage links neatly anchored at bottom */}
-				<div className="mt-2 flex flex-col gap-0.5 border-t border-border pt-2">
-					<p className="eyebrow px-2 pb-1">Configure</p>
-					{[
-						{
-							to: "/received/inboxes" as const,
-							label: canAgents ? "Agent inboxes" : "Inboxes",
-							icon: Bot,
-						},
-						{
-							to: "/received/chat" as const,
-							label: "Website chat",
-							icon: MessageCircle,
-						},
-						{ to: "/received/rules" as const, label: "Rules", icon: RouteIcon },
-						{ to: "/received/replies" as const, label: "Saved replies", icon: Zap },
-						{ to: "/received/reports" as const, label: "Reports", icon: BarChart3 },
-					].map((item) => (
-						<Link
-							key={item.to}
-							to={item.to}
-							className="flex h-7 items-center gap-2 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-						>
-							<item.icon className="size-3.5 shrink-0 text-faint" />
-							<span className="truncate">{item.label}</span>
-						</Link>
-					))}
-				</div>
+				{folders}
 			</aside>
 
 			{/* PANE 2: Live Conversation List */}
 			<section
 				aria-label="Conversations"
-				className="flex min-h-0 w-full shrink-0 flex-col border-border lg:w-80 lg:border-r xl:w-[22.5rem]"
+				className="flex min-h-0 w-full shrink-0 flex-col border-border lg:w-72 lg:border-r @min-[64rem]/inbox:w-80 @min-[92rem]/inbox:w-[22.5rem]"
 			>
 				{/* Top List Toolbar */}
 				<div className="flex shrink-0 flex-col gap-2 border-b border-border px-3 py-2.5">
 					<div className="flex items-center gap-1.5 sm:gap-2">
-						{/* Mobile / narrow desktop queue selector */}
-						<div className="flex min-w-0 shrink-0 items-center gap-2 xl:hidden">
-							<Select
-								value={view}
-								onValueChange={(v) =>
-									to({
-										view: v === "open" ? undefined : (v as View),
-										status: undefined,
-									})
-								}
+						{/* The folders as one button, where they have no column of their own */}
+						<Popover
+							open={foldersOpen}
+							onOpenChange={setFoldersOpen}
+						>
+							<PopoverTrigger asChild>
+								<Button
+									size="sm"
+									variant="outline"
+									className="h-8 max-w-36 shrink-0 gap-1.5 px-2.5 text-xs @min-[87.5rem]/inbox:hidden"
+									title="Folders, inboxes and tags"
+								>
+									<span className="truncate">
+										{queues.find((q) => q.id === view)?.label}
+									</span>
+									<ChevronDown className="size-3.5 opacity-60" />
+								</Button>
+							</PopoverTrigger>
+							<PopoverContent
+								align="start"
+								collisionPadding={8}
+								className="flex max-h-(--radix-popover-content-available-height) w-60 flex-col p-2"
 							>
-								<SelectTrigger className="h-8 w-auto min-w-24 max-w-[9rem] text-xs font-medium sm:min-w-28 sm:max-w-none">
-									<SelectValue />
-								</SelectTrigger>
-								<SelectContent>
-									{queues
-										.filter(
-											(q) =>
-												!q.hideWhenZero ||
-												(q.count ?? 0) > 0 ||
-												view === q.id,
-										)
-										.map((q) => (
-											<SelectItem
-												key={q.id}
-												value={q.id}
-											>
-												{q.label}
-												{q.count ? ` (${q.count})` : ""}
-											</SelectItem>
-										))}
-								</SelectContent>
-							</Select>
-						</div>
+								<div className="flex items-center justify-between gap-2 px-2 pb-1.5">
+									<p className="text-sm font-semibold">Inbox</p>
+									<InboxNotificationToggle />
+								</div>
+								{folders}
+							</PopoverContent>
+						</Popover>
 
 						<SearchBox
 							value={search.q ?? ""}
 							onChange={(q) => to({ q: q || undefined })}
-							placeholder="Search inbox…"
+							placeholder="Search…"
 							className="h-8 flex-1 text-xs"
 						/>
 
@@ -1009,7 +1038,7 @@ function InboxWorkspace() {
 							<Button
 								size="icon-sm"
 								variant="outline"
-								className="shrink-0 xl:hidden"
+								className="shrink-0 @min-[87.5rem]/inbox:hidden"
 								aria-label="New conversation"
 								onClick={() => setComposeOpen(true)}
 							>
@@ -1050,13 +1079,13 @@ function InboxWorkspace() {
 							</button>
 							<Link
 								to="/received/inboxes"
-								className="rounded-md px-1.5 py-0.5 hover:bg-muted hover:text-foreground xl:hidden"
+								className="rounded-md px-1.5 py-0.5 hover:bg-muted hover:text-foreground lg:hidden"
 							>
 								Inboxes
 							</Link>
 							<Link
 								to="/received/chat"
-								className="rounded-md px-1.5 py-0.5 hover:bg-muted hover:text-foreground xl:hidden"
+								className="rounded-md px-1.5 py-0.5 hover:bg-muted hover:text-foreground lg:hidden"
 							>
 								Chat
 							</Link>
@@ -1064,7 +1093,7 @@ function InboxWorkspace() {
 								<DropdownMenuTrigger asChild>
 									<button
 										type="button"
-										className="rounded-md px-1.5 py-0.5 hover:bg-muted hover:text-foreground xl:hidden"
+										className="rounded-md px-1.5 py-0.5 hover:bg-muted hover:text-foreground lg:hidden"
 									>
 										More
 									</button>
@@ -1107,10 +1136,7 @@ function InboxWorkspace() {
 										size="sm"
 										variant="outline"
 										className="h-6 px-2 text-xs"
-										disabled={bulkBusy}
-										onClick={() =>
-											void runBulk({ status: "resolved" }, "Resolved")
-										}
+										onClick={resolveChecked}
 									>
 										<CircleCheck className="size-3" />
 										Resolve
@@ -1119,9 +1145,11 @@ function InboxWorkspace() {
 										size="sm"
 										variant="outline"
 										className="h-6 px-2 text-xs"
-										disabled={bulkBusy}
 										onClick={() =>
-											void runBulk({ assignee: page.me }, "Assigned to you")
+											runBulk({ assignee: page.me }, "Assigned to you", {
+												undo: true,
+												failed: "Not assigned",
+											})
 										}
 									>
 										Mine
@@ -1132,8 +1160,11 @@ function InboxWorkspace() {
 								size="sm"
 								variant="outline"
 								className="h-6 px-2 text-xs"
-								disabled={bulkBusy}
-								onClick={() => void runBulk({ read: true }, "Marked read")}
+								onClick={() =>
+									runBulk({ read: true }, "Marked read", {
+										failed: "Not marked read",
+									})
+								}
 							>
 								<CheckCheck className="size-3" />
 								Read
@@ -1143,7 +1174,7 @@ function InboxWorkspace() {
 								variant="ghost"
 								className="size-6"
 								aria-label="Clear selection"
-								onClick={() => setChecked(new Set())}
+								onClick={clearChecked}
 							>
 								<X className="size-3" />
 							</Button>
@@ -1188,6 +1219,7 @@ function InboxWorkspace() {
 									return (
 										<li
 											key={r.id}
+											data-conversation={r.id}
 											className={cn(
 												"group relative flex items-start gap-2.5 px-3 py-3 transition-colors duration-100 active:bg-muted/80",
 												isSelected
@@ -1447,18 +1479,18 @@ function InboxWorkspace() {
 				aria-label="Active conversation"
 				className="hidden min-h-0 min-w-0 flex-1 flex-col lg:flex"
 			>
-				{active.data && active.id === selectedId ? (
+				{conv && active.id === selectedId ? (
 					<ConversationPane
-						data={active.data}
+						data={conv}
 						viewers={viewers}
 						embedded
 						onReload={reloadAll}
-						onSelectConversation={selectRow}
-						onAfterResolve={() => {
-							const idx = page.data.findIndex((r) => r.id === selectedId);
-							const next = page.data[idx + 1] ?? page.data[idx - 1];
-							if (next) selectRow(next.id);
+						onTriage={triage}
+						onMessageUnread={() => {
+							keptUnread.current = selectedId;
+							rowQueue.add(selectedId);
 						}}
+						onSelectConversation={selectRow}
 						onTypingChange={(on) => setTyping(selectedId, on)}
 					/>
 				) : active.loading && selectedId ? (

@@ -1,13 +1,21 @@
 import { createFileRoute, useRouter } from "@tanstack/react-router";
-import { useMemo } from "react";
-import { type ConversationData, ConversationPane } from "@/components/inbox/conversation-pane";
+import { useCallback, useEffect, useMemo, useRef } from "react";
+import {
+	type ConversationData,
+	ConversationPane,
+	withChange,
+} from "@/components/inbox/conversation-pane";
 import { useInboxLive } from "@/components/inbox/use-inbox-live";
+import { useTriage } from "@/components/inbox/use-triage";
 import { getConversationFn } from "@/functions/inboxes";
-import { ago, listedRow, Sketch, useOpened, usePage } from "@/lib/sketch";
+import { useOptimisticState } from "@/lib/optimistic";
+import { ago, listedRow, Sketch, useOpened, usePage, useSketching } from "@/lib/sketch";
 
 /** Standalone conversation route (mobile taps & direct deep links). */
 export const Route = createFileRoute("/_app/received/$id")({
-	loader: ({ params }) => getConversationFn({ data: { id: params.id } }),
+	// Loaded ahead (a finger on the list, a link hovered) it stays unread until it's opened.
+	loader: ({ params, preload }) =>
+		getConversationFn({ data: { id: params.id, peek: preload || undefined } }),
 	head: ({ loaderData }) => ({
 		meta: [
 			{ title: `${loaderData?.conversation.subject || "Conversation"} · Inbox · Mailroom` },
@@ -149,33 +157,66 @@ function ConversationSketch() {
 }
 
 function ConversationPage() {
-	const data = usePage(Route).data;
+	const loaded = usePage(Route).data;
 	const router = useRouter();
-	const id = data.conversation.id;
+	const sketching = useSketching();
+	const id = loaded.conversation.id;
+	// Going back to the list with it unread: loading it once more would mark it read.
+	const leaving = useRef(false);
+	const reload = useCallback(async () => {
+		if (!leaving.current) await router.invalidate();
+	}, [router]);
+	const [data, save] = useOptimisticState(loaded, withChange, reload);
 	const isChat =
 		data.conversation.channel === "chat" ||
 		data.conversation.channel === "whatsapp" ||
 		data.conversation.channel === "telegram";
 	useOpened(
 		"conversation-page",
-		useMemo(() => ({ ...data, id, activity: [] }), [data, id]),
+		useMemo(() => ({ ...loaded, id, activity: [] }), [loaded, id]),
 	);
+	// It was loaded ahead, unread: now it's open.
+	const unread = !sketching && loaded.conversation.unread;
+	useEffect(() => {
+		if (unread) void reload();
+	}, [unread, reload]);
 	const { viewers, setTyping } = useInboxLive({
 		viewing: id,
-		onChange: (ev) => {
-			if (ev.conversation_id && ev.conversation_id !== id) return;
-			// Live chat lines stream straight into ChatThread over its room WebSocket;
-			// skip full route loader reloads on every message sent or received.
-			if (isChat && (ev.kind === "reply" || ev.kind === "message")) return;
-			void router.invalidate();
+		onChange: (events) => {
+			const about = events.filter(
+				(ev) =>
+					(ev.conversation_id ? ev.conversation_id === id : ev.kind !== "bulk") &&
+					// Live chat lines stream straight into ChatThread over its room WebSocket;
+					// skip full route loader reloads on every message sent or received.
+					!(isChat && (ev.kind === "reply" || ev.kind === "message")),
+			);
+			if (about.length) void reload();
 		},
 	});
+	const runTriage = useTriage({
+		save,
+		people: data.people,
+		onWritten: () => {},
+	});
+	const back = () => {
+		leaving.current = true;
+		void router.navigate({ to: "/received" });
+	};
 	return (
 		<ConversationPane
 			data={data}
 			viewers={viewers}
-			onReload={() => router.invalidate()}
-			onBack={() => void router.navigate({ to: "/received" })}
+			onReload={reload}
+			onTriage={async (rows, patch, o) => {
+				if (patch.read === false) leaving.current = true;
+				const saved = await runTriage(rows, patch, o);
+				if (patch.read === false) {
+					if (saved) back();
+					else leaving.current = false;
+				}
+				return saved;
+			}}
+			onMessageUnread={back}
 			onTypingChange={(on) => setTyping(id, on)}
 		/>
 	);

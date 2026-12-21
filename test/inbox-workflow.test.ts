@@ -361,6 +361,47 @@ describe("claims and collisions", () => {
 });
 
 describe("triage", () => {
+	it("answers named rows only while they match the list, and opens ahead without reading", async () => {
+		const { org, support } = await setUp();
+		const fake = fakeAws();
+		const to = [support.address];
+		await arrive(fake, mail({ to, id: `t-${uid()}@guest.test` }), to);
+		await arrive(
+			fake,
+			mail({
+				to,
+				id: `t-${uid()}@guest.test`,
+				subject: "Parking",
+				from: "Bo <bo@guest.test>",
+			}),
+			to,
+		);
+		const pat = person(org.id);
+		const [parking, invoice] = (await listConversations(pat, { inbox: support.id })).data;
+		const named = async (ids: string[]) =>
+			(await listConversations(pat, { status: "open", ids })).data.map((r) => r.id);
+		expect(await named([invoice?.id as string])).toEqual([invoice?.id]);
+		expect(await named(["not-one"])).toEqual([]);
+		// Loaded ahead of being opened: still unread, as the list has it.
+		const ahead = await getConversation(pat, parking?.id as string, { markRead: false });
+		expect(ahead.unread).toBe(true);
+		expect((await listConversations(pat, { unread: true })).data).toHaveLength(2);
+		await getConversation(pat, parking?.id as string, { markRead: true });
+		expect((await listConversations(pat, { unread: true })).data).toHaveLength(1);
+		await updateConversation(pat, invoice?.id as string, { status: "resolved" });
+		expect(await named([invoice?.id as string, parking?.id as string])).toEqual([parking?.id]);
+		// Someone else's organization can't look them up by id.
+		const other = await seedOrg();
+		expect(
+			(
+				await listConversations(person(other.id), {
+					status: "all",
+					ids: [parking?.id as string],
+				})
+			).data,
+		).toEqual([]);
+	});
+
 	it("tags, prioritizes, snoozes and notes", async () => {
 		const { org, support } = await setUp();
 		const fake = fakeAws();
