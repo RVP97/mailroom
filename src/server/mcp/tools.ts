@@ -820,7 +820,9 @@ export const TOOLS: Tool[] = [
 			scheduled_at: z
 				.string()
 				.optional()
-				.describe("ISO 8601, up to 30 days ahead; cancel_email cancels it before then"),
+				.describe(
+					'ISO 8601, or a phrase like "tomorrow at 9am ET" (UTC when it names no zone), up to 30 days ahead; cancel_email cancels it before then',
+				),
 			tags: z
 				.array(z.object({ name: z.string(), value: z.string() }))
 				.max(40)
@@ -857,6 +859,12 @@ export const TOOLS: Tool[] = [
 				.describe(
 					"An id of yours (e.g. a customer's id): adds a one-click unsubscribe link and skips addresses that left this group",
 				),
+			topic_id: z
+				.string()
+				.optional()
+				.describe(
+					"A topic's id: skips whoever opted out of it, and the unsubscribe link opts out of it. Not with unsubscribe_group",
+				),
 		},
 		openWorld: true,
 		run: async (a, ctx) => {
@@ -877,6 +885,7 @@ export const TOOLS: Tool[] = [
 					sandbox: a.sandbox,
 					reply_to: a.reply_to,
 					unsubscribe_group: a.unsubscribe_group,
+					topic_id: a.topic_id,
 					brand: a.brand,
 					...(a.template ? { template: { id: a.template, variables: a.variables } } : {}),
 				}),
