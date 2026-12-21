@@ -1427,6 +1427,9 @@ export const contacts = sqliteTable(
 		paused_until: text("paused_until"),
 		/** Optional B2B Company / Account link (src/server/companies.ts). */
 		company_id: text("company_id"),
+		/** The company whose tickets they may read in the customer portal, because a teammate
+		 * included them (never set from their email domain); null: only their own tickets. */
+		portal_company_id: text("portal_company_id"),
 		created_at: text("created_at").notNull(),
 		updated_at: text("updated_at").notNull(),
 	},
@@ -1434,6 +1437,9 @@ export const contacts = sqliteTable(
 		uniqueIndex("contacts_email_uidx").on(t.organization_id, t.email),
 		index("contacts_org_created_idx").on(t.organization_id, t.created_at),
 		index("contacts_company_idx").on(t.company_id),
+		index("contacts_portal_company_idx")
+			.on(t.portal_company_id)
+			.where(sql`portal_company_id IS NOT NULL`),
 		uniqueIndex("contacts_referral_uidx")
 			.on(t.referral_code)
 			.where(sql`referral_code IS NOT NULL`),
@@ -2655,6 +2661,9 @@ export const companies = sqliteTable(
 		website: text("website"),
 		notes: text("notes"),
 		properties: text("properties", { mode: "json" }).$type<Record<string, string | number>>(),
+		/** A teammate let its people read each other's tickets in the customer portal
+		 * (contacts.portal_company_id says which people). */
+		portal_sharing: integer("portal_sharing", { mode: "boolean" }).notNull().default(false),
 		created_at: text("created_at").notNull(),
 		updated_at: text("updated_at").notNull(),
 	},
@@ -2925,9 +2934,13 @@ export const portalTokens = sqliteTable(
 		/** "login" (single-use email link) | "session" (HttpOnly browser cookie). */
 		kind: text("kind").notNull().default("login"),
 		email: text("email").notNull(),
+		/** No longer read: what a session may see is looked up on every request. */
 		company_id: text("company_id"),
 		expires_at: text("expires_at").notNull(),
 		created_at: text("created_at").notNull(),
 	},
-	(t) => [index("portal_tokens_org_email_idx").on(t.organization_id, t.email)],
+	(t) => [
+		index("portal_tokens_org_email_idx").on(t.organization_id, t.email),
+		index("portal_tokens_expires_idx").on(t.expires_at),
+	],
 );

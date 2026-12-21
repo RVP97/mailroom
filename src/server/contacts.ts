@@ -343,6 +343,8 @@ export async function updateContact(brand: string, ref: string, raw: unknown, no
 		.update(ct)
 		.set({
 			...(v.email ? { email: v.email } : {}),
+			// Whoever has the new address wasn't let into the company's tickets (companies.ts).
+			...(v.email && v.email !== c.email ? { portal_company_id: null } : {}),
 			...(first !== undefined ? { first_name: first || null } : {}),
 			...(last !== undefined ? { last_name: last || null } : {}),
 			...(v.unsubscribed !== undefined ? { unsubscribed: v.unsubscribed } : {}),

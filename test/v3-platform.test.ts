@@ -12,7 +12,7 @@ import {
 } from "../src/server/ai-knowledge";
 import { isPrivateWebhookHost } from "../src/server/automations";
 import { handleChat } from "../src/server/chat-public";
-import { upsertCompany } from "../src/server/companies";
+import { setCompanyPortal, upsertCompany } from "../src/server/companies";
 import { upsertContact } from "../src/server/contacts";
 import { getConversation, sendReply } from "../src/server/conversations";
 import { db, schema } from "../src/server/db";
@@ -425,9 +425,21 @@ describe("Mailroom 3.0 platform", () => {
 	describe("B2B Customer Support Portal (/portal/<slug>)", () => {
 		it("requires opt-in, enforces single-use Secure magic links, exposes B2B company tickets, and makes portal replies visible in inbox", async () => {
 			const org = await seedOrg();
-			await upsertContact(org.id, { email: "alice@acme.io", first_name: "Alice" });
-			await upsertContact(org.id, { email: "bob@acme.io", first_name: "Bob" });
-			await upsertCompany(org.id, { name: "Acme", domain: "acme.io", plan: "Enterprise" });
+			const alice = await upsertContact(org.id, {
+				email: "alice@acme.io",
+				first_name: "Alice",
+			});
+			const bob = await upsertContact(org.id, { email: "bob@acme.io", first_name: "Bob" });
+			const acme = await upsertCompany(org.id, {
+				name: "Acme",
+				domain: "acme.io",
+				plan: "Enterprise",
+			});
+			// A teammate lets these two read each other's tickets.
+			await setCompanyPortal([org.id], acme.id, {
+				sharing: true,
+				include: [alice.contact.id, bob.contact.id],
+			});
 
 			// Disabled by default (opt-in required)
 			const disabled = await handlePortalPage(
@@ -455,10 +467,19 @@ describe("Mailroom 3.0 platform", () => {
 			const magic = await issuePortalLink(org.id, org.slug, "alice@acme.io", {
 				sendEmail: false,
 			});
-			expect(magic.company_id).toBeTruthy();
 
-			// Exchange single-use ?token=... for a separate HttpOnly; Secure; SameSite=Lax session cookie
-			const loginRes = await handlePortalPage(new Request(magic.link));
+			// Exchange the single-use token for a separate HttpOnly; Secure; SameSite=Lax session cookie
+			const confirm = () => {
+				const form = new FormData();
+				form.set("token", magic.token);
+				return handlePortalPage(
+					new Request(`https://mail.test/portal/${org.slug}/confirm`, {
+						method: "POST",
+						body: form,
+					}),
+				);
+			};
+			const loginRes = await confirm();
 			expect(loginRes.status).toBe(302);
 			const setCookie = loginRes.headers.get("set-cookie") ?? "";
 			expect(setCookie).toContain("HttpOnly");
@@ -469,6 +490,7 @@ describe("Mailroom 3.0 platform", () => {
 			expect(cookie).not.toContain(magic.token);
 
 			// Replaying the same magic link fails (single-use)
+			expect(await (await confirm()).text()).toContain("expired or already used");
 			const replayRes = await handlePortalPage(new Request(magic.link));
 			expect(await replayRes.text()).toContain("expired or already used");
 
@@ -479,7 +501,7 @@ describe("Mailroom 3.0 platform", () => {
 			expect(listRes.status).toBe(200);
 			const listHtml = await listRes.text();
 			expect(listHtml).toContain("SSO SAML metadata question");
-			expect(listHtml).toContain("Company view enabled");
+			expect(listHtml).toContain("You also see tickets from Acme");
 
 			// Alice replies to Bob's email ticket from the portal -> visible in Inbox timeline!
 			const fd = new FormData();

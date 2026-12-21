@@ -1923,6 +1923,7 @@ export async function simulateAutomation(
 		pace: null,
 		paused_until: null,
 		company_id: null,
+		portal_company_id: null,
 		created_at: iso(now),
 		updated_at: iso(now),
 	};
