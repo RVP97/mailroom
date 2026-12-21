@@ -1637,6 +1637,8 @@ function RuleDialog({
 										<SelectContent>
 											<SelectItem value="email">is email</SelectItem>
 											<SelectItem value="chat">is website chat</SelectItem>
+											<SelectItem value="whatsapp">is WhatsApp</SelectItem>
+											<SelectItem value="telegram">is Telegram</SelectItem>
 										</SelectContent>
 									</Select>
 								) : (

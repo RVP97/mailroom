@@ -52,6 +52,8 @@ type OmniData = Awaited<ReturnType<typeof listOmnichannelFn>>;
 type AiExtrasData = Awaited<ReturnType<typeof listAiAgentExtrasFn>>;
 type StatusData = Awaited<ReturnType<typeof getStatusPageFn>>;
 
+const Beta = () => <Badge variant="outline">Beta</Badge>;
+
 export function OmnichannelCard({ canEdit }: { canEdit: boolean }) {
 	const [data, setData] = useState<OmniData | null>(null);
 	const [waPhone, setWaPhone] = useState("");
@@ -84,13 +86,16 @@ export function OmnichannelCard({ canEdit }: { canEdit: boolean }) {
 				</CardTitle>
 				<CardDescription>
 					Route WhatsApp Business Cloud API and Telegram Bot messages straight into your
-					3-pane Shared Inbox and reply directly from Mailroom.
+					3-pane Shared Inbox and reply directly from Mailroom. Text only, and WhatsApp
+					delivers replies only within 24 hours of the customer's last message.
 				</CardDescription>
 			</CardHeader>
 			<CardContent className="space-y-6">
 				<div className="space-y-3 rounded-lg border border-border/70 p-4">
 					<div className="flex items-center justify-between">
-						<span className="text-sm font-medium">WhatsApp Business Cloud API</span>
+						<span className="flex flex-wrap items-center gap-2 text-sm font-medium">
+							WhatsApp Cloud API <Beta />
+						</span>
 						<Badge variant={data?.whatsapp.enabled ? "default" : "secondary"}>
 							{data?.whatsapp.enabled ? "Connected" : "Off"}
 						</Badge>
@@ -200,7 +205,9 @@ export function OmnichannelCard({ canEdit }: { canEdit: boolean }) {
 
 				<div className="space-y-3 rounded-lg border border-border/70 p-4">
 					<div className="flex items-center justify-between">
-						<span className="text-sm font-medium">Telegram Bot</span>
+						<span className="flex flex-wrap items-center gap-2 text-sm font-medium">
+							Telegram Bot <Beta />
+						</span>
 						<Badge variant={data?.telegram.enabled ? "default" : "secondary"}>
 							{data?.telegram.enabled ? "Connected" : "Off"}
 						</Badge>
@@ -582,7 +589,9 @@ export function StatusPageAndPortalCard({ canEdit }: { canEdit: boolean }) {
 				<div className="grid gap-3 rounded-lg border border-border/70 p-3 sm:grid-cols-2">
 					<div className="flex items-center justify-between gap-3">
 						<div className="min-w-0">
-							<div className="text-xs font-medium">Public Status Page</div>
+							<div className="flex flex-wrap items-center gap-2 text-xs font-medium">
+								Public Status Page <Beta />
+							</div>
 							<div className="truncate text-[11px] text-muted-foreground">
 								/status/{slug || "<slug>"}
 							</div>
@@ -610,7 +619,9 @@ export function StatusPageAndPortalCard({ canEdit }: { canEdit: boolean }) {
 					</div>
 					<div className="flex items-center justify-between gap-3">
 						<div className="min-w-0">
-							<div className="text-xs font-medium">B2B Support Portal</div>
+							<div className="flex flex-wrap items-center gap-2 text-xs font-medium">
+								B2B Support Portal <Beta />
+							</div>
 							<div className="truncate text-[11px] text-muted-foreground">
 								/portal/{slug || "<slug>"}
 							</div>

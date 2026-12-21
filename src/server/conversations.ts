@@ -4,6 +4,7 @@ import { refuseFile } from "../lib/file-safety";
 import { maskDigits, maskedSearch, maskHeaders } from "../lib/permissions";
 import { markdownToEmailHtml } from "../lib/reply-markdown";
 import { bareAddress } from "./aws/mime";
+import { isExternalChannel } from "./chat-delivery";
 import { db, schema } from "./db";
 import type { ReplyAttachment } from "./db/schema";
 import { cfg } from "./env";
@@ -2017,6 +2018,8 @@ export async function sendReply(
 	}
 	// A website chat, WhatsApp, or Telegram conversation: the line goes through teamSays (src/server/chat.ts).
 	if (chatLike) {
+		if (v.attachments?.length && isExternalChannel(x.channel))
+			throw (await import("./omnichannel")).filesRefused(x.channel);
 		const { lineAsReply, teamSays } = await import("./chat");
 		if (draft) await lockDraft(draft.id, now);
 		try {

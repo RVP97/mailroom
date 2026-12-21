@@ -1,10 +1,12 @@
 import { and, desc, eq } from "drizzle-orm";
 import { z } from "zod";
 import { db, schema } from "./db";
+import { retrying } from "./db/retry";
 import { baseUrl } from "./env";
-import { notFound, validation } from "./errors";
+import { ApiError, notFound, validation } from "./errors";
 import { decryptSecret, encryptSecret, organizationOf } from "./org-aws";
 import { iso } from "./time";
+import { busyResponse, once, recentTimestamp } from "./webhook-receipts";
 
 /**
  * Conversation <-> GitHub / Linear issue links + inbound webhook handlers:
@@ -13,7 +15,7 @@ import { iso } from "./time";
  *    (Linear-Signature) webhooks: when an issue is closed/completed, marks linked rows closed,
  *    posts an internal note on each linked conversation, and reopens it so support notifies the customer.
  *  - Inbound POST /hooks/slack/:orgId verifies X-Slack-Signature (v0=HMAC-SHA256) and routes
- *    two-way Slack replies referencing a conversation id (conv_...) straight back into Mailroom!
+ *    replies in the thread of a conversation's alert back into Mailroom.
  */
 
 export type IssueLinkRow = typeof schema.conversationIssues.$inferSelect;
@@ -319,10 +321,56 @@ export async function handleIssueWebhook(
 	return Response.json({ ok: true, external_id: externalId, updated });
 }
 
+interface SlackMessage {
+	type?: string;
+	subtype?: string;
+	bot_id?: string;
+	text?: string;
+	user?: string;
+	channel?: string;
+	ts?: string;
+	thread_ts?: string;
+}
+
+/** A conversation's id: a UUID, or conv_… (WhatsApp, Telegram and the portal). */
+const CONVERSATION_ID =
+	"conv_[A-Za-z0-9_-]{6,40}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+/** "<id>: Hello" (or "/reply <id> Hello", or the conversation's link in the id's place). Only at the
+ * start: an id mentioned in the middle of a message isn't an answer to its customer. */
+const ADDRESSED = new RegExp(
+	`^(?:/?reply\\s+)?(?:https?://\\S*/received/)?(${CONVERSATION_ID})[:\\s]+([\\s\\S]+)$`,
+	"i",
+);
+const LINKED = new RegExp(`/received/(${CONVERSATION_ID})(?![A-Za-z0-9_-])`, "i");
+
+/** Slack's message markup as plain text: links, mentions, and its three escaped characters. */
+export function slackText(raw: string) {
+	return raw
+		.replace(
+			/<(https?:[^|>]+|mailto:[^|>]+)(?:\|([^>]*))?>/g,
+			(_, url: string, label?: string) => {
+				const address = url.replace(/^mailto:/, "");
+				return !label || address.includes(label) ? address : `${label} (${address})`;
+			},
+		)
+		.replace(/<#[A-Z0-9]+\|([^>]*)>/g, "#$1")
+		.replace(
+			/<@([A-Z0-9]+)(?:\|([^>]*))?>/g,
+			(_, id: string, name?: string) => `@${name || id}`,
+		)
+		.replace(/<!([a-z]+)[^>]*>/g, "@$1")
+		.replace(/&lt;/g, "<")
+		.replace(/&gt;/g, ">")
+		.replace(/&amp;/g, "&");
+}
+
 /**
- * POST /hooks/slack/:orgId: Slack Events API receiver for two-way thread replies.
- * Verifies X-Slack-Signature (v0=HMAC-SHA256) and posts messages containing a conversation id
- * (`conv_...` or explicit conversation reference) as an internal note or reply.
+ * POST /hooks/slack/:orgId: Slack Events API receiver for two-way replies.
+ *
+ * Mailroom's alerts go out through an incoming webhook, which never says which message it made.
+ * Slack does tell the app, as an event, about the alert it just posted: its "Open in Mailroom" link
+ * says which conversation it's about, and its `ts` is the thread. So a plain reply in that thread is
+ * a reply to the conversation. "<conversation id>: text" works anywhere, and makes its thread one too.
  */
 export async function handleSlackInboundWebhook(
 	orgId: string,
@@ -351,51 +399,100 @@ export async function handleSlackInboundWebhook(
 	const secret = await decryptSecret(integration.secret_encrypted);
 	const expected = `v0=${await hmacHex(secret, `v0:${ts}:${rawBody}`)}`;
 	if (!safeEq(expected, sig)) return new Response("Invalid signature", { status: 401 });
+	if (!recentTimestamp(ts, now)) return new Response("Request is too old", { status: 401 });
 
-	const payload = JSON.parse(rawBody) as {
-		type?: string;
-		challenge?: string;
-		event?: {
-			type?: string;
-			bot_id?: string;
-			text?: string;
-			user?: string;
-		};
-	};
+	let payload: { type?: string; challenge?: string; event_id?: string; event?: SlackMessage };
+	try {
+		payload = JSON.parse(rawBody);
+	} catch {
+		return new Response("Invalid JSON", { status: 400 });
+	}
 	if (payload.type === "url_verification" && payload.challenge) {
 		return Response.json({ challenge: payload.challenge });
 	}
 
 	const ev = payload.event;
-	if (!ev || ev.type !== "message" || ev.bot_id || !ev.text) {
-		return Response.json({ ok: true, ignored: true });
-	}
+	if (ev?.type !== "message") return Response.json({ ok: true, ignored: true });
+	const handle = () => slackMessage(orgId, ev, payload.event_id ?? null, now);
+	if (!payload.event_id) return Response.json(await handle());
+	const out = await once(`slack:${orgId}:${payload.event_id}`, handle, now);
+	if (out.state === "busy") return busyResponse();
+	return Response.json(out.state === "ran" ? out.value : { ok: true, repeated: true });
+}
 
-	// Support `/reply conv_xxx Hello!` or `conv_xxx: Hello!` from Slack
-	const match = /(?:^|\s)(conv_[a-zA-Z0-9_-]{6,40})[:\s]+([\s\S]+)$/.exec(ev.text.trim());
-	if (!match?.[1] || !match[2]?.trim()) {
-		return Response.json({ ok: true, ignored: true });
-	}
-	const convId = match[1];
-	const replyText = match[2].trim();
+async function slackMessage(orgId: string, ev: SlackMessage, eventId: string | null, now: number) {
+	const st = schema.slackThreads;
+	const conversation = async (id: string) => {
+		const { brandIds } = await import("./brands");
+		const brands = await brandIds(orgId);
+		const x = await db
+			.select()
+			.from(schema.conversations)
+			.where(eq(schema.conversations.id, id))
+			.get();
+		return x && brands.includes(x.organization_id) ? x : null;
+	};
+	const remember = async (id: string) => {
+		const thread = ev.thread_ts ?? ev.ts;
+		const { channel } = ev;
+		if (!channel || !thread) return;
+		await retrying(async () =>
+			db
+				.insert(st)
+				.values({
+					organization_id: orgId,
+					channel,
+					thread_ts: thread,
+					conversation_id: id,
+					created_at: iso(now),
+				})
+				.onConflictDoNothing(),
+		);
+	};
 
-	const { brandIds } = await import("./brands");
-	const brands = await brandIds(orgId);
-	const conv = await db
-		.select()
-		.from(schema.conversations)
-		.where(eq(schema.conversations.id, convId))
-		.get();
-	if (!conv || !brands.includes(conv.organization_id)) {
-		return Response.json({ ok: true, found: false });
+	// Posted by an app: never a reply, but a conversation's alert starts its thread.
+	if (ev.bot_id) {
+		const id = ev.thread_ts ? null : LINKED.exec(JSON.stringify(ev))?.[1];
+		const about = id ? await conversation(id) : null;
+		if (!about) return { ok: true, ignored: true };
+		await remember(about.id);
+		return { ok: true, mode: "thread", conversation_id: about.id };
 	}
+	// Edits, deletions, joins: only what someone wrote now.
+	if (ev.subtype && ev.subtype !== "thread_broadcast" && ev.subtype !== "file_share")
+		return { ok: true, ignored: true };
+	const text = slackText(ev.text ?? "").trim();
+	if (!text) return { ok: true, ignored: true };
 
-	// Note: if prefixed with "note:", save as internal note; otherwise save as a team note/draft or chat reply
-	const isNote = /^note:\s*/i.test(replyText);
-	const cleanText = replyText.replace(/^note:\s*/i, "").trim();
+	const addressed = ADDRESSED.exec(text);
+	let id = addressed?.[1] ?? null;
+	if (!id && ev.thread_ts && ev.channel)
+		id =
+			(
+				await db
+					.select({ id: st.conversation_id })
+					.from(st)
+					.where(
+						and(
+							eq(st.organization_id, orgId),
+							eq(st.channel, ev.channel),
+							eq(st.thread_ts, ev.thread_ts),
+						),
+					)
+					.get()
+			)?.id ?? null;
+	if (!id) return { ok: true, ignored: true };
+	const conv = await conversation(id);
+	if (!conv) return { ok: true, found: false };
+	if (addressed) await remember(conv.id);
+
+	// "note: …" stays with the team; so does any reply about an email, which goes out from Mailroom.
+	const said = (addressed?.[2] ?? text).trim();
+	const isNote = /^note:\s*/i.test(said);
+	const cleanText = said.replace(/^note:\s*/i, "").trim();
+	if (!cleanText) return { ok: true, ignored: true };
 	const { notifyInboxChange } = await import("./inbox-live");
-
-	if (isNote || conv.channel === "email") {
+	const note = async (words: string) => {
 		await db.insert(schema.conversationNotes).values({
 			id: `nt_${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`,
 			organization_id: conv.organization_id,
@@ -403,29 +500,40 @@ export async function handleSlackInboundWebhook(
 			author_type: "person",
 			author_id: null,
 			author_name: `Slack (${ev.user ?? "teammate"})`,
-			text: cleanText,
+			text: words,
 			mentions: null,
 			created_at: iso(now),
 			updated_at: iso(now),
 		});
 		await notifyInboxChange(conv.organization_id, { kind: "note", conversation_id: conv.id });
-		return Response.json({ ok: true, mode: "note", conversation_id: conv.id });
+	};
+
+	if (isNote || conv.channel === "email") {
+		await note(cleanText);
+		return { ok: true, mode: "note", conversation_id: conv.id };
 	}
 
-	// Website chat: send straight to the live visitor!
+	// A chat, WhatsApp or Telegram: straight to the customer.
 	const { teamSays } = await import("./chat");
-	await teamSays(
-		{
-			type: "person",
-			id: null,
-			name: `Slack (${ev.user ?? "Team"})`,
-			organizationId: orgId,
-			permissions: new Set(["read", "triage", "notes", "send"]),
-			reader: `slack:${ev.user ?? "team"}`,
-		},
-		conv,
-		{ text: cleanText, via: "api" },
-		now,
-	);
-	return Response.json({ ok: true, mode: "chat_reply", conversation_id: conv.id });
+	try {
+		await teamSays(
+			{
+				type: "person",
+				id: null,
+				name: `Slack (${ev.user ?? "Team"})`,
+				organizationId: orgId,
+				permissions: new Set(["read", "triage", "notes", "send"]),
+				reader: `slack:${ev.user ?? "team"}`,
+			},
+			conv,
+			{ text: cleanText, via: "api", client_id: eventId ? `slack:${eventId}` : null },
+			now,
+		);
+	} catch (error) {
+		// Refused (too long, WhatsApp's 24 hours): nobody sees an error in Slack, so say it here.
+		if (!(error instanceof ApiError) || error.status >= 500) throw error;
+		await note(`This reply from Slack wasn't sent: ${error.message}\n\n${cleanText}`);
+		return { ok: true, mode: "not_sent", conversation_id: conv.id };
+	}
+	return { ok: true, mode: "chat_reply", conversation_id: conv.id };
 }

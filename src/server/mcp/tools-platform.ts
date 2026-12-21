@@ -11,14 +11,20 @@ import {
 } from "../ai-knowledge";
 import { listBillingConnectors } from "../billing-connectors";
 import { brandIds, brandIn } from "../brands";
-import { deleteCompany, getCompany, listCompanies, upsertCompany } from "../companies";
+import {
+	deleteCompany,
+	getCompany,
+	listCompanies,
+	setCompanyPortal,
+	upsertCompany,
+} from "../companies";
 import { importContactsBundle, importHelpArticlesBundle } from "../importers";
 import {
 	linkConversationIssue,
 	listConversationIssues,
 	unlinkConversationIssue,
 } from "../issue-links";
-import { listOmnichannelSettings } from "../omnichannel";
+import { listOmnichannelSettings, retryDelivery } from "../omnichannel";
 import {
 	COMPONENT_STATUSES,
 	createStatusIncident,
@@ -120,6 +126,30 @@ export const PLATFORM_TOOLS: Tool[] = [
 			const brandId = await resolveBrand(org.id, a.brand as string | undefined);
 			const { organization: _o, brand: _b, id, ...rest } = a;
 			return upsertCompany(brandId, rest, { id: id as string | undefined });
+		},
+	},
+	{
+		name: "set_company_portal_sharing",
+		title: "Share a company's tickets in the customer portal",
+		description:
+			"Let chosen people of a company read each other's support tickets in the customer portal. Off until turned on for the company, and only for the contacts included by id (get_company lists them, with portal_access); sharing an email domain never counts.",
+		input: {
+			organization,
+			id: z.string().describe("Company id (cmp_…)."),
+			sharing: z.boolean().optional().describe("Turn sharing on or off for the company."),
+			include: z
+				.array(z.string())
+				.max(200)
+				.optional()
+				.describe(
+					"Contact ids who may read the company's tickets, and whose tickets show.",
+				),
+			exclude: z.array(z.string()).max(200).optional().describe("Contact ids to leave out."),
+		},
+		run: async (a, ctx) => {
+			const org = orgFor(ctx, a.organization as string | undefined, "settings:manage");
+			const { organization: _o, id, ...change } = a;
+			return setCompanyPortal(await brandIds(org.id), id as string, change);
 		},
 	},
 	{
@@ -494,6 +524,26 @@ export const PLATFORM_TOOLS: Tool[] = [
 		run: async (a, ctx) => {
 			const org = orgFor(ctx, a.organization as string | undefined);
 			return listOmnichannelSettings(org.id);
+		},
+	},
+	{
+		name: "retry_chat_delivery",
+		title: "Send a WhatsApp or Telegram reply again",
+		description:
+			"Send again a reply WhatsApp or Telegram didn't deliver: in get_conversation, a chat line whose delivery.state is \"failed\" (delivery.error says why). It stays the same line. When the error says it may have arrived, sending it again can deliver it twice. WhatsApp takes replies only within 24 hours of the customer's last message.",
+		input: {
+			organization,
+			conversation_id: z.string(),
+			line_id: z.string().describe("The chat line's id."),
+		},
+		openWorld: true,
+		run: async (a, ctx) => {
+			const org = orgFor(ctx, a.organization as string | undefined, "inbox:reply");
+			return retryDelivery(
+				await personActor(org, ctx),
+				a.conversation_id as string,
+				a.line_id as string,
+			);
 		},
 	},
 	{

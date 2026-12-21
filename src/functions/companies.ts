@@ -4,9 +4,11 @@ import { brandIn, viewScope } from "@/server/brands";
 import {
 	companyForEmail,
 	companyInput,
+	companyPortalInput,
 	deleteCompany,
 	getCompany,
 	listCompanies,
+	setCompanyPortal,
 	upsertCompany,
 } from "@/server/companies";
 import { can, orgMiddleware } from "@/server/middleware";
@@ -53,6 +55,20 @@ export const saveCompanyFn = createServerFn({ method: "POST" })
 				? await brandIn(context.organizationId, data.brand)
 				: context.organizationId;
 			return upsertCompany(brand, data.fields, { id: data.id });
+		}),
+	);
+
+/** Which people of a company read each other's tickets in the customer portal: an admin's call,
+ * as turning the portal on is, since it opens conversations to someone outside. */
+export const setCompanyPortalFn = createServerFn({ method: "POST" })
+	.middleware([can("settings:manage")])
+	.validator(companyPortalInput.extend({ id: z.string() }))
+	.handler(({ data, context }) =>
+		call(async () => {
+			const { id, ...change } = data;
+			const { brands } = await viewScope(context.organizationId);
+			const ids = brands.length ? brands.map((b) => b.id) : [context.organizationId];
+			return setCompanyPortal(ids, id, change);
 		}),
 	);
 

@@ -606,7 +606,10 @@ export async function handleTeamLive(request: Request): Promise<Response> {
 		rows.find((r) => r.organizationId === active) ??
 		(requested === undefined ? rows[0] : undefined);
 	if (!org) return new Response("Not found", { status: 404 });
-	const { brandIds } = await import("./brands");
+	const [{ brandIds }, { isChatLikeChannel }] = await Promise.all([
+		import("./brands"),
+		import("./conversations"),
+	]);
 	const brands = await brandIds(org.organizationId);
 	const x = await db
 		.select({
@@ -617,7 +620,7 @@ export async function handleTeamLive(request: Request): Promise<Response> {
 		.from(schema.conversations)
 		.where(eq(schema.conversations.id, id))
 		.get();
-	if (!x || !brands.includes(x.brand) || x.channel !== "chat")
+	if (!x || !brands.includes(x.brand) || !isChatLikeChannel(x.channel))
 		return new Response("Not found", { status: 404 });
 	if (!chatRoom(id)) return new Response("Live updates aren't available", { status: 503 });
 	// A member without emails:unmasked sees the visitor's digits dotted here too.

@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Mailroom, MailroomError } from "../sdk/index";
 import { RECIPES } from "../src/lib/automation-recipes";
@@ -19,7 +19,7 @@ import {
 	listCompanies,
 	upsertCompany,
 } from "../src/server/companies";
-import { upsertContact } from "../src/server/contacts";
+import { importContacts, upsertContact } from "../src/server/contacts";
 import { db, schema } from "../src/server/db";
 import { listArticles } from "../src/server/help-center";
 import { importContactsBundle, importHelpArticlesBundle } from "../src/server/importers";
@@ -39,6 +39,13 @@ import {
 	saveBrandTransport,
 	sendViaExternalTransport,
 } from "../src/server/transports";
+import {
+	stripeEvent,
+	stripeInvoice,
+	stripePrice,
+	stripeRequest,
+	stripeSubscription,
+} from "./billing-payloads";
 import { seedOrg, uid } from "./helpers";
 
 async function hmacHex(secret: string, payload: string): Promise<string> {
@@ -106,6 +113,71 @@ describe("platform expansion", () => {
 		});
 	});
 
+	describe("contacts added after their company", () => {
+		const companyOf = async (org: string, email: string) =>
+			(
+				await db
+					.select({ id: schema.contacts.company_id })
+					.from(schema.contacts)
+					.where(
+						and(
+							eq(schema.contacts.organization_id, org),
+							eq(schema.contacts.email, email),
+						),
+					)
+					.get()
+			)?.id;
+
+		it("belong to it when created, updated or imported, and only in their own brand", async () => {
+			const org = await seedOrg();
+			const other = await seedOrg();
+			await upsertContact(org.id, { email: "before@acme.io" });
+			// Left unlinked by an import from before this.
+			const co = await upsertCompany(org.id, { name: "Acme", domain: "acme.io", mrr: 10 });
+			await db
+				.update(schema.contacts)
+				.set({ company_id: null })
+				.where(eq(schema.contacts.organization_id, org.id));
+
+			await upsertContact(org.id, { email: "new@acme.io" });
+			await upsertContact(org.id, { email: "before@acme.io", first_name: "Bea" });
+			await upsertContact(org.id, { email: "someone@elsewhere.io" });
+			await upsertContact(other.id, { email: "new@acme.io" });
+			await importContacts(org.id, [
+				{ email: "imported@acme.io" },
+				{ email: "stranger@yahoo.co.uk" },
+			]);
+			expect(await companyOf(org.id, "new@acme.io")).toBe(co.id);
+			expect(await companyOf(org.id, "before@acme.io")).toBe(co.id);
+			expect(await companyOf(org.id, "imported@acme.io")).toBe(co.id);
+			expect(await companyOf(org.id, "someone@elsewhere.io")).toBeNull();
+			expect(await companyOf(org.id, "stranger@yahoo.co.uk")).toBeNull();
+			expect(await companyOf(other.id, "new@acme.io")).toBeNull();
+
+			// Whoever was moved to another company by hand stays there.
+			const second = await upsertCompany(org.id, { name: "Beta", domain: "beta.io" });
+			await db
+				.update(schema.contacts)
+				.set({ company_id: second.id })
+				.where(eq(schema.contacts.email, "imported@acme.io"));
+			await importContacts(org.id, [{ email: "imported@acme.io", first_name: "Ira" }]);
+			expect(await companyOf(org.id, "imported@acme.io")).toBe(second.id);
+		});
+
+		it("an update that says nothing about the domain keeps it", async () => {
+			const org = await seedOrg();
+			const co = await upsertCompany(org.id, { name: "Acme", domain: "acme.io" });
+			const renamed = await upsertCompany(org.id, { name: "Acme Inc" }, { id: co.id });
+			expect(renamed).toMatchObject({ name: "Acme Inc", domain: "acme.io" });
+			const cleared = await upsertCompany(
+				org.id,
+				{ name: "Acme Inc", domain: null },
+				{ id: co.id },
+			);
+			expect(cleared.domain).toBeNull();
+		});
+	});
+
 	describe("native billing webhook sync & SaaS automation recipes", () => {
 		it("includes dunning, trial_ending, and churn_winback SaaS recipes", () => {
 			const ids = RECIPES.map((r) => r.id);
@@ -125,19 +197,26 @@ describe("platform expansion", () => {
 			expect(connector.secret_hint).toBe(`…${secret.slice(-4)}`);
 			expect((await listBillingConnectors([org.id])).length).toBe(1);
 
-			const body = JSON.stringify({
-				type: "customer.subscription.created",
-				data: {
-					object: {
-						id: "sub_123",
-						customer_email: "ceo@hyperion.dev",
-						customer_name: "Elena Vance",
-						amount_paid: 49900,
-						currency: "usd",
-						plan: { nickname: "Scale" },
-					},
-				},
-			});
+			// The email comes with the invoice; a subscription has only the customer's id.
+			const invoice = stripeEvent(
+				"invoice.payment_succeeded",
+				stripeInvoice({ customer_email: "ceo@hyperion.dev", customer_name: "Elena Vance" }),
+				Date.now(),
+			);
+			const paid = await handleBillingWebhook(
+				connector.id,
+				await stripeRequest(secret, invoice, Date.now()),
+			);
+			expect(paid.status).toBe(200);
+			const body = JSON.stringify(
+				stripeEvent(
+					"customer.subscription.created",
+					stripeSubscription({}, [
+						{ price: stripePrice({ nickname: "Scale", unit_amount: 49900 }) },
+					]),
+					Date.now(),
+				),
+			);
 
 			// Bad signature -> 401
 			const badRes = await handleBillingWebhook(
@@ -191,7 +270,7 @@ describe("platform expansion", () => {
 			});
 
 			// Seed a closed conversation in the org
-			const convId = `conv_${uid()}`;
+			const convId = crypto.randomUUID();
 			const now = iso();
 			await db.insert(schema.conversations).values({
 				id: convId,

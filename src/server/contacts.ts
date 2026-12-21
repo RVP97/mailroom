@@ -1,6 +1,7 @@
 import { and, asc, count, eq, inArray, like, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { bareAddress } from "./aws/mime";
+import { companyIdFor } from "./companies";
 import { batch, db, schema } from "./db";
 import { ApiError, notFound, validation } from "./errors";
 import { iso } from "./time";
@@ -269,6 +270,7 @@ export async function upsertContact(brand: string, raw: unknown, now = Date.now(
 				...(v.unsubscribed !== undefined ? { unsubscribed: v.unsubscribed } : {}),
 				...unsubscribedAt(v.unsubscribed, now, existing),
 				...paceFields(v),
+				...(existing.company_id ? {} : { company_id: companyIdFor(brand, v.email) }),
 				properties: merge(existing.properties, properties),
 				updated_at: iso(now),
 			})
@@ -289,6 +291,7 @@ export async function upsertContact(brand: string, raw: unknown, now = Date.now(
 				source: v.source || "api",
 				source_detail: v.source_detail || null,
 				...paceFields(v),
+				company_id: companyIdFor(brand, v.email),
 				properties: merge(null, properties),
 				created_at: iso(now),
 				updated_at: iso(now),
@@ -343,6 +346,8 @@ export async function updateContact(brand: string, ref: string, raw: unknown, no
 		.update(ct)
 		.set({
 			...(v.email ? { email: v.email } : {}),
+			// Whoever has the new address wasn't let into the company's tickets (companies.ts).
+			...(v.email && v.email !== c.email ? { portal_company_id: null } : {}),
 			...(first !== undefined ? { first_name: first || null } : {}),
 			...(last !== undefined ? { last_name: last || null } : {}),
 			...(v.unsubscribed !== undefined ? { unsubscribed: v.unsubscribed } : {}),
@@ -496,6 +501,7 @@ export async function importContacts(
 					unsubscribed: r.unsubscribed ?? false,
 					unsubscribed_at: r.unsubscribed ? now : null,
 					source: "import",
+					company_id: companyIdFor(brand, r.email),
 					properties: Object.keys(r.properties ?? {}).length
 						? (r.properties as never)
 						: null,
@@ -507,6 +513,7 @@ export async function importContacts(
 					set: {
 						first_name: sql`COALESCE(excluded.first_name, ${ct.first_name})`,
 						last_name: sql`COALESCE(excluded.last_name, ${ct.last_name})`,
+						company_id: sql`COALESCE(${ct.company_id}, excluded.company_id)`,
 						properties: sql`CASE WHEN excluded.properties IS NULL THEN ${ct.properties} ELSE json_patch(COALESCE(${ct.properties}, '{}'), excluded.properties) END`,
 						updated_at: now,
 					},

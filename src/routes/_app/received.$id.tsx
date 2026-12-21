@@ -105,6 +105,7 @@ function ConversationSketch() {
 							via: "widget",
 							sent_by: null,
 							emailed_at: null,
+							delivery: null,
 						},
 					]
 				: [

@@ -44,6 +44,7 @@ import {
 	saveBrandTransportFn,
 } from "@/functions/platform";
 import {
+	BILLING_PROVIDER_EVENTS,
 	BILLING_PROVIDER_LABELS,
 	BILLING_PROVIDERS,
 	type BillingProvider,
@@ -262,6 +263,20 @@ export function BillingConnectorsCard({ canEdit }: { canEdit: boolean }) {
 									placeholder="whsec_…"
 								/>
 							</Field>
+							<div className="text-sm">
+								<p>Turn on these events for the webhook:</p>
+								<ul className="mt-1.5 grid gap-1 font-mono text-xs break-all text-muted-foreground">
+									{BILLING_PROVIDER_EVENTS[provider].map((event) => (
+										<li key={event}>{event}</li>
+									))}
+								</ul>
+								{provider === "stripe" && (
+									<p className="mt-2 text-muted-foreground">
+										The plan's name is the price's description (its nickname in
+										the API), or <code>plan</code> in its metadata.
+									</p>
+								)}
+							</div>
 						</DialogBody>
 						<DialogFooter>
 							<Button
@@ -320,7 +335,7 @@ export function IssueAndSlackSyncCard({ canEdit }: { canEdit: boolean }) {
 		},
 		slack: {
 			name: "Two-way Slack replies",
-			desc: "Reply from Slack by referencing a conversation id (conv_…) to answer live chats or add notes.",
+			desc: "Reply in the thread of a Mailroom alert: chats get your answer, emails get an internal note (start with note: for a note on a chat). The Slack app needs the message.channels event and a seat in the alerts' channel. Anywhere else, start with the conversation's id or link and a colon.",
 		},
 	} as const;
 

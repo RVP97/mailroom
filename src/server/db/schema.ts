@@ -713,8 +713,15 @@ export const chatMessages = sqliteTable(
 		 * visitor was emailed it (they had left). */
 		notified_at: text("notified_at"),
 		created_at: text("created_at").notNull(),
+		/** A team's line on WhatsApp or Telegram: "sending" | "sent" | "failed" (chat-delivery.ts);
+		 * why it failed; since when; and the message's id there. null on the other channels. */
+		delivery: text("delivery"),
+		delivery_error: text("delivery_error"),
+		delivery_at: text("delivery_at"),
+		external_id: text("external_id"),
 	},
 	(t) => [
+		index("chat_messages_external_idx").on(t.external_id).where(sql`external_id IS NOT NULL`),
 		index("chat_messages_conversation_idx").on(t.conversation_id, t.created_at),
 		uniqueIndex("chat_messages_client_uidx").on(t.conversation_id, t.client_id),
 		index("chat_messages_pending_idx").on(t.notified_at, t.author, t.created_at),
@@ -1429,6 +1436,9 @@ export const contacts = sqliteTable(
 		paused_until: text("paused_until"),
 		/** Optional B2B Company / Account link (src/server/companies.ts). */
 		company_id: text("company_id"),
+		/** The company whose tickets they may read in the customer portal, because a teammate
+		 * included them (never set from their email domain); null: only their own tickets. */
+		portal_company_id: text("portal_company_id"),
 		created_at: text("created_at").notNull(),
 		updated_at: text("updated_at").notNull(),
 	},
@@ -1436,6 +1446,9 @@ export const contacts = sqliteTable(
 		uniqueIndex("contacts_email_uidx").on(t.organization_id, t.email),
 		index("contacts_org_created_idx").on(t.organization_id, t.created_at),
 		index("contacts_company_idx").on(t.company_id),
+		index("contacts_portal_company_idx")
+			.on(t.portal_company_id)
+			.where(sql`portal_company_id IS NOT NULL`),
 		uniqueIndex("contacts_referral_uidx")
 			.on(t.referral_code)
 			.where(sql`referral_code IS NOT NULL`),
@@ -2657,6 +2670,9 @@ export const companies = sqliteTable(
 		website: text("website"),
 		notes: text("notes"),
 		properties: text("properties", { mode: "json" }).$type<Record<string, string | number>>(),
+		/** A teammate let its people read each other's tickets in the customer portal
+		 * (contacts.portal_company_id says which people). */
+		portal_sharing: integer("portal_sharing", { mode: "boolean" }).notNull().default(false),
 		created_at: text("created_at").notNull(),
 		updated_at: text("updated_at").notNull(),
 	},
@@ -2927,9 +2943,110 @@ export const portalTokens = sqliteTable(
 		/** "login" (single-use email link) | "session" (HttpOnly browser cookie). */
 		kind: text("kind").notNull().default("login"),
 		email: text("email").notNull(),
+		/** No longer read: what a session may see is looked up on every request. */
 		company_id: text("company_id"),
 		expires_at: text("expires_at").notNull(),
 		created_at: text("created_at").notNull(),
 	},
-	(t) => [index("portal_tokens_org_email_idx").on(t.organization_id, t.email)],
+	(t) => [
+		index("portal_tokens_org_email_idx").on(t.organization_id, t.email),
+		index("portal_tokens_expires_idx").on(t.expires_at),
+	],
+);
+
+/** Webhook events already taken, each once (src/server/webhook-receipts.ts). */
+export const webhookReceipts = sqliteTable(
+	"webhook_receipts",
+	{
+		/** "<source>:<the provider's id of the event>". */
+		key: text("key").primaryKey(),
+		claimed_at: text("claimed_at").notNull(),
+		/** null: being handled. */
+		done_at: text("done_at"),
+	},
+	(t) => [index("webhook_receipts_claimed_idx").on(t.claimed_at)],
+);
+
+/** The Slack thread about a conversation (src/server/issue-links.ts): replies in it go there. */
+export const slackThreads = sqliteTable(
+	"slack_threads",
+	{
+		/** The organization's id (not a brand's). */
+		organization_id: orgId(),
+		channel: text("channel").notNull(),
+		/** Slack's ts of the thread's first message. */
+		thread_ts: text("thread_ts").notNull(),
+		conversation_id: text("conversation_id")
+			.notNull()
+			.references(() => conversations.id, { onDelete: "cascade" }),
+		created_at: text("created_at").notNull(),
+	},
+	(t) => [
+		primaryKey({ columns: [t.organization_id, t.channel, t.thread_ts] }),
+		index("slack_threads_conversation_idx").on(t.conversation_id),
+	],
+);
+
+const billingConnectorId = () =>
+	text("connector_id")
+		.notNull()
+		.references(() => billingConnectors.id, { onDelete: "cascade" });
+
+/** The email behind a billing provider's customer id (src/server/billing-connectors.ts). */
+export const billingCustomers = sqliteTable(
+	"billing_customers",
+	{
+		connector_id: billingConnectorId(),
+		customer_id: text("customer_id").notNull(),
+		email: text("email").notNull(),
+		name: text("name"),
+		/** The email's domain when it's a company's; null for Gmail and the like. */
+		domain: text("domain"),
+		/** When the provider made the event this came from: older ones don't replace it. */
+		event_at: text("event_at").notNull(),
+	},
+	(t) => [
+		primaryKey({ columns: [t.connector_id, t.customer_id] }),
+		index("billing_customers_domain_idx").on(t.domain),
+	],
+);
+
+/** Each subscription as its last event had it. */
+export const billingSubscriptions = sqliteTable(
+	"billing_subscriptions",
+	{
+		connector_id: billingConnectorId(),
+		subscription_id: text("subscription_id").notNull(),
+		customer_id: text("customer_id").notNull(),
+		/** The provider's own word: active, trialing, past_due, canceled… */
+		status: text("status").notNull(),
+		plan: text("plan"),
+		/** Per month, in the currency's main unit; null when the event doesn't say. */
+		mrr: real("mrr"),
+		currency: text("currency"),
+		event_at: text("event_at").notNull(),
+	},
+	(t) => [
+		primaryKey({ columns: [t.connector_id, t.subscription_id] }),
+		index("billing_subscriptions_customer_idx").on(t.connector_id, t.customer_id),
+	],
+);
+
+/** Billing events waiting for their customer's email. */
+export const billingPending = sqliteTable(
+	"billing_pending",
+	{
+		id: text("id").primaryKey(),
+		connector_id: billingConnectorId(),
+		customer_id: text("customer_id").notNull(),
+		/** What recordEvent takes, without the email. */
+		event: text("event", { mode: "json" })
+			.$type<{ event: string; data: Record<string, unknown> }>()
+			.notNull(),
+		created_at: text("created_at").notNull(),
+	},
+	(t) => [
+		index("billing_pending_customer_idx").on(t.connector_id, t.customer_id),
+		index("billing_pending_created_idx").on(t.created_at),
+	],
 );

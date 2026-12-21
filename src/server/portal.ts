@@ -1,7 +1,9 @@
 import { env } from "cloudflare:workers";
-import { and, desc, eq, gte, inArray, or, sql } from "drizzle-orm";
+import { and, desc, eq, gt, gte, inArray, lt, or, sql } from "drizzle-orm";
+import { bareAddress } from "./aws/mime";
 import { sha256Hex } from "./aws/sigv4";
-import { companyForEmail } from "./companies";
+import { conversationId, customerLine, firstInbox } from "./channel-inbound";
+import { portalCompanyFor } from "./companies";
 import { db, schema } from "./db";
 import { ApiError } from "./errors";
 import { publicUrl, shownHere } from "./public-host";
@@ -13,15 +15,20 @@ import { iso } from "./time";
  * B2B Customer Support Portal (/portal/<slug>):
  * Opt-in per org, slug-only, rate-limited passwordless magic-link login for customers & Enterprise
  * B2B companies. Magic links are single-use (30m) and exchange into a separate HttpOnly; Secure;
- * SameSite=Lax session cookie (24h). Shows all open & resolved tickets for the person (and their
- * Company teammates via SQL subquery), linked GitHub/Linear issues, and allows replying or opening
- * new tickets.
+ * SameSite=Lax session cookie (24h). Shows the person's open & resolved tickets, linked
+ * GitHub/Linear issues, and allows replying or opening new tickets.
+ *
+ * Someone else's tickets show only to people a teammate included in a company whose sharing a
+ * teammate turned on (companies.ts setCompanyPortal), looked up on every request: never because
+ * two addresses have the same domain.
  */
 
 const COOKIE_PREFIX = "mr_portal_";
 const LOGIN_TOKEN_TTL_MS = 30 * 60_000;
 const SESSION_TTL_MS = 24 * 60 * 60_000;
 const MAX_LOGIN_TOKENS_PER_HOUR = 5;
+/** A ticket's newest emails shown (each one's text is read from storage). */
+const MAX_EMAILS = 40;
 
 type Limiter = { limit(o: { key: string }): Promise<{ success: boolean }> };
 
@@ -49,6 +56,12 @@ function randomToken() {
 	return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+/** As a website chat's (chat.ts): lowercase letters and digits, for an email address. */
+function chatKey() {
+	const letters = "abcdefghijkmnpqrstuvwxyz23456789";
+	return [...crypto.getRandomValues(new Uint8Array(12))].map((b) => letters[b % 32]).join("");
+}
+
 function readCookie(req: Request, name: string): string | null {
 	const raw = req.headers.get("cookie") ?? "";
 	for (const part of raw.split(";")) {
@@ -73,7 +86,7 @@ async function resolveOrg(slug: string) {
 	);
 }
 
-/** Issue a 30-minute single-use passwordless magic-link token for a customer (scoped to them + their B2B Company). */
+/** Issue a 30-minute single-use passwordless magic-link token for a customer. */
 export async function issuePortalLink(
 	organizationId: string,
 	slug: string,
@@ -108,13 +121,11 @@ export async function issuePortalLink(
 
 	const token = randomToken();
 	const hash = await sha256Hex(token);
-	const company = await companyForEmail(organizationId, email).catch(() => null);
 	await db.insert(schema.portalTokens).values({
 		token_hash: hash,
 		organization_id: organizationId,
 		kind: "login",
 		email,
-		company_id: company?.id ?? null,
 		expires_at: iso(now + LOGIN_TOKEN_TTL_MS),
 		created_at: iso(now),
 	});
@@ -127,7 +138,7 @@ export async function issuePortalLink(
 			html: `<p>Sign in to view and reply to your support tickets:</p><p><a href="${esc(link)}">Open Support Portal</a></p><p style="color:#666;font-size:13px">This single-use link expires in 30 minutes.</p>`,
 		}).catch(() => {});
 	}
-	return { token, link, email, company_id: company?.id ?? null };
+	return { token, link, email };
 }
 
 async function sessionFor(req: Request, organizationId: string, now: number) {
@@ -149,7 +160,7 @@ async function sessionFor(req: Request, organizationId: string, now: number) {
 	return row;
 }
 
-/** SQL filter matching tickets belonging to the signed-in email or any teammate in their B2B Company (subquery avoids D1's 100-param limit). */
+/** The signed-in person's tickets, and those of the people their company shares with (a subquery avoids D1's 100-param limit). */
 function visibleTicketFilter(organizationId: string, email: string, companyId: string | null) {
 	const clean = email.toLowerCase();
 	if (!companyId) {
@@ -164,7 +175,7 @@ function visibleTicketFilter(organizationId: string, email: string, companyId: s
 		.where(
 			and(
 				eq(schema.contacts.organization_id, organizationId),
-				eq(schema.contacts.company_id, companyId),
+				eq(schema.contacts.portal_company_id, companyId),
 			),
 		);
 	return or(
@@ -200,11 +211,124 @@ button{height:36px;padding:0 14px;border-radius:8px;border:0;background:var(--ac
 	);
 }
 
+const expiredLink = (name: string, portalBase: string) =>
+	layout(
+		`${name} Support Portal`,
+		`<div class="card"><h2>Link expired or already used</h2><p class="muted">Request a fresh sign-in link below.</p><p><a href="${portalBase}">Back to sign in</a></p></div>`,
+	);
+
+/** Daily (cron.ts): tokens and sessions past their end; an hour's are kept for the hourly cap. */
+export async function purgePortalTokens(now = Date.now()) {
+	await db
+		.delete(schema.portalTokens)
+		.where(lt(schema.portalTokens.expires_at, iso(now - 60 * 60_000)));
+}
+
+type Ticket = typeof schema.conversations.$inferSelect;
+type TimelineItem = { from: string; team: boolean; text: string; files: string[]; at: string };
+
+const lower = (address: string) => bareAddress(address).trim().toLowerCase();
+
+/**
+ * What a ticket's page shows: chat and portal lines, the emails its customer sent, and the team's
+ * answers to them. An email thread can also hold mail with someone else (a supplier copied in, a
+ * colleague asked on the side): that never shows here.
+ */
+async function ticketTimeline(
+	conv: Ticket,
+	viewer: string,
+	companyId: string | null,
+	team: string,
+): Promise<TimelineItem[]> {
+	const re = schema.receivedEmails;
+	const rp = schema.conversationReplies;
+	const [lines, emails, replies] = await Promise.all([
+		db
+			.select()
+			.from(schema.chatMessages)
+			.where(eq(schema.chatMessages.conversation_id, conv.id)),
+		db
+			.select()
+			.from(re)
+			.where(and(eq(re.conversation_id, conv.id), eq(re.held, false)))
+			.orderBy(desc(re.created_at))
+			.limit(MAX_EMAILS),
+		db
+			.select()
+			.from(rp)
+			.where(and(eq(rp.conversation_id, conv.id), eq(rp.status, "sent"))),
+	]);
+	const customers = new Set(
+		[conv.contact_address, conv.visitor_email, viewer].flatMap((a) => (a ? [lower(a)] : [])),
+	);
+	// Colleagues the company shares with who joined the thread are customers too.
+	const others = [...new Set(emails.map((m) => lower(m.from)))].filter((a) => !customers.has(a));
+	if (companyId && others.length) {
+		const colleagues = await db
+			.select({ email: schema.contacts.email })
+			.from(schema.contacts)
+			.where(
+				and(
+					eq(schema.contacts.organization_id, conv.organization_id),
+					eq(schema.contacts.portal_company_id, companyId),
+					inArray(schema.contacts.email, others),
+				),
+			);
+		for (const x of colleagues) customers.add(x.email);
+	}
+	const theirs = emails.filter((m) => customers.has(lower(m.from)));
+	// Answers go to a Reply-To when the customer gave one.
+	const reached = new Set([
+		...customers,
+		...theirs.flatMap((m) => (m.reply_to ?? []).map(lower)),
+	]);
+	const [{ receivedView }, { newText }] = await Promise.all([
+		import("./inbound"),
+		import("./inbox-workflow"),
+	]);
+	const inbound = await Promise.all(
+		theirs.map(async (m) => {
+			const v = (await receivedView(m)) as { text?: string | null; html?: string | null };
+			let text = v.text ?? "";
+			if (!text.trim() && v.html) {
+				const { htmlToPlainText } = await import("./ai-knowledge");
+				text = htmlToPlainText(v.html).text;
+			}
+			return {
+				from: m.from,
+				team: false,
+				text: newText(text).text || "(This email's text is no longer kept here.)",
+				files: (m.attachments ?? []).map((a) => a.filename ?? "file"),
+				at: m.created_at,
+			};
+		}),
+	);
+	return [
+		...lines.map((x) => ({
+			from: x.author_name || (x.author === "visitor" ? (conv.contact ?? viewer) : team),
+			team: x.author !== "visitor",
+			text: x.text ?? "",
+			files: (x.attachments ?? []).map((a) => a.filename),
+			at: x.created_at,
+		})),
+		...inbound,
+		...replies
+			.filter((r) => [...r.to, ...(r.cc ?? [])].some((a) => reached.has(lower(a))))
+			.map((x) => ({
+				from: x.author_name || team,
+				team: true,
+				text: x.text ?? "",
+				files: (x.attachments ?? []).map((a) => a.filename),
+				at: x.sent_at ?? x.created_at,
+			})),
+	].sort((a, b) => a.at.localeCompare(b.at));
+}
+
 /** Public handler mounted at /portal/<slug>… */
 export async function handlePortalPage(request: Request, now = Date.now()): Promise<Response> {
 	const url = new URL(request.url);
 	const m =
-		/^\/portal\/([A-Za-z0-9_-]{1,80})(?:\/(login|logout|new)|\/t\/([A-Za-z0-9_-]+)(?:\/(reply))?)?\/?$/.exec(
+		/^\/portal\/([A-Za-z0-9_-]{1,80})(?:\/(login|confirm|logout|new)|\/t\/([A-Za-z0-9_-]+)(?:\/(reply))?)?\/?$/.exec(
 			url.pathname,
 		);
 	if (!m?.[1]) return new Response("Not found", { status: 404 });
@@ -220,33 +344,60 @@ export async function handlePortalPage(request: Request, now = Date.now()): Prom
 	const portalBase = `/portal/${encodeURIComponent(org.slug ?? slug)}`;
 	const cookieName = `${COOKIE_PREFIX}${org.id}`;
 
-	// Exchange single-use magic-link token -> separate HttpOnly; Secure; SameSite=Lax session cookie
+	// The emailed link only shows a button: mail scanners and link previews open every link they
+	// see, and a link used up on GET would be dead before the person got to it.
 	const tokenParam = url.searchParams.get("token");
 	if (tokenParam && request.method === "GET") {
-		const hash = await sha256Hex(tokenParam);
+		const pending = await db
+			.select({ email: schema.portalTokens.email })
+			.from(schema.portalTokens)
+			.where(
+				and(
+					eq(schema.portalTokens.token_hash, await sha256Hex(tokenParam)),
+					eq(schema.portalTokens.organization_id, org.id),
+					eq(schema.portalTokens.kind, "login"),
+					gt(schema.portalTokens.expires_at, iso(now)),
+				),
+			)
+			.get();
+		if (!pending) return expiredLink(org.name, portalBase);
+		return layout(
+			`${org.name} Support Portal`,
+			`<header><h1>${esc(org.name)} Support</h1></header>
+<div class="card">
+  <h2 style="margin-top:0">Sign in to your tickets</h2>
+  <p class="muted">You're signing in as <b>${esc(pending.email)}</b>.</p>
+  <form method="post" action="${portalBase}/confirm">
+    <input type="hidden" name="token" value="${esc(tokenParam)}">
+    <button type="submit">Sign in</button>
+  </form>
+</div>`,
+		);
+	}
+
+	// The button: exchange the single-use token -> separate HttpOnly; Secure; SameSite=Lax session cookie
+	if (action === "confirm") {
+		if (request.method !== "POST")
+			return new Response(null, { status: 302, headers: { location: portalBase } });
+		const token = String((await request.formData()).get("token") ?? "");
 		const [consumed] = await db
 			.delete(schema.portalTokens)
 			.where(
 				and(
-					eq(schema.portalTokens.token_hash, hash),
+					eq(schema.portalTokens.token_hash, await sha256Hex(token)),
 					eq(schema.portalTokens.organization_id, org.id),
 					eq(schema.portalTokens.kind, "login"),
 				),
 			)
 			.returning();
-		if (!consumed || Date.parse(consumed.expires_at) <= now) {
-			return layout(
-				`${org.name} Support Portal`,
-				`<div class="card"><h2>Link expired or already used</h2><p class="muted">Request a fresh sign-in link below.</p><p><a href="${portalBase}">Back to sign in</a></p></div>`,
-			);
-		}
+		if (!consumed || Date.parse(consumed.expires_at) <= now)
+			return expiredLink(org.name, portalBase);
 		const sessionToken = randomToken();
 		await db.insert(schema.portalTokens).values({
 			token_hash: await sha256Hex(sessionToken),
 			organization_id: org.id,
 			kind: "session",
 			email: consumed.email,
-			company_id: consumed.company_id,
 			expires_at: iso(now + SESSION_TTL_MS),
 			created_at: iso(now),
 		});
@@ -322,7 +473,7 @@ export async function handlePortalPage(request: Request, now = Date.now()): Prom
 			`<header><h1>${esc(org.name)} Support Portal</h1></header>
 <div class="card">
   <h2 style="margin-top:0">Sign in to view your tickets</h2>
-  <p class="muted">Enter your work email and we'll send you a one-click sign-in link. B2B accounts can view tickets across their whole company.</p>
+  <p class="muted">Enter your work email and we'll send you a one-click sign-in link.</p>
   <form method="post" action="${portalBase}/login">
     <label for="pe">Work email</label>
     <input id="pe" name="email" type="email" required placeholder="you@company.com">
@@ -332,7 +483,9 @@ export async function handlePortalPage(request: Request, now = Date.now()): Prom
 		);
 	}
 
-	const ticketFilter = visibleTicketFilter(org.id, sess.email, sess.company_id);
+	// As it stands now, whatever it was when they signed in.
+	const company = await portalCompanyFor(org.id, sess.email);
+	const ticketFilter = visibleTicketFilter(org.id, sess.email, company?.id ?? null);
 
 	// Create a new support ticket from portal
 	if (action === "new" && request.method === "POST") {
@@ -345,45 +498,28 @@ export async function handlePortalPage(request: Request, now = Date.now()): Prom
 			.slice(0, 8000);
 		if (!subject || !message)
 			return new Response("Subject and message required", { status: 400 });
-		const at = iso(now);
-		const defInbox = await db
-			.select({ id: schema.inboxes.id })
-			.from(schema.inboxes)
-			.where(eq(schema.inboxes.organization_id, org.id))
-			.limit(1)
-			.get();
-		const convId = `conv_${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`;
-		await db.insert(schema.conversations).values({
-			id: convId,
-			organization_id: org.id,
-			inbox_id: defInbox?.id ?? null,
-			channel: "chat",
-			subject,
-			contact: sess.email,
-			contact_address: sess.email,
-			visitor_email: sess.email,
-			status: "open",
-			messages: 1,
-			snippet: message.slice(0, 180),
-			last_message_at: at,
-			last_inbound_at: at,
-			created_at: at,
-			updated_at: at,
-		});
-		await db.insert(schema.chatMessages).values({
-			id: `cm_${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`,
-			organization_id: org.id,
-			conversation_id: convId,
-			inbox_id: defInbox?.id ?? null,
-			author: "visitor",
-			author_id: null,
-			author_name: sess.email,
-			text: message,
-			via: "widget",
-			created_at: at,
-		});
-		const { notifyInboxChange } = await import("./inbox-live");
-		await notifyInboxChange(org.id, { kind: "chat", conversation_id: convId });
+		const convId = conversationId();
+		await customerLine(
+			{
+				to: {
+					id: convId,
+					organization_id: org.id,
+					inbox_id: await firstInbox(org.id),
+					channel: "chat",
+					subject,
+					contact: sess.email,
+					contact_address: sess.email,
+					visitor_email: sess.email,
+					// The address its emails are answered at (chat.ts).
+					chat_key: chatKey(),
+				},
+				created: true,
+				text: message,
+				from: sess.email,
+				channel: "chat",
+			},
+			now,
+		);
 		return new Response(null, {
 			status: 302,
 			headers: { location: `${portalBase}/t/${convId}` },
@@ -411,32 +547,16 @@ export async function handlePortalPage(request: Request, now = Date.now()): Prom
 				.trim()
 				.slice(0, 8000);
 			if (message) {
-				const at = iso(now);
-				await db.insert(schema.chatMessages).values({
-					id: `cm_${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`,
-					organization_id: org.id,
-					conversation_id: conv.id,
-					inbox_id: conv.inbox_id ?? null,
-					author: "visitor",
-					author_id: null,
-					author_name: sess.email,
-					text: message,
-					via: "widget",
-					created_at: at,
-				});
-				await db
-					.update(schema.conversations)
-					.set({
-						status: "open",
-						messages: sql`${schema.conversations.messages} + 1`,
-						snippet: message.slice(0, 180),
-						last_message_at: at,
-						last_inbound_at: at,
-						updated_at: at,
-					})
-					.where(eq(schema.conversations.id, conv.id));
-				const { notifyInboxChange } = await import("./inbox-live");
-				await notifyInboxChange(org.id, { kind: "chat", conversation_id: conv.id });
+				await customerLine(
+					{
+						to: conv,
+						created: false,
+						text: message,
+						from: sess.email,
+						channel: "chat",
+					},
+					now,
+				);
 			}
 			return new Response(null, {
 				status: 302,
@@ -444,39 +564,13 @@ export async function handlePortalPage(request: Request, now = Date.now()): Prom
 			});
 		}
 
-		const [msgs, replies, issues] = await Promise.all([
-			db
-				.select()
-				.from(schema.chatMessages)
-				.where(eq(schema.chatMessages.conversation_id, conv.id)),
-			db
-				.select()
-				.from(schema.conversationReplies)
-				.where(
-					and(
-						eq(schema.conversationReplies.conversation_id, conv.id),
-						eq(schema.conversationReplies.status, "sent"),
-					),
-				),
+		const [timeline, issues] = await Promise.all([
+			ticketTimeline(conv, sess.email, company?.id ?? null, org.name),
 			db
 				.select()
 				.from(schema.conversationIssues)
 				.where(eq(schema.conversationIssues.conversation_id, conv.id)),
 		]);
-		const timeline = [
-			...msgs.map((x) => ({
-				from: x.author_name || (x.author === "visitor" ? sess.email : org.name),
-				team: x.author !== "visitor",
-				text: x.text ?? "",
-				at: x.created_at,
-			})),
-			...replies.map((x) => ({
-				from: x.author_name || org.name,
-				team: true,
-				text: x.text ?? "",
-				at: x.sent_at ?? x.created_at,
-			})),
-		].sort((a, b) => a.at.localeCompare(b.at));
 
 		const issuesBlock = issues.length
 			? `<div class="card"><b>Linked engineering issues</b><ul style="margin:8px 0 0;padding-left:18px">${issues
@@ -491,7 +585,7 @@ export async function handlePortalPage(request: Request, now = Date.now()): Prom
 			`${conv.subject} · ${org.name}`,
 			`<header><div><a href="${portalBase}" class="muted">← All tickets</a><h1 style="margin-top:4px">${esc(conv.subject)}</h1></div><span class="pill ${esc(conv.status)}">${esc(conv.status)}</span></header>
 ${issuesBlock}
-<div class="card">${timeline.length ? timeline.map((t) => `<div class="msg${t.team ? " team" : ""}"><b>${esc(t.from)}</b> <span class="muted">· ${esc(new Date(t.at).toLocaleString())}</span><p style="margin:6px 0 0;white-space:pre-wrap">${esc(t.text)}</p></div>`).join("") : `<p class="muted">${esc(conv.snippet ?? "No messages yet.")}</p>`}</div>
+<div class="card">${timeline.length ? timeline.map((t) => `<div class="msg${t.team ? " team" : ""}"><b>${esc(t.from)}</b> <span class="muted">· ${esc(new Date(t.at).toLocaleString())}</span><p style="margin:6px 0 0;white-space:pre-wrap">${esc(t.text)}</p>${t.files.length ? `<p class="muted" style="margin:6px 0 0">Files: ${esc(t.files.join(", "))}</p>` : ""}</div>`).join("") : `<p class="muted">${esc(conv.snippet ?? "No messages yet.")}</p>`}</div>
 <div class="card">
   <form method="post" action="${portalBase}/t/${esc(conv.id)}/reply">
     <label for="pm">Add a reply</label>
@@ -524,7 +618,7 @@ ${issuesBlock}
 	return layout(
 		`${org.name} Support Portal`,
 		`<header>
-  <div><h1>${esc(org.name)} Support Portal</h1><div class="muted">Signed in as ${esc(sess.email)}${sess.company_id ? " · Company view enabled" : ""}</div></div>
+  <div><h1>${esc(org.name)} Support Portal</h1><div class="muted">Signed in as ${esc(sess.email)}${company ? ` · You also see tickets from ${esc(company.name)}` : ""}</div></div>
   <form method="post" action="${portalBase}/logout"><button type="submit" class="btn-ghost">Sign out</button></form>
 </header>
 <div class="card"><h2 style="margin-top:0">Your tickets (${tickets.length})</h2>${rows}</div>
