@@ -52,7 +52,8 @@ export const templatePropertiesFn = createServerFn({ method: "GET" })
 
 const fields = z.object({
 	name: z.string(),
-	alias: z.string().nullable(),
+	/** Left out: it stays (a save by itself, since sends use the alias at once). */
+	alias: z.string().nullable().optional(),
 	from: z.string().nullable(),
 	subject: z.string().nullable(),
 	reply_to: z.string().nullable(),
@@ -71,7 +72,7 @@ const fields = z.object({
 /** The dashboard's form: empty fields are no value. */
 const fromForm = (f: z.infer<typeof fields>) => ({
 	name: f.name,
-	alias: f.alias?.trim() || null,
+	...(f.alias !== undefined ? { alias: f.alias?.trim() || null } : {}),
 	from: f.from?.trim() || null,
 	subject: f.subject || null,
 	reply_to: f.reply_to?.trim()

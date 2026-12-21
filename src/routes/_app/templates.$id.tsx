@@ -20,6 +20,7 @@ import { CommentsSheet, HistorySheet, useComments } from "@/components/collab";
 import { Confirm } from "@/components/confirm";
 import { ContentChecks } from "@/components/content-checks";
 import { useCopy } from "@/components/copy";
+import { DraftGuard, DraftStatus } from "@/components/draft-status";
 import { EmailBuilder } from "@/components/email-builder";
 import { EmailContent } from "@/components/email-content";
 import { LiveFrame } from "@/components/live-frame";
@@ -82,6 +83,7 @@ import {
 	useRememberRows,
 	useSketching,
 } from "@/lib/sketch";
+import { steady } from "@/lib/steady";
 import {
 	contactKeyMixups,
 	fill,
@@ -89,17 +91,20 @@ import {
 	toContactKeys,
 	usedKeys,
 } from "@/lib/template-fill";
+import { useDraft } from "@/lib/use-draft";
 import { cn } from "@/lib/utils";
 
+const load = steady(async (id) => {
+	const [template, look, properties] = await Promise.all([
+		getTemplateFn({ data: { id } }),
+		emailLookFn(),
+		templatePropertiesFn(),
+	]);
+	return { template, look, properties };
+});
+
 export const Route = createFileRoute("/_app/templates/$id")({
-	loader: async ({ params }) => {
-		const [template, look, properties] = await Promise.all([
-			getTemplateFn({ data: { id: params.id } }),
-			emailLookFn(),
-			templatePropertiesFn(),
-		]);
-		return { template, look, properties };
-	},
+	loader: ({ params }) => load(params.id),
 	head: ({ loaderData }) => ({
 		meta: [{ title: `${loaderData?.template.name ?? "Template"} · Mailroom` }],
 	}),
@@ -256,18 +261,28 @@ function TemplatePage() {
 	const comments = useComments(subject);
 	const [commenting, setCommenting] = useState(false);
 	const [history, setHistory] = useState(false);
-	const [form, setForm] = useState<Form>(() => formOf(saved));
-	// A save (or another tab's) brings the saved values in.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: only when the saved template changes
-	useEffect(() => setForm(formOf(saved)), [saved.updated_at, saved.id]);
-	const dirty = JSON.stringify(toFields(form)) !== JSON.stringify(toFields(formOf(saved)));
-	const [busy, setBusy] = useState<"save" | "publish" | null>(null);
+	const [building, setBuilding] = useState(false);
+	const editing = useDraft({
+		id: saved.id,
+		at: saved.updated_at,
+		form: () => formOf(saved),
+		toFields,
+		editable: canEdit,
+		// Only ever the draft: publishing is the person's to do.
+		automatic: canEdit,
+		// Sends find the template by its alias right away, so a half-typed one isn't saved.
+		auto: (now, was) => ({ ...now, alias: was.alias }),
+		send: ({ id, fields: { alias, ...fields }, seen, auto, publish }) =>
+			saveTemplateFn({
+				data: { id, fields: auto ? fields : { ...fields, alias }, seen, publish },
+			}),
+		reload: !building,
+	});
+	const { form, setForm, set, dirty, busy, settle } = editing;
 	const [testing, setTesting] = useState(false);
 	const [deleting, setDeleting] = useState(false);
 	const [phone, setPhone] = useState(false);
-	const [building, setBuilding] = useState(false);
 	const html = form.design ? renderEmail(form.design) : form.html;
-	const set = <K extends keyof Form>(k: K, v: Form[K]) => setForm((f) => ({ ...f, [k]: v }));
 
 	const declared = new Set(form.variables.map((v) => v.key.trim()).filter(Boolean));
 	// Contact properties written without contact. (declared or not): offered a fix, not a
@@ -362,18 +377,8 @@ function TemplatePage() {
 	const previewSubject = fill(form.subject, values);
 
 	const save = async (publish: boolean) => {
-		setBusy(publish ? "publish" : "save");
-		try {
-			await saveTemplateFn({ data: { id: saved.id, fields: toFields(form), publish } });
+		if (await editing.save(publish))
 			toast.success(publish ? "Published: sends use it from now on" : "Draft saved");
-			await router.invalidate();
-			return true;
-		} catch (error) {
-			toast.error(await errorMessage(error));
-			return false;
-		} finally {
-			setBusy(null);
-		}
 	};
 
 	return (
@@ -399,6 +404,11 @@ function TemplatePage() {
 						<>
 							{canEdit && (
 								<>
+									{/* On a phone, its own line: the buttons don't move as it changes. */}
+									<DraftStatus
+										draft={editing}
+										className="w-full text-left sm:w-auto"
+									/>
 									<Button
 										variant="outline"
 										className="hidden sm:inline-flex"
@@ -470,7 +480,11 @@ function TemplatePage() {
 								onSave={() => save(false)}
 								canSave={dirty && !busy}
 								canEdit={canEdit}
-								onHistory={() => setHistory(true)}
+								onHistory={async () => {
+									// What's here is kept as a version before another replaces it.
+									await editing.flush();
+									setHistory(true);
+								}}
 							/>
 						</>
 					}
@@ -488,7 +502,7 @@ function TemplatePage() {
 				open={history}
 				onOpenChange={setHistory}
 				canRestore={canEdit}
-				onRestored={() => router.invalidate()}
+				onRestored={editing.takeTheirs}
 			/>
 			<Confirm
 				open={deleting}
@@ -499,8 +513,9 @@ function TemplatePage() {
 				onConfirm={async () => {
 					try {
 						await deleteTemplateFn({ data: { id: saved.id } });
+						editing.drop();
 						toast.success("Template deleted");
-						await router.navigate({ to: "/templates" });
+						await router.navigate({ to: "/templates", ignoreBlocker: true });
 					} catch (error) {
 						toast.error(await errorMessage(error));
 					}
@@ -514,12 +529,13 @@ function TemplatePage() {
 					title={form.name || "Template"}
 					subject={form.subject}
 					variables={groups}
-					onClose={() => setBuilding(false)}
+					onClose={() => {
+						setBuilding(false);
+						void editing.rest();
+					}}
 					actions={
 						<>
-							<span className="hidden text-xs text-muted-foreground md:inline">
-								{dirty ? "Unsaved changes" : "Saved"}
-							</span>
+							<DraftStatus draft={editing} />
 							<Button
 								variant="outline"
 								disabled={!dirty || !!busy}
@@ -530,7 +546,7 @@ function TemplatePage() {
 							</Button>
 							<Button
 								onClick={async () => {
-									if (dirty && !(await save(false))) return;
+									if (!(await settle())) return;
 									setBuilding(false);
 								}}
 							>
@@ -540,6 +556,7 @@ function TemplatePage() {
 					}
 				/>
 			)}
+			{canEdit && <DraftGuard draft={editing} />}
 			<SendTest
 				open={testing}
 				onOpenChange={setTesting}
@@ -593,6 +610,11 @@ function TemplatePage() {
 									value={form.alias}
 									onChange={(e) => set("alias", e.target.value.toLowerCase())}
 								/>
+								{canEdit && (form.alias || null) !== editing.base.alias && (
+									<FieldDescription>
+										Changes when you press Save draft: sends use it right away.
+									</FieldDescription>
+								)}
 							</Field>
 						</div>
 						<Field>

@@ -42,6 +42,7 @@ import { ContentChecks } from "@/components/content-checks";
 import { useCopy } from "@/components/copy";
 import { DateTimePicker } from "@/components/date-picker";
 import { Choice, Labeled, SwitchRow } from "@/components/design-controls";
+import { DraftGuard, DraftStatus } from "@/components/draft-status";
 import { EmailBuilder } from "@/components/email-builder";
 import { EmailContent } from "@/components/email-content";
 import { ClientSelect, InboxNotes } from "@/components/inbox-notes";
@@ -114,10 +115,14 @@ import {
 	useRememberRows,
 	useSketching,
 } from "@/lib/sketch";
+import { steady } from "@/lib/steady";
+import { useDraft } from "@/lib/use-draft";
 import { cn } from "@/lib/utils";
 
+const load = steady((id) => getBroadcastFn({ data: { id } }));
+
 export const Route = createFileRoute("/_app/broadcasts/$id")({
-	loader: ({ params }) => getBroadcastFn({ data: { id: params.id } }),
+	loader: ({ params }) => load(params.id),
 	head: ({ loaderData }) => ({
 		meta: [{ title: `${loaderData?.broadcast.name ?? "Broadcast"} · Mailroom` }],
 	}),
@@ -319,35 +324,32 @@ function BroadcastPage() {
 		await router.invalidate();
 		await comments.load();
 	};
-	const [form, setForm] = useState<Form>(() => formOf(saved));
-	// biome-ignore lint/correctness/useExhaustiveDependencies: only when the saved broadcast changes
-	useEffect(() => setForm(formOf(saved)), [saved.updated_at, saved.id]);
-	const dirty = JSON.stringify(toFields(form)) !== JSON.stringify(toFields(formOf(saved)));
-	const [busy, setBusy] = useState(false);
+	const [building, setBuilding] = useState(false);
+	const editing = useDraft({
+		id: saved.id,
+		at: saved.updated_at,
+		form: () => formOf(saved),
+		toFields,
+		editable: canManage,
+		// Saving changes to an approved broadcast ends its approval: that's the person's to do.
+		automatic: editable && !data.approved,
+		send: ({ id, fields, seen }) => saveBroadcastFn({ data: { id, fields, seen } }),
+		reload: !building,
+	});
+	const { form, set, dirty, save, settle } = editing;
+	const busy = !!editing.busy;
 	const [sending, setSending] = useState(false);
 	const [testing, setTesting] = useState(false);
 	const [deleting, setDeleting] = useState(false);
 	const [stopping, setStopping] = useState(false);
-	const set = <K extends keyof Form>(k: K, v: Form[K]) => setForm((f) => ({ ...f, [k]: v }));
-	const [building, setBuilding] = useState(false);
-	const shown = useMemo(
-		() => (form.design ? { ...form, html: renderEmail(form.design) } : form),
-		[form],
-	);
+	// Scheduled or sent, it shows what goes out, not changes that didn't make it in.
+	const shown = useMemo(() => {
+		const f = draft ? form : formOf(saved);
+		return f.design ? { ...f, html: renderEmail(f.design) } : f;
+	}, [draft, form, saved]);
 
-	const save = async (quiet = false) => {
-		setBusy(true);
-		try {
-			await saveBroadcastFn({ data: { id: saved.id, fields: toFields(form) } });
-			if (!quiet) toast.success("Draft saved");
-			await router.invalidate();
-			return true;
-		} catch (error) {
-			toast.error(await errorMessage(error));
-			return false;
-		} finally {
-			setBusy(false);
-		}
+	const saveNow = async () => {
+		if (await save()) toast.success("Draft saved");
 	};
 
 	const segment = data.segments.find((s) => s.id === saved.segment_id);
@@ -379,20 +381,25 @@ function BroadcastPage() {
 						<>
 							{editable && (
 								<>
+									{/* On a phone, its own line: the buttons don't move as it changes. */}
+									<DraftStatus
+										draft={editing}
+										className="w-full text-left sm:w-auto"
+									/>
 									<Button
 										variant="outline"
 										className="hidden sm:inline-flex"
 										disabled={!dirty || busy}
-										onClick={() => save()}
+										onClick={saveNow}
 									>
 										{busy && <Spinner />}
 										Save draft
 									</Button>
-									{canSend && (cleared || dirty) ? (
+									{canSend && cleared ? (
 										<Button
 											disabled={busy}
 											onClick={async () => {
-												if (dirty && !(await save(true))) return;
+												if (!(await settle())) return;
 												// Saving changes ends an approval; ask again if it's needed.
 												if (data.needs_approval && dirty) {
 													setAsking(true);
@@ -408,7 +415,7 @@ function BroadcastPage() {
 										<Button
 											disabled={busy}
 											onClick={async () => {
-												if (dirty && !(await save(true))) return;
+												if (!(await settle())) return;
 												setAsking(true);
 											}}
 										>
@@ -468,13 +475,17 @@ function BroadcastPage() {
 								broadcast={saved}
 								canManage={canManage}
 								canSave={editable && dirty && !busy}
-								onSave={() => save()}
+								onSave={saveNow}
 								onTest={async () => {
-									if (dirty && !(await save(true))) return;
+									if (editable && !(await settle())) return;
 									setTesting(true);
 								}}
 								onDelete={() => setDeleting(true)}
-								onHistory={() => setHistory(true)}
+								onHistory={async () => {
+									// What's here is kept as a version before another replaces it.
+									await editing.flush();
+									setHistory(true);
+								}}
 							/>
 						</>
 					}
@@ -511,7 +522,10 @@ function BroadcastPage() {
 				open={history}
 				onOpenChange={setHistory}
 				canRestore={editable}
-				onRestored={refresh}
+				onRestored={async () => {
+					await editing.takeTheirs();
+					await comments.load();
+				}}
 			/>
 			<RequestReviewDialog
 				id={saved.id}
@@ -535,8 +549,9 @@ function BroadcastPage() {
 				onConfirm={async () => {
 					try {
 						await deleteBroadcastFn({ data: { id: saved.id } });
+						editing.drop();
 						toast.success("Broadcast deleted");
-						await router.navigate({ to: "/broadcasts" });
+						await router.navigate({ to: "/broadcasts", ignoreBlocker: true });
 					} catch (error) {
 						toast.error(await errorMessage(error));
 					}
@@ -590,23 +605,22 @@ function BroadcastPage() {
 					onClose={() => {
 						setFocus(null);
 						setBuilding(false);
+						void editing.rest();
 					}}
 					actions={
 						<>
-							<span className="hidden text-xs text-muted-foreground md:inline">
-								{dirty ? "Unsaved changes" : "Saved"}
-							</span>
+							<DraftStatus draft={editing} />
 							<Button
 								variant="outline"
 								disabled={!dirty || busy}
-								onClick={() => save()}
+								onClick={saveNow}
 							>
 								{busy && <Spinner />}
 								Save
 							</Button>
 							<Button
 								onClick={async () => {
-									if (dirty && !(await save(true))) return;
+									if (!(await settle())) return;
 									setBuilding(false);
 								}}
 							>
@@ -616,6 +630,7 @@ function BroadcastPage() {
 					}
 				/>
 			)}
+			{canManage && <DraftGuard draft={editing} />}
 			<ResendDialog
 				open={resending}
 				onOpenChange={setResending}
@@ -725,6 +740,14 @@ function BroadcastPage() {
 				</Fact>
 			</Facts>
 
+			{!draft && dirty && (
+				<p className="rounded-lg bg-warning/10 px-4 py-3 text-sm">
+					{saved.status === "scheduled"
+						? "Your latest changes aren't in this broadcast: it was scheduled before they were saved. Unschedule it to go on with them."
+						: "Your latest changes aren't in this broadcast: it was sent before they were saved."}
+				</p>
+			)}
+
 			{saved.error && (
 				<p className="rounded-lg bg-destructive/10 px-4 py-3 text-sm text-destructive">
 					{saved.error}
@@ -769,11 +792,11 @@ function BroadcastPage() {
 							data={data}
 							onBuild={() => setBuilding(true)}
 							onTemplate={async (template) => {
-								if (dirty && !(await save(true))) return;
+								if (!(await settle())) return;
 								try {
 									await applyTemplateFn({ data: { id: saved.id, template } });
 									toast.success("Template's content copied in");
-									await router.invalidate();
+									await editing.takeTheirs();
 								} catch (error) {
 									toast.error(await errorMessage(error));
 								}

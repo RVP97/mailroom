@@ -3,6 +3,7 @@ import { ExternalLink, FileText, Globe, Sparkles, Trash2, Upload } from "lucide-
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Confirm } from "@/components/confirm";
+import { LeaveGuard } from "@/components/draft-status";
 import { EmailBuilder } from "@/components/email-builder";
 import { EmailContent } from "@/components/email-content";
 import { LiveFrame } from "@/components/live-frame";
@@ -23,15 +24,15 @@ import { errorMessage } from "@/lib/errors";
 import { formatRelative } from "@/lib/format";
 import { useMe } from "@/lib/me";
 import { allows } from "@/lib/permissions";
+import { steady } from "@/lib/steady";
+
+const load = steady(async (id) => {
+	const [page, look] = await Promise.all([articlePageFn({ data: { id } }), emailLookFn()]);
+	return { ...page, look };
+});
 
 export const Route = createFileRoute("/_app/articles/$id")({
-	loader: async ({ params }) => {
-		const [page, look] = await Promise.all([
-			articlePageFn({ data: { id: params.id } }),
-			emailLookFn(),
-		]);
-		return { ...page, look };
-	},
+	loader: ({ params }) => load(params.id),
 	head: ({ loaderData }) => ({
 		meta: [{ title: `${loaderData?.article.title ?? "Article"} · Mailroom` }],
 	}),
@@ -127,12 +128,13 @@ function ArticlePage() {
 					try {
 						await deleteArticleFn({ data: { id: saved.id } });
 						toast.success("Article deleted");
-						await router.navigate({ to: "/articles" });
+						await router.navigate({ to: "/articles", ignoreBlocker: true });
 					} catch (error) {
 						toast.error(await errorMessage(error));
 					}
 				}}
 			/>
+			{canEdit && <LeaveGuard dirty={dirty} />}
 			{building && form.design && (
 				<EmailBuilder
 					doc={form.design}
