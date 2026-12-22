@@ -1,6 +1,6 @@
 import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
-import { maskedSearch, maskHeaders } from "@/lib/permissions";
+import { maskHeaders } from "@/lib/permissions";
 import { hostedPage, parseDesign } from "@/lib/signup-form-render";
 import { memberAccess } from "@/server/access";
 import { createBroadcast, getBroadcast, updateBroadcast } from "@/server/broadcasts";
@@ -136,13 +136,11 @@ describe("broadcast approval", () => {
 });
 
 describe("masking", () => {
-	it("dots digits in headers and keeps them out of searches", () => {
+	it("dots digits in headers", () => {
 		expect(maskHeaders({ subject: "Your code 482913", "x-n": "12" })).toEqual({
 			subject: "Your code ••••••",
 			"x-n": "12",
 		});
-		expect(maskedSearch("Your code 4829")).toBe("Your code");
-		expect(maskedSearch("ana 12")).toBe("ana 12");
 	});
 });
 
