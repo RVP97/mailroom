@@ -20,15 +20,6 @@ export function HumanNote({
 }) {
 	const opened = Math.max(0, stats.opened - stats.human_opened);
 	const clicked = Math.max(0, stats.clicked - stats.human_clicked);
-	const since = useSplitAfter(from);
-	// All of it from before: nothing was left out, and it isn't all people's either.
-	if (since && !opened && !clicked)
-		return (
-			<p className={cn("text-xs text-muted-foreground", className)}>
-				Every open and click counts here, automatic ones too: Mailroom tells them apart
-				since {since}.
-			</p>
-		);
 	return (
 		<p className={cn("text-xs text-muted-foreground", className)}>
 			Opens and clicks are people's. Left out:{" "}
