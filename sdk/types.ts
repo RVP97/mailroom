@@ -180,9 +180,186 @@ export type Automation = {
 		| {
 				type: "unsubscribed";
 		  };
-	steps: Array<AutomationStep>;
+	steps: Array<
+		| {
+				id: string;
+				type: "condition";
+				segment_id?: string | null;
+				property?: string | null;
+				equals?: number | string | null;
+				engaged?: "clicked" | "opened" | null;
+				poll_broadcast_id?: string | null;
+				poll_id?: string | null;
+				poll_answer?: number | null;
+				survey_id?: string | null;
+				survey_answer?:
+					| "any"
+					| "at_least"
+					| "at_most"
+					| "choice"
+					| "detractor"
+					| "passive"
+					| "promoter"
+					| null;
+				survey_value?: number | null;
+				no?: Array<AutomationStep> | null;
+		  }
+		| {
+				id: string;
+				type: "conversation";
+				action: "assign" | "priority" | "resolve" | "tag";
+				value?: string | null;
+		  }
+		| {
+				id: string;
+				type: "email";
+				from: string;
+				subject: string;
+				body: string;
+		  }
+		| {
+				id: string;
+				type: "newsletter";
+				newsletter_id: string;
+				action: "remove" | "subscribe";
+		  }
+		| {
+				id: string;
+				type: "notify";
+				to: Array<string>;
+				message: string;
+		  }
+		| {
+				id: string;
+				type: "property";
+				key: string;
+				value: number | string;
+		  }
+		| {
+				id: string;
+				type: "score";
+				key: string;
+				add: number;
+		  }
+		| {
+				id: string;
+				type: "segment";
+				action: "add" | "remove";
+				segment_id: string;
+		  }
+		| {
+				id: string;
+				type: "send";
+				template_id: string;
+				from?: string | null;
+				subject?: string | null;
+				variables?: { [key: string]: number | string };
+		  }
+		| {
+				id: string;
+				type: "split";
+				percent: number;
+				no?: Array<AutomationStep> | null;
+		  }
+		| {
+				id: string;
+				type: "topic";
+				topic_id: string;
+				value: "opt_in" | "opt_out";
+		  }
+		| {
+				id: string;
+				type: "wait";
+				minutes: number;
+		  }
+		| {
+				id: string;
+				type: "wait_event";
+				event: string;
+				minutes: number;
+				no?: Array<AutomationStep> | null;
+		  }
+		| {
+				id: string;
+				type: "webhook";
+				url: string;
+				method?: "POST" | "PUT";
+				headers?: { [key: string]: string };
+				body?: string | null;
+		  }
+	>;
 	reentry: boolean;
 	goal_event: string | null;
+	draft: {
+		updated_at: string | null;
+		name: string;
+		trigger:
+			| {
+					type: "contact.created";
+					segment_id?: string | null;
+			  }
+			| {
+					type: "conversation.opened";
+					inbox_id?: string | null;
+					channel?: "chat" | "email" | null;
+			  }
+			| {
+					type: "conversation.rated";
+					op: "at_least" | "at_most";
+					rating: number;
+			  }
+			| {
+					type: "conversation.resolved";
+					inbox_id?: string | null;
+			  }
+			| {
+					type: "date";
+					key: string;
+					offset_days: number;
+					yearly: boolean;
+			  }
+			| {
+					type: "email.clicked";
+					broadcast_id?: string | null;
+					link?: string | null;
+			  }
+			| {
+					type: "email.opened";
+					broadcast_id?: string | null;
+			  }
+			| {
+					type: "event";
+					event: string;
+			  }
+			| {
+					type: "form.submitted";
+					form_id?: string | null;
+			  }
+			| {
+					type: "inactive";
+					days: number;
+			  }
+			| {
+					type: "property.changed";
+					key: string;
+					equals?: string | null;
+			  }
+			| {
+					type: "segment.joined";
+					segment_id: string;
+			  }
+			| {
+					type: "topic.changed";
+					topic_id: string;
+					value: "opt_in" | "opt_out";
+			  }
+			| {
+					type: "unsubscribed";
+			  };
+		steps: Array<AutomationStep>;
+		reentry: boolean;
+		goal_event: string | null;
+	} | null;
 	created_at: string;
 	updated_at: string;
 };
@@ -266,6 +443,7 @@ export type AutomationRequest = {
 
 export type AutomationStep =
 	| {
+			id?: string;
 			type: "condition";
 			segment_id?: string | null;
 			property?: string | null;
@@ -288,42 +466,50 @@ export type AutomationStep =
 			no?: Array<AutomationStep> | null;
 	  }
 	| {
+			id?: string;
 			type: "conversation";
 			action: "assign" | "priority" | "resolve" | "tag";
 			value?: string | null;
 	  }
 	| {
+			id?: string;
 			type: "email";
 			from: string;
 			subject: string;
 			body: string;
 	  }
 	| {
+			id?: string;
 			type: "newsletter";
 			newsletter_id: string;
 			action: "remove" | "subscribe";
 	  }
 	| {
+			id?: string;
 			type: "notify";
 			to: Array<string>;
 			message: string;
 	  }
 	| {
+			id?: string;
 			type: "property";
 			key: string;
 			value: number | string;
 	  }
 	| {
+			id?: string;
 			type: "score";
 			key: string;
 			add: number;
 	  }
 	| {
+			id?: string;
 			type: "segment";
 			action: "add" | "remove";
 			segment_id: string;
 	  }
 	| {
+			id?: string;
 			type: "send";
 			template_id: string;
 			from?: string | null;
@@ -331,26 +517,31 @@ export type AutomationStep =
 			variables?: { [key: string]: number | string };
 	  }
 	| {
+			id?: string;
 			type: "split";
 			percent: number;
 			no?: Array<AutomationStep> | null;
 	  }
 	| {
+			id?: string;
 			type: "topic";
 			topic_id: string;
 			value: "opt_in" | "opt_out";
 	  }
 	| {
+			id?: string;
 			type: "wait";
 			minutes: number;
 	  }
 	| {
+			id?: string;
 			type: "wait_event";
 			event: string;
 			minutes: number;
 			no?: Array<AutomationStep> | null;
 	  }
 	| {
+			id?: string;
 			type: "webhook";
 			url: string;
 			method?: "POST" | "PUT";
@@ -360,12 +551,14 @@ export type AutomationStep =
 
 export type AutomationStepRequest =
 	| {
+			id?: string;
 			type: "wait";
 			minutes?: number;
 			hours?: number;
 			days?: number;
 	  }
 	| {
+			id?: string;
 			type: "send";
 			template_id: string;
 			from?: string | null;
@@ -373,36 +566,43 @@ export type AutomationStepRequest =
 			variables?: { [key: string]: string | number };
 	  }
 	| {
+			id?: string;
 			type: "segment";
 			action: "add" | "remove";
 			segment_id: string;
 	  }
 	| {
+			id?: string;
 			type: "property";
 			key: string;
 			value: string | number;
 	  }
 	| {
+			id?: string;
 			type: "notify";
 			to: Array<string>;
 			message: string;
 	  }
 	| {
+			id?: string;
 			type: "conversation";
 			action: "tag" | "priority" | "assign" | "resolve";
 			value?: string | null;
 	  }
 	| {
+			id?: string;
 			type: "topic";
 			topic_id: string;
 			value: "opt_in" | "opt_out";
 	  }
 	| {
+			id?: string;
 			type: "newsletter";
 			newsletter_id: string;
 			action: "subscribe" | "remove";
 	  }
 	| {
+			id?: string;
 			type: "webhook";
 			url: string;
 			method?: "POST" | "PUT";
@@ -410,17 +610,20 @@ export type AutomationStepRequest =
 			body?: string | null;
 	  }
 	| {
+			id?: string;
 			type: "email";
 			from: string;
 			subject: string;
 			body: string;
 	  }
 	| {
+			id?: string;
 			type: "score";
 			key: string;
 			add: number;
 	  }
 	| {
+			id?: string;
 			type: "condition";
 			segment_id?: string | null;
 			property?: string | null;
@@ -443,6 +646,7 @@ export type AutomationStepRequest =
 			no?: Array<AutomationStepRequest> | null;
 	  }
 	| {
+			id?: string;
 			type: "wait_event";
 			event: string;
 			minutes?: number;
@@ -451,6 +655,7 @@ export type AutomationStepRequest =
 			no?: Array<AutomationStepRequest> | null;
 	  }
 	| {
+			id?: string;
 			type: "split";
 			percent: number;
 			no?: Array<AutomationStepRequest> | null;
@@ -2783,6 +2988,8 @@ export type UpdateAutomationRequest = {
 	steps?: Array<AutomationStepRequest>;
 	reentry?: boolean;
 	goal_event?: string | null;
+	/** The `updated_at` you last read: if someone changed it since, it's refused with 409 `edit_conflict`. */
+	if_updated_at?: string | null;
 };
 
 export type UpdateBrandRequest = {

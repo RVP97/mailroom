@@ -8,15 +8,16 @@ import { maskDigits, maskHeaders } from "../../lib/roles";
 import { accessColumns, accessFromRow, roleJoin } from "../access";
 import { logAccess } from "../access-log";
 import { deleteKey } from "../api-keys";
+import { PEOPLE } from "../automation-stats";
 import {
 	automationRuns,
 	automationView,
+	changeAutomation,
 	createAutomation,
 	getAutomation,
 	listAutomations,
 	recordEvent,
 	simulateAutomation,
-	updateAutomation,
 } from "../automations";
 import {
 	brandIds,
@@ -1950,7 +1951,7 @@ export const TOOLS: Tool[] = [
 		name: "get_automation",
 		title: "Get an automation",
 		description:
-			"One automation with how many runs are active, done, exited or failed, the latest runs, and the revenue credited to its emails (each currency apart).",
+			"One automation with how many runs are active, done, exited or failed, the latest runs, and the revenue credited to its emails (each currency apart). Each step has an id (get_automation_stats and list_automation_people name steps by it). `draft`: changes someone is making that aren't published; contacts still get the trigger and steps beside it.",
 		input: { organization, automation: z.string() },
 		readOnly: true,
 		run: async (a, ctx) => {
@@ -1968,7 +1969,7 @@ export const TOOLS: Tool[] = [
 		name: "save_automation",
 		title: "Create or change an automation",
 		description:
-			"Creates an automation (no `automation`) or changes one. trigger: { type: contact.created, segment_id? } | { type: segment.joined, segment_id } | { type: event, event } (Mailroom's own: poll.answered, referral.milestone…) | { type: email.opened, broadcast_id? } | { type: email.clicked, broadcast_id?, link? } | { type: form.submitted, form_id? } | { type: unsubscribed } | { type: topic.changed, topic_id, value: opt_in|opt_out } | { type: property.changed, key, equals? } | { type: date, key (a date property), offset_days (-365..365: before or after), yearly } | { type: inactive, days (no open or click for that long) } | { type: conversation.opened, inbox_id?, channel?: email|chat } | { type: conversation.resolved, inbox_id? } | { type: conversation.rated, op: at_most|at_least, rating 1-5 }. steps, in order: { type: wait, minutes|hours|days } | { type: send, template_id, from?, subject?, variables? } | { type: email, from, subject, body } (written here, no template) | { type: segment, action: add|remove, segment_id } | { type: property, key, value } | { type: score, key, add } | { type: topic, topic_id, value } | { type: newsletter, newsletter_id, action: subscribe|remove } | { type: notify, to: team members' emails, message } | { type: conversation, action: tag|priority|assign|resolve, value? (a tag; urgent|high|normal|low; a user id) } on their latest open conversation | { type: webhook, url (https) } | { type: condition, segment_id? | property + equals? | engaged: opened|clicked, no?: steps } | { type: wait_event, event, minutes|hours|days (at most), no?: steps } (goes on when they do it; on time out the `no` steps) | { type: split, percent, no?: steps } (percent go on, the rest take `no`). Without `no` steps, a step that doesn't hold ends the run. goal_event: when the contact does it, their run ends as reached (counted as a conversion). status: draft, active or paused. Emails use the contact's values and {{{event.<key>}}} from the event's data.",
+			"Creates an automation (no `automation`) or changes one, at once even when it's on: people under way go on with the new steps. To prepare changes to one that's on without touching it, pass as_draft: true (kept apart, as the dashboard keeps an unfinished edit), then draft: publish makes them live or draft: discard drops them. Send each step back with its `id` so its numbers stay with it; new steps go without one. check_automation says what's wrong before turning it on. trigger: { type: contact.created, segment_id? } | { type: segment.joined, segment_id } | { type: event, event } (Mailroom's own: poll.answered, referral.milestone…) | { type: email.opened, broadcast_id? } | { type: email.clicked, broadcast_id?, link? } | { type: form.submitted, form_id? } | { type: unsubscribed } | { type: topic.changed, topic_id, value: opt_in|opt_out } | { type: property.changed, key, equals? } | { type: date, key (a date property), offset_days (-365..365: before or after), yearly } | { type: inactive, days (no open or click for that long) } | { type: conversation.opened, inbox_id?, channel?: email|chat } | { type: conversation.resolved, inbox_id? } | { type: conversation.rated, op: at_most|at_least, rating 1-5 }. steps, in order: { type: wait, minutes|hours|days } | { type: send, template_id, from?, subject?, variables? } | { type: email, from, subject, body } (written here, no template) | { type: segment, action: add|remove, segment_id } | { type: property, key, value } | { type: score, key, add } | { type: topic, topic_id, value } | { type: newsletter, newsletter_id, action: subscribe|remove } | { type: notify, to: team members' emails, message } | { type: conversation, action: tag|priority|assign|resolve, value? (a tag; urgent|high|normal|low; a user id) } on their latest open conversation | { type: webhook, url (https) } | { type: condition, segment_id? | property + equals? | engaged: opened|clicked, no?: steps } | { type: wait_event, event, minutes|hours|days (at most), no?: steps } (goes on when they do it; on time out the `no` steps) | { type: split, percent, no?: steps } (percent go on, the rest take `no`). Without `no` steps, a step that doesn't hold ends the run. goal_event: when the contact does it, their run ends as reached (counted as a conversion). status: draft, active or paused. Emails use the contact's values and {{{event.<key>}}} from the event's data.",
 		input: {
 			organization,
 			brand: oneBrand,
@@ -1982,17 +1983,38 @@ export const TOOLS: Tool[] = [
 			/** New ones only: start from a recipe (welcome, welcome_ab, abandoned, nurture,
 			 * birthday, winback, review, unhappy, followup); other fields given override it. */
 			recipe: z.string().optional(),
+			as_draft: z
+				.boolean()
+				.optional()
+				.describe("Keep these changes apart instead of making them live"),
+			draft: z
+				.enum(["publish", "discard"])
+				.optional()
+				.describe("What to do with the changes kept apart"),
+			if_updated_at: z
+				.string()
+				.optional()
+				.describe("The updated_at you last read: refused if someone changed it since"),
 		},
 		run: async (a, ctx) => {
 			const org = orgFor(ctx, a.organization, "manage");
-			const { organization: _o, brand: b, automation: id, recipe, ...fields } = a;
+			const {
+				organization: _o,
+				brand: b,
+				automation: id,
+				recipe,
+				as_draft: asDraft,
+				draft,
+				...fields
+			} = a;
 			// Turning one on or off is its own permission.
 			if (fields.status === "active" || fields.status === "paused")
 				requires(org, "automations:activate");
 			if (id) {
 				const x = await getAutomation(await brandIds(org.id), id as string);
-				const row = await updateAutomation(x.organization_id, x.id, fields);
-				await logged(ctx, org, "automation.edited", {
+				const row = await changeAutomation(x, fields, { asDraft, draft });
+				const action = asDraft || draft === "discard" ? "edited" : "published";
+				await logged(ctx, org, `automation.${action}`, {
 					type: "automation",
 					id: row.id,
 					name: row.name,
@@ -2023,6 +2045,88 @@ export const TOOLS: Tool[] = [
 				name: row.name,
 			});
 			return automationView(row);
+		},
+	},
+	{
+		name: "check_automation",
+		title: "Check an automation before turning it on",
+		description:
+			"What's wrong with an automation, with its unpublished changes if it has any. `errors` stop it from being turned on (an email with no subject or From, a From on a domain that isn't verified, a template, segment, topic or newsletter that was deleted, a wait of zero, steps removed or moved while people are part-way through); warnings don't (a path nobody can take, a wait with nothing after it). Each problem names its step (step_id, path) and says what to do. ok: nothing stops it.",
+		input: { organization, automation: z.string() },
+		readOnly: true,
+		run: async (a, ctx) => {
+			const org = orgFor(ctx, a.organization);
+			const { checkAutomation } = await import("../automation-check");
+			return checkAutomation(
+				await getAutomation(await brandIds(org.id), a.automation as string),
+			);
+		},
+	},
+	{
+		name: "get_automation_stats",
+		title: "An automation's numbers, step by step",
+		description:
+			"For each step (by id, with its path and type): entered (who reached it), waiting (there now), went_on (on a branching step, its yes side), went_no (its no side), left and why (goal, unsubscribed, failed, exited, canceled, deleted), and skipped (no email: quiet mode or a pause). For steps that send: sent, delivered, opened, clicked, bounced, unsubscribed and revenue (purchases credited to that email, each currency apart). `runs`: started, active, finished, left and goal for the whole automation. from and to (days, YYYY-MM-DD, both included): who reached each step in those days and what they did since; waiting is always everyone there now. counted_since: steps aren't counted before then. Opens and clicks go back emails_kept_days days.",
+		input: {
+			organization,
+			automation: z.string(),
+			from: z.string().optional(),
+			to: z.string().optional(),
+		},
+		readOnly: true,
+		run: async (a, ctx) => {
+			const org = orgFor(ctx, a.organization);
+			const { automationStats } = await import("../automation-stats");
+			return automationStats(
+				await getAutomation(await brandIds(org.id), a.automation as string),
+				{ from: a.from as string | undefined, to: a.to as string | undefined },
+			);
+		},
+	},
+	{
+		name: "list_automation_people",
+		title: "The people behind an automation's number",
+		description:
+			"Who a number of get_automation_stats counts, latest first, 50 at a time: `step` (a step's id; leave it out for the whole automation) and `of`: entered (or started), waiting, went_on (or finished), went_no, left, dropped (left without reaching the goal), skipped, goal, unsubscribed, failed, exited, canceled, deleted; for a step that sends: sent, delivered, opened, clicked, bounced, opted_out (unsubscribed from that email), bought. Each has their run_id (get_automation_run shows their path), contact and when they got there. Page with `before` (the `next` of the last page).",
+		input: {
+			organization,
+			automation: z.string(),
+			step: z.string().optional(),
+			of: z.enum(PEOPLE),
+			from: z.string().optional(),
+			to: z.string().optional(),
+			before: z.string().optional(),
+		},
+		readOnly: true,
+		run: async (a, ctx) => {
+			const org = orgFor(ctx, a.organization);
+			const { automationPeople } = await import("../automation-stats");
+			return automationPeople(
+				await getAutomation(await brandIds(org.id), a.automation as string),
+				{
+					step: a.step as string | undefined,
+					of: a.of as (typeof PEOPLE)[number],
+					from: a.from as string | undefined,
+					to: a.to as string | undefined,
+					before: a.before as string | undefined,
+				},
+			);
+		},
+	},
+	{
+		name: "get_automation_run",
+		title: "One person's path through an automation",
+		description:
+			"A run step by step: each step the person reached with when they got there, when they left and how (on, no, goal, unsubscribed, failed, exited, canceled), and the email it sent with its opens and clicks. partial: their first steps came before Mailroom kept them.",
+		input: { organization, automation: z.string(), run: z.string() },
+		readOnly: true,
+		run: async (a, ctx) => {
+			const org = orgFor(ctx, a.organization);
+			const { runPath } = await import("../automation-stats");
+			return runPath(
+				await getAutomation(await brandIds(org.id), a.automation as string),
+				a.run as string,
+			);
 		},
 	},
 	{

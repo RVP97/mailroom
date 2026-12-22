@@ -1,6 +1,17 @@
 import { and, asc, desc, eq, inArray, isNull, lt, lte, or, sql } from "drizzle-orm";
 import { z } from "zod";
+import { STEP_ID, settleIds, withIds } from "../lib/automation-steps";
 import { fill, htmlToText } from "../lib/template-fill";
+import { openedAt, wasOpened } from "./automation-opens";
+import {
+	deleteRuns,
+	endStatements,
+	nextSeq,
+	openVisits,
+	startStatements,
+	Trail,
+	type Visit,
+} from "./automation-visits";
 import { htmlFor } from "./block-conditions";
 import { orgOf } from "./brands";
 import { type EventSource, storeEvent } from "./contact-events";
@@ -9,13 +20,12 @@ import {
 	type Contact,
 	contactValues,
 	getContact,
-	listSegmentOf,
 	segmentOf,
 	upsertContact,
 } from "./contacts";
-import { db, raw, schema } from "./db";
+import { batch, db, raw, schema } from "./db";
 import { retrying } from "./db/retry";
-import type { AutomationStep, AutomationTrigger } from "./db/schema";
+import type { AutomationDraft, AutomationStep, AutomationTrigger, VisitOutcome } from "./db/schema";
 import { ApiError, notFound, validation } from "./errors";
 import { createEmails, parseSend } from "./send";
 import { getTemplate, variableValues } from "./templates";
@@ -88,6 +98,11 @@ const trigger = z.discriminatedUnion("type", [
 	}),
 ]);
 
+/** Its own id, kept from one version to the next. Left out, the step at its place keeps its own. */
+const stepId = {
+	id: z.string().regex(STEP_ID, "id: letters, numbers, _ and - (up to 40)").optional(),
+};
+
 /** Steps in all, counting each condition's "no" steps, and how deep conditions may nest. */
 const MAX_STEPS = 40;
 const MAX_DEPTH = 4;
@@ -99,6 +114,7 @@ type Branching =
 type StepIn = z.input<typeof leaf> | (Branching & { no?: StepIn[] | null });
 /** Waits for an event; on time out, the "no" steps. */
 const waitEventStep = z.object({
+	...stepId,
 	type: z.literal("wait_event"),
 	event: z.string().regex(EVENT_NAME, "event: letters, numbers, _ . : and - (up to 100)"),
 	minutes: z.number().int().min(1).max(MAX_WAIT_MINUTES).optional(),
@@ -110,10 +126,12 @@ const waitEventStep = z.object({
 	days: z.number().min(0).max(90).optional(),
 });
 const splitStep = z.object({
+	...stepId,
 	type: z.literal("split"),
 	percent: z.number().int().min(1).max(99),
 });
 const conditionStep = z.object({
+	...stepId,
 	type: z.literal("condition"),
 	segment_id: z.string().nullish(),
 	property: z.string().nullish(),
@@ -131,6 +149,7 @@ const conditionStep = z.object({
 
 const leaf = z.discriminatedUnion("type", [
 	z.object({
+		...stepId,
 		type: z.literal("wait"),
 		minutes: z.number().int().min(1).max(MAX_WAIT_MINUTES).optional(),
 		hours: z
@@ -141,6 +160,7 @@ const leaf = z.discriminatedUnion("type", [
 		days: z.number().min(0).max(90).optional(),
 	}),
 	z.object({
+		...stepId,
 		type: z.literal("send"),
 		template_id: z.string().min(1),
 		from: z.string().trim().max(320).nullish(),
@@ -148,36 +168,43 @@ const leaf = z.discriminatedUnion("type", [
 		variables: z.record(z.string(), z.union([z.string(), z.number()])).optional(),
 	}),
 	z.object({
+		...stepId,
 		type: z.literal("segment"),
 		action: z.enum(["add", "remove"]),
 		segment_id: z.string().min(1),
 	}),
 	z.object({
+		...stepId,
 		type: z.literal("property"),
 		key: z.string().trim().min(1, "pick a property").max(100),
 		value: z.union([z.string().max(2000), z.number()]),
 	}),
 	z.object({
+		...stepId,
 		type: z.literal("notify"),
 		to: z.array(z.string().trim().email()).min(1).max(10),
 		message: z.string().trim().min(1).max(2000),
 	}),
 	z.object({
+		...stepId,
 		type: z.literal("conversation"),
 		action: z.enum(["tag", "priority", "assign", "resolve"]),
 		value: z.string().trim().max(100).nullish(),
 	}),
 	z.object({
+		...stepId,
 		type: z.literal("topic"),
 		topic_id: z.string().min(1, "pick a topic"),
 		value: z.enum(["opt_in", "opt_out"]),
 	}),
 	z.object({
+		...stepId,
 		type: z.literal("newsletter"),
 		newsletter_id: z.string().min(1),
 		action: z.enum(["subscribe", "remove"]),
 	}),
 	z.object({
+		...stepId,
 		type: z.literal("webhook"),
 		url: z
 			.string()
@@ -193,12 +220,14 @@ const leaf = z.discriminatedUnion("type", [
 		body: z.string().max(16_000).nullish(),
 	}),
 	z.object({
+		...stepId,
 		type: z.literal("email"),
 		from: z.string().trim().min(3).max(320),
 		subject: z.string().trim().min(1).max(998),
 		body: z.string().trim().min(1).max(20_000),
 	}),
 	z.object({
+		...stepId,
 		type: z.literal("score"),
 		key: z.string().trim().min(1, "pick a property").max(100),
 		add: z.number().min(-1_000_000).max(1_000_000),
@@ -212,6 +241,11 @@ const step: z.ZodType<StepIn> = z.lazy(() =>
 		waitEventStep.extend({ no: z.array(step).nullish() }),
 		splitStep.extend({ no: z.array(step).nullish() }),
 	]),
+);
+
+const TRIGGER_TYPES = trigger.options.map((o) => o.shape.type.value);
+const STEP_TYPES = [...leaf.options, conditionStep, waitEventStep, splitStep].map(
+	(o) => o.shape.type.value,
 );
 
 export const automationInput = z.object({
@@ -251,8 +285,12 @@ function normalizeAll(list: StepIn[], depth = 0): AutomationStep[] {
 	return out;
 }
 
-/** A step as stored: waits in minutes. */
+/** A step as stored: waits in minutes, with its id. */
 function normalize(s: StepIn, depth: number): AutomationStep {
+	return { ...(s.id ? { id: s.id } : {}), ...normalizeDo(s, depth) };
+}
+
+function normalizeDo(s: StepIn, depth: number): AutomationStep {
 	if (s.type === "wait") {
 		const minutes = minutesOf(s);
 		if (minutes < 1) throw validation("A wait step needs minutes, hours or days");
@@ -336,54 +374,27 @@ export const automationView = (x: Automation) => ({
 	name: x.name,
 	status: x.status,
 	trigger: x.trigger,
-	steps: x.steps,
+	steps: withIds(x.steps),
 	reentry: x.reentry,
 	goal_event: x.goal_event ?? null,
+	/** Changes not published yet: contacts still get the trigger and steps above. */
+	draft: x.draft ? { ...x.draft, updated_at: x.draft_at } : null,
 	created_at: x.created_at,
 	updated_at: x.updated_at,
 });
 
-/** What an active automation needs: its segments are the brand's and its templates published. */
-async function check(brand: string, t: AutomationTrigger, steps: AutomationStep[]) {
-	await checkTrigger(brand, t);
-	const org = await orgOf(brand);
-	for (const [s, at] of eachStep(steps)) {
-		const i = at.join(".no.");
-		if (s.type === "send") {
-			const tpl = await getTemplate(org, s.template_id).catch(() => {
-				throw validation(`steps[${i}].template_id: no template ${s.template_id}`);
-			});
-			if (!tpl.published)
-				throw validation(`steps[${i}]: the template ${tpl.name} isn't published yet`);
-			if (!s.from && !tpl.published.from)
-				throw validation(`steps[${i}]: give a from (the template has no default From)`);
-		}
-		if (s.type === "condition" && s.segment_id) await segmentOf(brand, s.segment_id);
-		if (s.type === "condition" && s.survey_id)
-			await owned(schema.surveys, brand, s.survey_id, `steps[${i}].survey_id`);
-		if (s.type === "segment" && s.segment_id) await listSegmentOf(brand, s.segment_id);
-		if (s.type === "topic")
-			await owned(schema.topics, brand, s.topic_id, `steps[${i}].topic_id`);
-		if (s.type === "notify") {
-			const team = await teamAddresses(brand, s.to);
-			const outside = s.to.filter((t) => !team.includes(t));
-			if (outside.length)
-				throw validation(`steps[${i}].to: ${outside.join(", ")} isn't on your team`);
-		}
-		if (s.type === "newsletter")
-			await owned(schema.newsletters, brand, s.newsletter_id, `steps[${i}].newsletter_id`);
-		if (s.type === "email") {
-			const { domainFor, orgContext } = await import("./org");
-			const { bareAddress } = await import("./aws/mime");
-			const d = domainFor(await orgContext(brand), bareAddress(s.from));
-			if (!d?.verified)
-				throw validation(
-					`steps[${i}].from: send from one of this brand's verified domains`,
-				);
-		}
-	}
-	if (!steps.length) throw validation("Add a step before turning it on");
+/** Refuses to turn on what can't work: the first thing wrong with it (src/server/automation-check.ts). */
+async function check(brand: string, v: Checked) {
+	const { problemsIn } = await import("./automation-check");
+	const wrong = (await problemsIn(brand, v)).find((p) => p.level === "error");
+	if (wrong)
+		throw validation(
+			wrong.path ? `steps[${wrong.path.join(".no.")}]: ${wrong.message}` : wrong.message,
+		);
 }
+
+/** What's checked before it's turned on. */
+export type Checked = Pick<Automation, "trigger" | "steps" | "goal_event">;
 
 /** Refuses an id that isn't one of the brand's rows of `table`. */
 async function owned(
@@ -405,7 +416,7 @@ async function owned(
 	if (!row) throw validation(`${field}: no such one in this brand`);
 }
 
-async function checkTrigger(brand: string, t: AutomationTrigger) {
+export async function checkTrigger(brand: string, t: AutomationTrigger) {
 	if ((t.type === "contact.created" || t.type === "segment.joined") && t.segment_id)
 		await segmentOf(brand, t.segment_id);
 	if ((t.type === "email.opened" || t.type === "email.clicked") && t.broadcast_id) {
@@ -451,10 +462,12 @@ export async function getAutomation(brands: string | string[], id: string) {
 
 export async function createAutomation(brand: string, raw: unknown, now = Date.now()) {
 	const v = automationInput.parse(raw);
-	const steps = normalizeAll(v.steps);
+	const steps = settleIds(normalizeAll(v.steps));
 	const status = v.status ?? "draft";
-	if (status === "active") await check(brand, v.trigger as AutomationTrigger, steps);
-	else await checkTrigger(brand, v.trigger as AutomationTrigger);
+	const trigger = v.trigger as AutomationTrigger;
+	await checkTrigger(brand, trigger);
+	if (status === "active")
+		await check(brand, { trigger, steps, goal_event: v.goal_event || null });
 	const [row] = await db
 		.insert(a)
 		.values({
@@ -462,7 +475,7 @@ export async function createAutomation(brand: string, raw: unknown, now = Date.n
 			organization_id: brand,
 			name: v.name,
 			status,
-			trigger: v.trigger as AutomationTrigger,
+			trigger,
 			steps,
 			reentry: v.reentry ?? false,
 			goal_event: v.goal_event || null,
@@ -473,7 +486,10 @@ export async function createAutomation(brand: string, raw: unknown, now = Date.n
 	return row as Automation;
 }
 
-/** A copy with the same trigger and steps, as a draft nobody has gone through yet. */
+/**
+ * A copy with the same trigger and steps (and changes not published yet), as a draft nobody has
+ * gone through.
+ */
 export async function duplicateAutomation(brands: string | string[], id: string, now = Date.now()) {
 	const x = await getAutomation(brands, id);
 	const [row] = await db
@@ -483,6 +499,10 @@ export async function duplicateAutomation(brands: string | string[], id: string,
 			id: crypto.randomUUID(),
 			name: `${x.name} (copy)`.slice(0, 200),
 			status: "draft",
+			steps: withIds(x.steps),
+			draft: x.draft ? { ...x.draft, name: `${x.draft.name} (copy)`.slice(0, 200) } : null,
+			draft_at: x.draft ? iso(now) : null,
+			counted_since: null,
 			created_at: iso(now),
 			updated_at: iso(now),
 		})
@@ -490,43 +510,231 @@ export async function duplicateAutomation(brands: string | string[], id: string,
 	return row as Automation;
 }
 
-/** Changes it; runs under way go on with the new steps from where they are. */
-export async function updateAutomation(brand: string, id: string, raw: unknown, now = Date.now()) {
+/** A change to an automation: any of its fields, and the version it was made on. */
+export const automationUpdate = automationInput.partial().extend({
+	if_updated_at: z
+		.string()
+		.max(40)
+		.nullish()
+		.describe(
+			"The `updated_at` you last read: if someone changed it since, it's refused with 409 `edit_conflict`.",
+		),
+});
+
+/** The version after `was`: always a later one, so a save on an older version is noticed. */
+const nextVersion = (was: string, now: number) => iso(Math.max(now, Date.parse(was) + 1));
+
+/** Someone saved since the version it was edited from: what they left, if it says the same. */
+async function clash(x: Automation, fields: Partial<Automation>) {
+	const { sameOr } = await import("./edit-conflicts");
+	return sameOr(
+		await orgOf(x.organization_id),
+		{ type: "automation", id: x.id },
+		await getAutomation(x.organization_id, x.id),
+		fields,
+	);
+}
+
+/** Whether anyone is part-way through it. */
+const busy = async (id: string) =>
+	!!(await db
+		.select({ id: r.id })
+		.from(r)
+		.where(and(eq(r.automation_id, id), eq(r.status, "active")))
+		.limit(1)
+		.get());
+
+/**
+ * Changes it, at once: runs under way go on with the new steps from where they are. With
+ * `publish`, the changes kept apart (saveDraft) are these, so they're done with.
+ */
+export async function updateAutomation(
+	brand: string,
+	id: string,
+	raw: unknown,
+	now = Date.now(),
+	o: { publish?: boolean } = {},
+) {
 	const x = await getAutomation(brand, id);
-	const v = automationInput.partial().parse(raw ?? {});
+	const { if_updated_at: base, ...v } = automationUpdate.parse(raw ?? {});
 	const t = (v.trigger as AutomationTrigger | undefined) ?? x.trigger;
-	const steps = v.steps ? normalizeAll(v.steps) : x.steps;
+	const steps = v.steps ? settleIds(normalizeAll(v.steps), x.steps) : x.steps;
 	const status = v.status ?? x.status;
-	if (status === "active") await check(brand, t, steps);
+	const goal = v.goal_event === undefined ? x.goal_event : v.goal_event || null;
+	const fields = {
+		name: v.name ?? x.name,
+		status,
+		trigger: t,
+		steps,
+		reentry: v.reentry ?? x.reentry,
+		goal_event: goal,
+	};
+	if (base && base !== x.updated_at) return clash(x, fields);
+	if (status === "active") await check(brand, { trigger: t, steps, goal_event: goal });
 	// Runs under way keep their place by step number: steps may be changed and added, but not
 	// removed or moved while someone is part-way through (they'd land on another step).
-	if (v.steps && !sameShape(x.steps, steps)) {
-		const under = await db
-			.select({ id: r.id })
-			.from(r)
-			.where(and(eq(r.automation_id, id), eq(r.status, "active")))
-			.get();
-		if (under)
-			throw new ApiError(
-				409,
-				"runs_under_way",
-				"Contacts are part-way through this automation: you can change steps and add new ones at the end, but removing or reordering steps would move them to the wrong step. Duplicate it to make a new version, or cancel their runs first.",
-			);
-	}
+	if (v.steps && !sameShape(withIds(x.steps), steps) && (await busy(id)))
+		throw new ApiError(
+			409,
+			"runs_under_way",
+			"Contacts are part-way through this automation: you can change steps and add new ones at the end, but removing or reordering steps would move them to the wrong step. Duplicate it to make a new version, or cancel their runs first.",
+		);
 	const [row] = await db
 		.update(a)
 		.set({
-			name: v.name ?? x.name,
-			status,
-			trigger: t,
-			steps,
-			reentry: v.reentry ?? x.reentry,
-			goal_event: v.goal_event === undefined ? x.goal_event : v.goal_event || null,
-			updated_at: iso(now),
+			...fields,
+			...(o.publish ? { draft: null, draft_at: null } : {}),
+			updated_at: nextVersion(x.updated_at, now),
 		})
-		.where(eq(a.id, id))
+		.where(and(eq(a.id, id), base ? eq(a.updated_at, base) : undefined))
 		.returning();
 	// Paused: runs under way wait where they are; on again, they go on.
+	return (row as Automation | undefined) ?? clash(x, fields);
+}
+
+/** Turns it on or off as it is: not an edit, so whoever is editing it goes on. */
+export async function setAutomationStatus(
+	brand: string,
+	id: string,
+	status: "active" | "paused",
+): Promise<Automation> {
+	const x = await getAutomation(brand, id);
+	if (status === "active") await check(brand, x);
+	const [row] = await db.update(a).set({ status }).where(eq(a.id, id)).returning();
+	if (!row) throw notFound("Automation");
+	return row;
+}
+
+/** Changes as the page's form sends them: each step has its kind, but may be half written. */
+const halfStep: z.ZodType<{ type: string; no?: unknown[] | null }> = z.lazy(() =>
+	z.looseObject({
+		id: stepId.id,
+		type: z.enum(STEP_TYPES),
+		no: z.array(halfStep).max(MAX_STEPS).nullish(),
+	}),
+);
+const draftInput = z.object({
+	name: z.string().max(200),
+	trigger: z.looseObject({ type: z.enum(TRIGGER_TYPES) }),
+	steps: z.array(halfStep).max(MAX_STEPS),
+	reentry: z.boolean(),
+	goal_event: z.string().max(100).nullish(),
+});
+const MAX_DRAFT = 500_000;
+
+/** The same whatever order its keys are in, and whether a missing one is null or left out. */
+const canonical = (x: unknown): string =>
+	JSON.stringify(x, (_, y) =>
+		y && typeof y === "object" && !Array.isArray(y)
+			? Object.fromEntries(
+					Object.entries(y)
+						.filter(([, z]) => z !== null && z !== undefined)
+						.sort(([p], [q]) => (p < q ? -1 : 1)),
+				)
+			: y,
+	);
+
+/** The changes as an automation has them, or null while something in them is missing. */
+async function finished(x: Automation, d: z.output<typeof draftInput>) {
+	const v = automationInput.safeParse(d);
+	if (!v.success) return null;
+	try {
+		await checkTrigger(x.organization_id, v.data.trigger as AutomationTrigger);
+		return {
+			name: v.data.name,
+			trigger: v.data.trigger as AutomationTrigger,
+			steps: settleIds(normalizeAll(v.data.steps), x.steps),
+			reentry: v.data.reentry ?? false,
+			goal_event: v.data.goal_event || null,
+		};
+	} catch (error) {
+		if (error instanceof ApiError) return null;
+		throw error;
+	}
+}
+
+/**
+ * Keeps changes while someone makes them. What's on (or paused, with people waiting in it) isn't
+ * touched: they're kept apart (`draft`) until updateAutomation publishes them. One nobody is going
+ * through (a draft) is changed itself, once what's written is whole.
+ */
+export async function saveDraft(
+	brand: string,
+	id: string,
+	raw: unknown,
+	seen?: string | null,
+	now = Date.now(),
+) {
+	const x = await getAutomation(brand, id);
+	const d = draftInput.parse(raw);
+	if (JSON.stringify(d).length > MAX_DRAFT) throw validation("These changes are too big to keep");
+	const whole = await finished(x, d);
+	const live = {
+		name: x.name,
+		trigger: x.trigger,
+		steps: withIds(x.steps),
+		reentry: x.reentry,
+		goal_event: x.goal_event,
+	};
+	const kept = { draft: { ...d, goal_event: d.goal_event ?? null } as AutomationDraft };
+	const fields: Partial<Automation> =
+		whole && x.status === "draft" && (sameShape(live.steps, whole.steps) || !(await busy(id)))
+			? { ...whole, draft: null }
+			: whole && canonical(whole) === canonical(live)
+				? { draft: null }
+				: kept;
+	if (seen && seen !== x.updated_at) return clash(x, fields);
+	const at = nextVersion(x.updated_at, now);
+	const [row] = await db
+		.update(a)
+		.set({ ...fields, draft_at: fields.draft ? at : null, updated_at: at })
+		// While nobody turned it on: a draft's own save would change what's now going out.
+		.where(and(eq(a.id, id), eq(a.status, x.status), seen ? eq(a.updated_at, seen) : undefined))
+		.returning();
+	return (row as Automation | undefined) ?? clash(x, fields);
+}
+
+/** The MCP's save: live at once, kept apart as a draft, or what to do with the draft. */
+export async function changeAutomation(
+	x: Automation,
+	fields: Record<string, unknown>,
+	o: { asDraft?: unknown; draft?: unknown },
+	now = Date.now(),
+) {
+	const [brand, id] = [x.organization_id, x.id];
+	if (o.draft === "discard") return discardDraft(brand, id, now);
+	if (o.draft === "publish") {
+		if (!x.draft) throw validation("draft: it has no unpublished changes");
+		return updateAutomation(brand, id, { ...x.draft, ...fields }, now, { publish: true });
+	}
+	if (!o.asDraft) return updateAutomation(brand, id, fields, now);
+	if (fields.status) throw validation("status: a draft isn't turned on; publish it first");
+	const { if_updated_at: seen, ...v } = automationUpdate.parse(fields);
+	const was = x.draft ?? { ...x, steps: withIds(x.steps) };
+	return saveDraft(
+		brand,
+		id,
+		{
+			name: v.name ?? was.name,
+			trigger: v.trigger ?? was.trigger,
+			// Whole steps only: a half-written one is for whoever is typing it.
+			steps: v.steps ? settleIds(normalizeAll(v.steps), was.steps) : was.steps,
+			reentry: v.reentry ?? was.reentry,
+			goal_event: v.goal_event === undefined ? was.goal_event : v.goal_event,
+		},
+		seen,
+		now,
+	);
+}
+
+/** Drops the changes not published: it's edited from what's running again. */
+export async function discardDraft(brand: string, id: string, now = Date.now()) {
+	const x = await getAutomation(brand, id);
+	const [row] = await db
+		.update(a)
+		.set({ draft: null, draft_at: null, updated_at: nextVersion(x.updated_at, now) })
+		.where(eq(a.id, id))
+		.returning();
 	return row as Automation;
 }
 
@@ -538,6 +746,8 @@ export function sameShape(before: AutomationStep[], after: AutomationStep[]): bo
 	return before.every((s, i) => {
 		const t = after[i];
 		if (!t || t.type !== s.type) return false;
+		// Another step of the same kind in its place (one was moved, or taken out and replaced).
+		if (s.id && t.id && s.id !== t.id) return false;
 		if (branches(s) && branches(t)) return sameShape(s.no ?? [], t.no ?? []);
 		return true;
 	});
@@ -545,7 +755,9 @@ export function sameShape(before: AutomationStep[], after: AutomationStep[]): bo
 
 export async function deleteAutomation(brand: string, id: string) {
 	const x = await getAutomation(brand, id);
-	await db.delete(r).where(eq(r.automation_id, id));
+	// Off first: nobody starts it while its runs go.
+	await db.update(a).set({ status: "paused" }).where(eq(a.id, id));
+	await deleteRuns(id);
 	await db.delete(a).where(eq(a.id, id));
 	return x;
 }
@@ -575,19 +787,27 @@ async function start(
 	const once = !(x.reentry && REENTERS.has(x.trigger.type));
 	// One statement: the check and the insert can't be split by a second trigger for the same
 	// contact at the same moment (a contact added to a segment while it's created, an event sent twice).
-	const res = await raw(
+	const id = crypto.randomUUID();
+	const insert = raw(
 		`INSERT INTO automation_runs (id, automation_id, organization_id, contact_id, step, status, next_at, data, created_at, updated_at)
 		SELECT ?1, ?2, ?3, ?4, 0, 'active', ?5, ?6, ?5, ?5
 		WHERE ?7 = 0 OR NOT EXISTS (SELECT 1 FROM automation_runs WHERE automation_id = ?2 AND contact_id = ?4)`,
-		crypto.randomUUID(),
+		id,
 		x.id,
 		x.organization_id,
 		contactId,
 		iso(now),
 		data === null ? null : JSON.stringify(data),
 		once ? 1 : 0,
-	).run();
-	return (res.meta?.changes ?? 0) > 0;
+	);
+	return begin(x, id, insert, now);
+}
+
+/** Starts the run `insert` makes (if it makes one), at the first step. Whether it did. */
+async function begin(x: Automation, id: string, insert: D1PreparedStatement, now: number) {
+	const run = { id, automation_id: x.id, created_at: iso(now) };
+	const [res] = await batch([insert, ...startStatements(run, withIds(x.steps)[0])]);
+	return (res?.meta?.changes ?? 0) > 0;
 }
 
 const active = (brand: string) =>
@@ -921,19 +1141,20 @@ async function startOnce(
 	data: Record<string, unknown>,
 	now: number,
 ) {
-	const res = await raw(
+	const id = crypto.randomUUID();
+	const insert = raw(
 		`INSERT INTO automation_runs (id, automation_id, organization_id, contact_id, step, status, next_at, data, created_at, updated_at)
 		SELECT ?1, ?2, ?3, ?4, 0, 'active', ?5, ?6, ?5, ?5
 		WHERE NOT EXISTS (SELECT 1 FROM automation_runs WHERE automation_id = ?2 AND contact_id = ?4 AND (?7 IS NULL OR created_at >= ?7))`,
-		crypto.randomUUID(),
+		id,
 		x.id,
 		x.organization_id,
 		contactId,
 		iso(now),
 		JSON.stringify(data),
 		withinDays === null ? null : iso(now - withinDays * 86_400_000),
-	).run();
-	return (res.meta?.changes ?? 0) > 0;
+	);
+	return begin(x, id, insert, now);
 }
 
 /**
@@ -957,31 +1178,50 @@ async function eventArrived(brand: string, contactId: string, event: string, now
 		.from(a)
 		.where(and(eq(a.organization_id, brand), eq(a.goal_event, event)));
 	if (!goals.length) return;
-	const ids = goals.map((g) => g.id);
+	// Named by a query, not a list: however many automations share the goal, it's one parameter.
+	const theirs = db
+		.select({ id: a.id })
+		.from(a)
+		.where(and(eq(a.organization_id, brand), eq(a.goal_event, event)));
 	// Within 30 days of starting: a run that finished counts too.
 	await db
 		.update(r)
 		.set({ converted_at: iso(now) })
 		.where(
 			and(
-				inArray(r.automation_id, ids),
+				inArray(r.automation_id, theirs),
 				eq(r.contact_id, contactId),
 				isNull(r.converted_at),
 				sql`${r.created_at} >= ${iso(now - 30 * 86_400_000)}`,
 			),
 		);
-	await db
-		.update(r)
-		.set({
-			status: "done",
-			next_at: null,
-			waiting_for: null,
-			waiting_since: null,
-			locked_until: null,
-			updated_at: iso(now),
-		})
+	const under = await db
+		.select({ id: r.id, automation_id: r.automation_id, created_at: r.created_at })
+		.from(r)
 		.where(
-			and(inArray(r.automation_id, ids), eq(r.contact_id, contactId), eq(r.status, "active")),
+			and(
+				inArray(r.automation_id, theirs),
+				eq(r.contact_id, contactId),
+				eq(r.status, "active"),
+			),
+		);
+	// Each only while it's under way, so doing it again after a lost answer changes nothing.
+	for (const run of under)
+		await retrying(() =>
+			batch([
+				...endStatements(run, "goal", iso(now)),
+				db
+					.update(r)
+					.set({
+						status: "done",
+						next_at: null,
+						waiting_for: null,
+						waiting_since: null,
+						locked_until: null,
+						updated_at: iso(now),
+					})
+					.where(and(eq(r.id, run.id), eq(r.status, "active"))),
+			]),
 		);
 }
 
@@ -1105,7 +1345,7 @@ async function sendStep(
 	x: Automation,
 	run: AutomationRun,
 	contact: Contact,
-	s: Extract<AutomationStep, { type: "send" }>,
+	s: Extract<AutomationStep, { type: "send" }> & { id: string },
 ) {
 	const org = await orgOf(x.organization_id);
 	const t = await getTemplate(org, s.template_id);
@@ -1138,6 +1378,7 @@ async function sendStep(
 	const { kickDispatcher } = await import("./dispatcher");
 	const [res] = await createEmails(x.organization_id, [input], {
 		source: "automation",
+		automation: { id: x.id, step: s.id },
 		queue: true,
 		kick: kickDispatcher,
 	});
@@ -1172,11 +1413,11 @@ async function holds(
 	if (s.engaged) {
 		if (!run.last_email_id) return false;
 		const e = await db
-			.select({ opened: schema.emails.opened_at, clicked: schema.emails.clicked_at })
+			.select({ opened: openedAt, clicked: schema.emails.clicked_at })
 			.from(schema.emails)
 			.where(eq(schema.emails.id, run.last_email_id))
 			.get();
-		if (!(s.engaged === "clicked" ? e?.clicked : e?.opened || e?.clicked)) return false;
+		if (!(s.engaged === "clicked" ? e?.clicked : wasOpened(e))) return false;
 	}
 	if (s.poll_broadcast_id || s.poll_id) {
 		const vote = await db
@@ -1229,12 +1470,13 @@ async function holds(
 }
 
 /** The steps a run's place is in (a condition's "no" steps, or the top level). */
-export function stepsAt(steps: AutomationStep[], path: number[]): AutomationStep[] | null {
+export function stepsAt<T extends AutomationStep>(steps: T[], path: number[]): T[] | null {
 	let list = steps;
 	for (const i of path.slice(0, -1)) {
 		const s = list[i];
 		if (!branches(s) || !s.no) return null;
-		list = s.no;
+		// The "no" steps are the same kind as the list they're in (with their ids, or as stored).
+		list = s.no as T[];
 	}
 	return list;
 }
@@ -1638,7 +1880,7 @@ async function emailStep(
 	x: Automation,
 	run: AutomationRun,
 	contact: Contact,
-	s: Extract<AutomationStep, { type: "email" }>,
+	s: Extract<AutomationStep, { type: "email" }> & { id: string },
 ) {
 	const values = await runValues(x, run, contact);
 	const text = fill(s.body, values);
@@ -1658,6 +1900,7 @@ async function emailStep(
 	const { kickDispatcher } = await import("./dispatcher");
 	const [res] = await createEmails(x.organization_id, [input], {
 		source: "automation",
+		automation: { id: x.id, step: s.id },
 		queue: true,
 		kick: kickDispatcher,
 	});
@@ -1703,7 +1946,11 @@ async function quietNow(x: Automation, contact: Contact, now: number) {
 }
 
 /** Moves one run on: steps until a wait or the end. */
-async function advance(x: Automation, run: AutomationRun, now: number) {
+async function advance(x: Automation, run: AutomationRun, at: Visit | null, now: number) {
+	const steps = withIds(x.steps);
+	const trail = new Trail(run, at, iso(now), at ? 0 : await nextSeq(run.id));
+	/** How the run ended, if it did. */
+	let end: VisitOutcome | null = null;
 	const set: Partial<AutomationRun> = { locked_until: null, updated_at: iso(now) };
 	// Where it got to, kept even when a later step fails (its emails sent are recorded).
 	let path = run.path?.length ? [...run.path] : [run.step];
@@ -1727,18 +1974,23 @@ async function advance(x: Automation, run: AutomationRun, now: number) {
 		if (!contact) {
 			status = "exited";
 			error = "The contact was deleted";
+			end = "deleted";
+			trail.leave(end);
 		}
 		const next = () => {
 			path = [...path.slice(0, -1), (path.at(-1) ?? 0) + 1];
 		};
 		for (let n = 0; status === "active" && n < STEPS_PER_GO; n++) {
 			// The end of any list of steps (the "no" steps too) is the end of the run.
-			const s = stepsAt(x.steps, path)?.[path.at(-1) ?? 0];
+			const s = stepsAt(steps, path)?.[path.at(-1) ?? 0];
 			if (!s) {
 				status = "done";
 				nextAt = null;
+				end = "on";
+				trail.leave(end);
 				break;
 			}
+			trail.at(s);
 			if (s.type === "wait") {
 				next();
 				nextAt = iso(now + s.minutes * 60_000);
@@ -1748,11 +2000,14 @@ async function advance(x: Automation, run: AutomationRun, now: number) {
 				if (contact?.unsubscribed) {
 					status = "exited";
 					error = "The contact unsubscribed";
+					end = "unsubscribed";
+					trail.leave(end);
 					break;
 				}
 				// Still this claim's (renewed): one that ran out was taken by another cron, which sends it.
 				if (!(await renewClaim(run, now))) return;
 				if (await quietNow(x, contact as Contact, now)) {
+					trail.leave("on");
 					next();
 					continue;
 				}
@@ -1762,6 +2017,7 @@ async function advance(x: Automation, run: AutomationRun, now: number) {
 					contact as Contact,
 					s,
 				);
+				trail.leave("on", lastEmail);
 				next();
 				continue;
 			}
@@ -1769,17 +2025,21 @@ async function advance(x: Automation, run: AutomationRun, now: number) {
 				if (contact?.unsubscribed) {
 					status = "exited";
 					error = "The contact unsubscribed";
+					end = "unsubscribed";
+					trail.leave(end);
 					break;
 				}
 				if (!(await renewClaim(run, now))) return;
 				// Quiet mode: someone with an urgent conversation or a low rating skips this email.
-				if (!(await quietNow(x, contact as Contact, now)))
-					lastEmail = await emailStep(x, run, contact as Contact, s);
+				const quiet = await quietNow(x, contact as Contact, now);
+				if (!quiet) lastEmail = await emailStep(x, run, contact as Contact, s);
+				trail.leave("on", quiet ? null : lastEmail);
 				next();
 				continue;
 			}
 			if (isAct(s)) {
 				await actStep(x, run, contact as Contact, s, now);
+				trail.leave("on");
 				next();
 				continue;
 			}
@@ -1808,13 +2068,24 @@ async function advance(x: Automation, run: AutomationRun, now: number) {
 				yes = !!did;
 			} else if (s.type === "split") yes = splitSide(run.id, path, s.percent);
 			else yes = await holds({ ...run, last_email_id: lastEmail }, contact as Contact, s);
-			if (yes) next();
-			else if (s.no?.length) path = [...path, 0];
-			else {
+			if (yes) {
+				trail.leave("on");
+				next();
+			} else if (s.no?.length) {
+				trail.leave("no");
+				path = [...path, 0];
+			} else {
 				status = "exited";
 				error = null;
+				end = "exited";
+				trail.leave(end);
 				break;
 			}
+		}
+		// It took its share of steps for one go: it's at the next one.
+		if (status === "active" && !trail.waiting) {
+			const s = stepsAt(steps, path)?.[path.at(-1) ?? 0];
+			if (s) trail.at(s);
 		}
 		Object.assign(set, {
 			step: path[0] ?? 0,
@@ -1828,6 +2099,8 @@ async function advance(x: Automation, run: AutomationRun, now: number) {
 		});
 	} catch (e) {
 		console.error("automations: run failed", run.id, e);
+		end = "failed";
+		trail.leave(end);
 		Object.assign(set, {
 			// The step it failed at, and the last email it did send: nothing is sent twice if it's
 			// looked at again.
@@ -1840,17 +2113,25 @@ async function advance(x: Automation, run: AutomationRun, now: number) {
 		});
 	}
 	// Only if it's still this claim's: a cancel in between stays canceled, and a run another
-	// cron took over (this one ran past its claim) isn't moved twice.
-	await db
-		.update(r)
-		.set(set)
-		.where(
-			and(
-				eq(r.id, run.id),
-				eq(r.status, "active"),
-				run.locked_until ? eq(r.locked_until, run.locked_until) : isNull(r.locked_until),
-			),
-		);
+	// cron took over (this one ran past its claim) isn't moved twice. Where it went is written with
+	// it, and doing it all again after a lost answer changes nothing: the claim is gone.
+	await retrying(() =>
+		batch([
+			...trail.statements(run.locked_until, end),
+			db
+				.update(r)
+				.set(set)
+				.where(
+					and(
+						eq(r.id, run.id),
+						eq(r.status, "active"),
+						run.locked_until
+							? eq(r.locked_until, run.locked_until)
+							: isNull(r.locked_until),
+					),
+				),
+		]),
+	);
 }
 
 /** The cron's turn: runs due move on. Returns how many. */
@@ -1861,22 +2142,35 @@ export async function runAutomations(now = Date.now()) {
 	const byId = new Map(
 		(await db.select().from(a).where(inArray(a.id, ids))).map((x) => [x.id, x]),
 	);
+	const at = await openVisits(runs.map((x) => x.id));
 	for (const run of runs) {
 		const x = byId.get(run.automation_id);
-		if (x) await advance(x, run, now);
+		if (x) await advance(x, run, at.get(run.id) ?? null, now);
 	}
 	return runs.length;
 }
 
 /** Ends a contact's runs under way (by hand). */
 export async function cancelRun(brand: string, runId: string, now = Date.now()) {
-	const [row] = await db
-		.update(r)
-		.set({ status: "canceled", next_at: null, updated_at: iso(now) })
+	const run = await db
+		.select()
+		.from(r)
 		.where(and(eq(r.id, runId), eq(r.organization_id, brand), eq(r.status, "active")))
-		.returning();
-	if (!row) throw new ApiError(409, "not_active", "This run isn't under way");
-	return row;
+		.get();
+	const ended = { status: "canceled", next_at: null, updated_at: iso(now) } as const;
+	const results = run
+		? await batch([
+				...endStatements(run, "canceled", iso(now)),
+				db
+					.update(r)
+					.set(ended)
+					.where(and(eq(r.id, runId), eq(r.status, "active")))
+					.returning({ id: r.id }),
+			])
+		: [];
+	if (!run || !results.at(-1)?.results.length)
+		throw new ApiError(409, "not_active", "This run isn't under way");
+	return { ...run, ...ended };
 }
 
 export interface DryRunStep {
@@ -1895,8 +2189,11 @@ export async function simulateAutomation(
 	automationId: string,
 	email: string,
 	now = Date.now(),
+	/** Through the changes not published yet, if it has any. */
+	draft = false,
 ) {
-	const x = await getAutomation(brands, automationId);
+	const live = await getAutomation(brands, automationId);
+	const x = draft && live.draft ? { ...live, ...live.draft } : live;
 	const cleanEmail = email.trim().toLowerCase();
 	if (!cleanEmail?.includes("@")) throw validation("email: enter a contact's email address");
 	const found = await db
@@ -2081,7 +2378,7 @@ export async function simulateAutomation(
 
 /** How many runs are in each state, and the latest ones with their contacts. */
 export async function automationRuns(id: string, limit = 50) {
-	const [counts, latest, here] = await Promise.all([
+	const [counts, latest, reached] = await Promise.all([
 		db
 			.select({ status: r.status, n: sql<number>`COUNT(*)` })
 			.from(r)
@@ -2111,26 +2408,17 @@ export async function automationRuns(id: string, limit = 50) {
 			.where(eq(r.automation_id, id))
 			.orderBy(desc(r.created_at))
 			.limit(limit),
-		// Where the runs under way are (the step each does next), for the canvas.
-		limit
-			? db
-					.select({ step: r.step, path: r.path, n: sql<number>`COUNT(*)` })
-					.from(r)
-					.where(and(eq(r.automation_id, id), eq(r.status, "active")))
-					.groupBy(r.step, r.path)
-			: Promise.resolve([]),
+		db
+			.select({ n: sql<number>`COUNT(*)` })
+			.from(r)
+			.where(and(eq(r.automation_id, id), sql`${r.converted_at} IS NOT NULL`))
+			.get(),
 	]);
 	const by: Record<string, number> = { active: 0, done: 0, exited: 0, failed: 0, canceled: 0 };
 	for (const c of counts) by[c.status] = Number(c.n);
-	const reached = await db
-		.select({ n: sql<number>`COUNT(*)` })
-		.from(r)
-		.where(and(eq(r.automation_id, id), sql`${r.converted_at} IS NOT NULL`))
-		.get();
 	by.converted = Number(reached?.n ?? 0);
 	return {
 		counts: by,
 		runs: latest,
-		here: here.map((h) => ({ path: h.path?.length ? h.path : [h.step], n: Number(h.n) })),
 	};
 }

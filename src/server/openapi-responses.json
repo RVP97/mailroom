@@ -312,10 +312,355 @@
 				},
 				"steps": {
 					"type": "array",
-					"items": { "$ref": "#/components/schemas/AutomationStep" }
+					"items": {
+						"anyOf": [
+							{
+								"type": "object",
+								"properties": {
+									"id": { "type": "string" },
+									"type": { "type": "string", "const": "condition" },
+									"segment_id": { "type": ["string", "null"] },
+									"property": { "type": ["string", "null"] },
+									"equals": {
+										"anyOf": [
+											{ "type": "number" },
+											{ "type": "string" },
+											{ "type": "null" }
+										]
+									},
+									"engaged": {
+										"type": ["string", "null"],
+										"enum": ["clicked", "opened", null]
+									},
+									"poll_broadcast_id": { "type": ["string", "null"] },
+									"poll_id": { "type": ["string", "null"] },
+									"poll_answer": { "type": ["number", "null"] },
+									"survey_id": { "type": ["string", "null"] },
+									"survey_answer": {
+										"type": ["string", "null"],
+										"enum": [
+											"any",
+											"at_least",
+											"at_most",
+											"choice",
+											"detractor",
+											"passive",
+											"promoter",
+											null
+										]
+									},
+									"survey_value": { "type": ["number", "null"] },
+									"no": {
+										"type": ["array", "null"],
+										"items": { "$ref": "#/components/schemas/AutomationStep" }
+									}
+								},
+								"required": ["id", "type"]
+							},
+							{
+								"type": "object",
+								"properties": {
+									"id": { "type": "string" },
+									"type": { "type": "string", "const": "conversation" },
+									"action": {
+										"type": "string",
+										"enum": ["assign", "priority", "resolve", "tag"]
+									},
+									"value": { "type": ["string", "null"] }
+								},
+								"required": ["id", "type", "action"]
+							},
+							{
+								"type": "object",
+								"properties": {
+									"id": { "type": "string" },
+									"type": { "type": "string", "const": "email" },
+									"from": { "type": "string" },
+									"subject": { "type": "string" },
+									"body": { "type": "string" }
+								},
+								"required": ["id", "type", "from", "subject", "body"]
+							},
+							{
+								"type": "object",
+								"properties": {
+									"id": { "type": "string" },
+									"type": { "type": "string", "const": "newsletter" },
+									"newsletter_id": { "type": "string" },
+									"action": { "type": "string", "enum": ["remove", "subscribe"] }
+								},
+								"required": ["id", "type", "newsletter_id", "action"]
+							},
+							{
+								"type": "object",
+								"properties": {
+									"id": { "type": "string" },
+									"type": { "type": "string", "const": "notify" },
+									"to": { "type": "array", "items": { "type": "string" } },
+									"message": { "type": "string" }
+								},
+								"required": ["id", "type", "to", "message"]
+							},
+							{
+								"type": "object",
+								"properties": {
+									"id": { "type": "string" },
+									"type": { "type": "string", "const": "property" },
+									"key": { "type": "string" },
+									"value": {
+										"anyOf": [{ "type": "number" }, { "type": "string" }]
+									}
+								},
+								"required": ["id", "type", "key", "value"]
+							},
+							{
+								"type": "object",
+								"properties": {
+									"id": { "type": "string" },
+									"type": { "type": "string", "const": "score" },
+									"key": { "type": "string" },
+									"add": { "type": "number" }
+								},
+								"required": ["id", "type", "key", "add"]
+							},
+							{
+								"type": "object",
+								"properties": {
+									"id": { "type": "string" },
+									"type": { "type": "string", "const": "segment" },
+									"action": { "type": "string", "enum": ["add", "remove"] },
+									"segment_id": { "type": "string" }
+								},
+								"required": ["id", "type", "action", "segment_id"]
+							},
+							{
+								"type": "object",
+								"properties": {
+									"id": { "type": "string" },
+									"type": { "type": "string", "const": "send" },
+									"template_id": { "type": "string" },
+									"from": { "type": ["string", "null"] },
+									"subject": { "type": ["string", "null"] },
+									"variables": {
+										"type": "object",
+										"additionalProperties": {
+											"anyOf": [{ "type": "number" }, { "type": "string" }]
+										}
+									}
+								},
+								"required": ["id", "type", "template_id"]
+							},
+							{
+								"type": "object",
+								"properties": {
+									"id": { "type": "string" },
+									"type": { "type": "string", "const": "split" },
+									"percent": { "type": "number" },
+									"no": {
+										"type": ["array", "null"],
+										"items": { "$ref": "#/components/schemas/AutomationStep" }
+									}
+								},
+								"required": ["id", "type", "percent"]
+							},
+							{
+								"type": "object",
+								"properties": {
+									"id": { "type": "string" },
+									"type": { "type": "string", "const": "topic" },
+									"topic_id": { "type": "string" },
+									"value": { "type": "string", "enum": ["opt_in", "opt_out"] }
+								},
+								"required": ["id", "type", "topic_id", "value"]
+							},
+							{
+								"type": "object",
+								"properties": {
+									"id": { "type": "string" },
+									"type": { "type": "string", "const": "wait" },
+									"minutes": { "type": "number" }
+								},
+								"required": ["id", "type", "minutes"]
+							},
+							{
+								"type": "object",
+								"properties": {
+									"id": { "type": "string" },
+									"type": { "type": "string", "const": "wait_event" },
+									"event": { "type": "string" },
+									"minutes": { "type": "number" },
+									"no": {
+										"type": ["array", "null"],
+										"items": { "$ref": "#/components/schemas/AutomationStep" }
+									}
+								},
+								"required": ["id", "type", "event", "minutes"]
+							},
+							{
+								"type": "object",
+								"properties": {
+									"id": { "type": "string" },
+									"type": { "type": "string", "const": "webhook" },
+									"url": { "type": "string" },
+									"method": { "type": "string", "enum": ["POST", "PUT"] },
+									"headers": {
+										"type": "object",
+										"additionalProperties": { "type": "string" }
+									},
+									"body": { "type": ["string", "null"] }
+								},
+								"required": ["id", "type", "url"]
+							}
+						]
+					}
 				},
 				"reentry": { "type": "boolean" },
 				"goal_event": { "type": ["string", "null"] },
+				"draft": {
+					"type": ["object", "null"],
+					"properties": {
+						"updated_at": { "type": ["string", "null"], "format": "date-time" },
+						"name": { "type": "string" },
+						"trigger": {
+							"anyOf": [
+								{
+									"type": "object",
+									"properties": {
+										"type": { "type": "string", "const": "contact.created" },
+										"segment_id": { "type": ["string", "null"] }
+									},
+									"required": ["type"]
+								},
+								{
+									"type": "object",
+									"properties": {
+										"type": {
+											"type": "string",
+											"const": "conversation.opened"
+										},
+										"inbox_id": { "type": ["string", "null"] },
+										"channel": {
+											"type": ["string", "null"],
+											"enum": ["chat", "email", null]
+										}
+									},
+									"required": ["type"]
+								},
+								{
+									"type": "object",
+									"properties": {
+										"type": { "type": "string", "const": "conversation.rated" },
+										"op": { "type": "string", "enum": ["at_least", "at_most"] },
+										"rating": { "type": "number" }
+									},
+									"required": ["type", "op", "rating"]
+								},
+								{
+									"type": "object",
+									"properties": {
+										"type": {
+											"type": "string",
+											"const": "conversation.resolved"
+										},
+										"inbox_id": { "type": ["string", "null"] }
+									},
+									"required": ["type"]
+								},
+								{
+									"type": "object",
+									"properties": {
+										"type": { "type": "string", "const": "date" },
+										"key": { "type": "string" },
+										"offset_days": { "type": "number" },
+										"yearly": { "type": "boolean" }
+									},
+									"required": ["type", "key", "offset_days", "yearly"]
+								},
+								{
+									"type": "object",
+									"properties": {
+										"type": { "type": "string", "const": "email.clicked" },
+										"broadcast_id": { "type": ["string", "null"] },
+										"link": { "type": ["string", "null"] }
+									},
+									"required": ["type"]
+								},
+								{
+									"type": "object",
+									"properties": {
+										"type": { "type": "string", "const": "email.opened" },
+										"broadcast_id": { "type": ["string", "null"] }
+									},
+									"required": ["type"]
+								},
+								{
+									"type": "object",
+									"properties": {
+										"type": { "type": "string", "const": "event" },
+										"event": { "type": "string" }
+									},
+									"required": ["type", "event"]
+								},
+								{
+									"type": "object",
+									"properties": {
+										"type": { "type": "string", "const": "form.submitted" },
+										"form_id": { "type": ["string", "null"] }
+									},
+									"required": ["type"]
+								},
+								{
+									"type": "object",
+									"properties": {
+										"type": { "type": "string", "const": "inactive" },
+										"days": { "type": "number" }
+									},
+									"required": ["type", "days"]
+								},
+								{
+									"type": "object",
+									"properties": {
+										"type": { "type": "string", "const": "property.changed" },
+										"key": { "type": "string" },
+										"equals": { "type": ["string", "null"] }
+									},
+									"required": ["type", "key"]
+								},
+								{
+									"type": "object",
+									"properties": {
+										"type": { "type": "string", "const": "segment.joined" },
+										"segment_id": { "type": "string" }
+									},
+									"required": ["type", "segment_id"]
+								},
+								{
+									"type": "object",
+									"properties": {
+										"type": { "type": "string", "const": "topic.changed" },
+										"topic_id": { "type": "string" },
+										"value": { "type": "string", "enum": ["opt_in", "opt_out"] }
+									},
+									"required": ["type", "topic_id", "value"]
+								},
+								{
+									"type": "object",
+									"properties": {
+										"type": { "type": "string", "const": "unsubscribed" }
+									},
+									"required": ["type"]
+								}
+							]
+						},
+						"steps": {
+							"type": "array",
+							"items": { "$ref": "#/components/schemas/AutomationStep" }
+						},
+						"reentry": { "type": "boolean" },
+						"goal_event": { "type": ["string", "null"] }
+					},
+					"required": ["updated_at", "name", "trigger", "steps", "reentry", "goal_event"]
+				},
 				"created_at": { "type": "string", "format": "date-time" },
 				"updated_at": { "type": "string", "format": "date-time" }
 			},
@@ -329,6 +674,7 @@
 				"steps",
 				"reentry",
 				"goal_event",
+				"draft",
 				"created_at",
 				"updated_at"
 			]
@@ -338,6 +684,7 @@
 				{
 					"type": "object",
 					"properties": {
+						"id": { "type": "string" },
 						"type": { "type": "string", "const": "condition" },
 						"segment_id": { "type": ["string", "null"] },
 						"property": { "type": ["string", "null"] },
@@ -380,6 +727,7 @@
 				{
 					"type": "object",
 					"properties": {
+						"id": { "type": "string" },
 						"type": { "type": "string", "const": "conversation" },
 						"action": {
 							"type": "string",
@@ -392,6 +740,7 @@
 				{
 					"type": "object",
 					"properties": {
+						"id": { "type": "string" },
 						"type": { "type": "string", "const": "email" },
 						"from": { "type": "string" },
 						"subject": { "type": "string" },
@@ -402,6 +751,7 @@
 				{
 					"type": "object",
 					"properties": {
+						"id": { "type": "string" },
 						"type": { "type": "string", "const": "newsletter" },
 						"newsletter_id": { "type": "string" },
 						"action": { "type": "string", "enum": ["remove", "subscribe"] }
@@ -411,6 +761,7 @@
 				{
 					"type": "object",
 					"properties": {
+						"id": { "type": "string" },
 						"type": { "type": "string", "const": "notify" },
 						"to": { "type": "array", "items": { "type": "string" } },
 						"message": { "type": "string" }
@@ -420,6 +771,7 @@
 				{
 					"type": "object",
 					"properties": {
+						"id": { "type": "string" },
 						"type": { "type": "string", "const": "property" },
 						"key": { "type": "string" },
 						"value": { "anyOf": [{ "type": "number" }, { "type": "string" }] }
@@ -429,6 +781,7 @@
 				{
 					"type": "object",
 					"properties": {
+						"id": { "type": "string" },
 						"type": { "type": "string", "const": "score" },
 						"key": { "type": "string" },
 						"add": { "type": "number" }
@@ -438,6 +791,7 @@
 				{
 					"type": "object",
 					"properties": {
+						"id": { "type": "string" },
 						"type": { "type": "string", "const": "segment" },
 						"action": { "type": "string", "enum": ["add", "remove"] },
 						"segment_id": { "type": "string" }
@@ -447,6 +801,7 @@
 				{
 					"type": "object",
 					"properties": {
+						"id": { "type": "string" },
 						"type": { "type": "string", "const": "send" },
 						"template_id": { "type": "string" },
 						"from": { "type": ["string", "null"] },
@@ -463,6 +818,7 @@
 				{
 					"type": "object",
 					"properties": {
+						"id": { "type": "string" },
 						"type": { "type": "string", "const": "split" },
 						"percent": { "type": "number" },
 						"no": {
@@ -475,6 +831,7 @@
 				{
 					"type": "object",
 					"properties": {
+						"id": { "type": "string" },
 						"type": { "type": "string", "const": "topic" },
 						"topic_id": { "type": "string" },
 						"value": { "type": "string", "enum": ["opt_in", "opt_out"] }
@@ -484,6 +841,7 @@
 				{
 					"type": "object",
 					"properties": {
+						"id": { "type": "string" },
 						"type": { "type": "string", "const": "wait" },
 						"minutes": { "type": "number" }
 					},
@@ -492,6 +850,7 @@
 				{
 					"type": "object",
 					"properties": {
+						"id": { "type": "string" },
 						"type": { "type": "string", "const": "wait_event" },
 						"event": { "type": "string" },
 						"minutes": { "type": "number" },
@@ -505,6 +864,7 @@
 				{
 					"type": "object",
 					"properties": {
+						"id": { "type": "string" },
 						"type": { "type": "string", "const": "webhook" },
 						"url": { "type": "string" },
 						"method": { "type": "string", "enum": ["POST", "PUT"] },
