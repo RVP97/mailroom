@@ -7,6 +7,7 @@ import {
 	deleteKnowledgeSource,
 	listAiActions,
 	listKnowledgeSources,
+	refreshKnowledgeSource,
 	saveAiAction,
 } from "../ai-knowledge";
 import { listBillingConnectors } from "../billing-connectors";
@@ -371,6 +372,18 @@ export const PLATFORM_TOOLS: Tool[] = [
 		},
 	},
 	{
+		name: "refresh_knowledge_source",
+		title: "Read a knowledge source again",
+		description:
+			"Crawl a web page or sitemap source again so the AI agent answers from what it says now. If it can't be read, what it said before stays and last_error says why.",
+		input: { organization, id: z.string() },
+		openWorld: true,
+		run: async (a, ctx) => {
+			const org = orgFor(ctx, a.organization as string | undefined, "settings:manage");
+			return refreshKnowledgeSource(org.id, a.id as string);
+		},
+	},
+	{
 		name: "delete_knowledge_source",
 		title: "Delete an AI knowledge source",
 		description: "Remove an AI knowledge source and all of its indexed chunks.",
@@ -395,7 +408,8 @@ export const PLATFORM_TOOLS: Tool[] = [
 	{
 		name: "save_ai_action",
 		title: "Save a custom AI HTTP action",
-		description: "Create or update an SSRF-guarded HTTPS tool for the AI support agent.",
+		description:
+			"Create or update an HTTPS tool for the AI support agent. {{email}}, {{user_id}}, {{conversation_id}} and {{subject}} in the URL or body are filled in by Mailroom with the verified customer's own; any other placeholder ({{order_id}}) by the agent from the conversation. needs.blocked says why the agent can't run it as it is.",
 		input: {
 			organization,
 			id: z.string().optional(),
@@ -406,6 +420,18 @@ export const PLATFORM_TOOLS: Tool[] = [
 			headers: z.record(z.string(), z.string()).optional(),
 			body_template: z.string().nullable().optional(),
 			enabled: z.boolean().optional(),
+			run_alone: z
+				.boolean()
+				.optional()
+				.describe(
+					"For a POST, which changes something: let the agent run it without a person. Off unless the organization says so; confirm with the person first.",
+				),
+			public_data: z
+				.boolean()
+				.optional()
+				.describe(
+					"What it answers is public, so it may run for customers whose identity isn't verified.",
+				),
 		},
 		run: async (a, ctx) => {
 			const org = orgFor(ctx, a.organization as string | undefined, "settings:manage");

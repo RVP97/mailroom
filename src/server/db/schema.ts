@@ -2566,6 +2566,17 @@ export const orgAiSettings = sqliteTable("org_ai_settings", {
 	/** "off" | "draft" (auto-draft for approval) | "reply" (auto-reply when confident, else hand off) */
 	auto_mode: text("auto_mode").notNull().default("off"),
 	system_prompt: text("system_prompt"),
+	/** "clear" | "friendly" | "formal"; null: clear. */
+	tone: text("tone"),
+	/** The organization's own words for when a person takes over. */
+	handover_rules: text("handover_rules"),
+	/** What the customer is told when a person will answer; null: nothing. */
+	handover_message: text("handover_message"),
+	/** US dollars per million tokens, for a model Mailroom doesn't know the price of. */
+	price_input: real("price_input"),
+	price_output: real("price_output"),
+	/** The model that refused tools: it's asked without them from then on. */
+	no_tools_model: text("no_tools_model"),
 	updated_by: text("updated_by"),
 	updated_at: text("updated_at").notNull(),
 });
@@ -2877,10 +2888,146 @@ export const aiActions = sqliteTable(
 		headers_encrypted: text("headers_encrypted"),
 		body_template: text("body_template"),
 		enabled: integer("enabled", { mode: "boolean" }).notNull().default(true),
+		/** A POST changes something: the agent runs it on its own only with this. */
+		run_alone: integer("run_alone", { mode: "boolean" }).notNull().default(false),
+		/** What it answers is public: it may run for a customer who isn't verified. */
+		public_data: integer("public_data", { mode: "boolean" }).notNull().default(false),
 		created_at: text("created_at").notNull(),
 		updated_at: text("updated_at").notNull(),
 	},
 	(t) => [index("ai_actions_org_idx").on(t.organization_id)],
+);
+
+/**
+ * What the AI agent searches (src/server/ai-search.ts): help articles, knowledge sources and saved
+ * replies in pieces. Its words are in the FTS5 table ai_chunks_fts, under the same rowid.
+ */
+export const aiChunks = sqliteTable(
+	"ai_chunks",
+	{
+		id: integer("id").primaryKey({ autoIncrement: true }),
+		/** The brand's id (articles, saved replies) or the organization's (knowledge sources). */
+		organization_id: orgId(),
+		/** "article" | "source" | "saved" */
+		kind: text("kind").notNull(),
+		ref_id: text("ref_id").notNull(),
+		/** Its updated_at when it was indexed: another one, and it's indexed again. */
+		version: text("version").notNull(),
+		position: integer("position").notNull(),
+		locale: text("locale"),
+		title: text("title").notNull(),
+		/** The heading the piece is under. */
+		heading: text("heading"),
+		/** A knowledge source's page. */
+		url: text("url"),
+		body: text("body").notNull(),
+	},
+	(t) => [index("ai_chunks_ref_idx").on(t.organization_id, t.kind, t.ref_id, t.version)],
+);
+
+/** A test of the AI agent on past conversations (src/server/ai-tests.ts): nothing is sent. */
+export const aiTests = sqliteTable(
+	"ai_tests",
+	{
+		id: text("id").primaryKey(),
+		/** The organization's id. */
+		organization_id: orgId(),
+		/** The test whose conversations it runs again. */
+		rerun_of: text("rerun_of"),
+		/** "running" | "done" | "stopped" */
+		status: text("status").notNull(),
+		stopped_why: text("stopped_why"),
+		provider: text("provider").notNull(),
+		model: text("model").notNull(),
+		/** US dollars per million tokens. */
+		price_input: real("price_input").notNull(),
+		price_output: real("price_output").notNull(),
+		limit_usd: real("limit_usd").notNull(),
+		estimate_usd: real("estimate_usd").notNull(),
+		created_by: text("created_by"),
+		created_at: text("created_at").notNull(),
+		updated_at: text("updated_at").notNull(),
+	},
+	(t) => [index("ai_tests_org_idx").on(t.organization_id, t.created_at)],
+);
+
+export type AiRunSource = {
+	/** What the model calls it: A1 (something it read), R1 (an action's result), C1 (the customer). */
+	id: string;
+	kind: "article" | "source" | "saved" | "action" | "customer";
+	ref: string | null;
+	title: string;
+	url: string | null;
+	/** Anyone can open its link, so the customer may see it. */
+	public: boolean;
+	/** The answer rests on it; otherwise the agent only read it. */
+	cited: boolean;
+};
+export type AiRunStep = {
+	tool: string;
+	/** What it asked for, in a few words. */
+	input: string;
+	ok: boolean;
+	/** What came back, shortened. */
+	result: string;
+};
+
+/** What the AI agent did with one customer message, for real or in a test. */
+export const aiRuns = sqliteTable(
+	"ai_runs",
+	{
+		id: text("id").primaryKey(),
+		/** The brand's id. */
+		organization_id: orgId(),
+		conversation_id: text("conversation_id")
+			.notNull()
+			.references(() => conversations.id, { onDelete: "cascade" }),
+		/** The customer's message it answers (a received email's id or a chat line's). */
+		message_id: text("message_id"),
+		/** null: it was for real. */
+		test_id: text("test_id").references(() => aiTests.id, { onDelete: "cascade" }),
+		position: integer("position").notNull().default(0),
+		/** "queued" | "running" | "done" */
+		status: text("status").notNull(),
+		claimed_at: text("claimed_at"),
+		/** "answered" | "drafted" | "handed_over" | "nothing" */
+		outcome: text("outcome"),
+		/** Why a person got it: see HandoverCause in src/server/ai-agent.ts. */
+		cause: text("cause"),
+		reason: text("reason"),
+		question: text("question"),
+		/** A test's: what the person answered back then. */
+		person_answer: text("person_answer"),
+		reply: text("reply"),
+		/** The reply, draft, chat line or note it left. */
+		item_id: text("item_id"),
+		/** The customer was told a person will answer. */
+		told_customer: integer("told_customer", { mode: "boolean" }).notNull().default(false),
+		sources: text("sources", { mode: "json" }).$type<AiRunSource[]>(),
+		steps: text("steps", { mode: "json" }).$type<AiRunStep[]>(),
+		model: text("model"),
+		input_tokens: integer("input_tokens").notNull().default(0),
+		output_tokens: integer("output_tokens").notNull().default(0),
+		cost_usd: real("cost_usd"),
+		ms: integer("ms"),
+		/** "good" | "bad" */
+		mark: text("mark"),
+		mark_note: text("mark_note"),
+		marked_by: text("marked_by"),
+		/** The question nothing answered, in one line; and when someone took care of it. */
+		gap: text("gap"),
+		gap_closed_at: text("gap_closed_at"),
+		created_at: text("created_at").notNull(),
+		updated_at: text("updated_at").notNull(),
+	},
+	(t) => [
+		index("ai_runs_conversation_idx").on(t.conversation_id, t.created_at),
+		index("ai_runs_test_idx").on(t.test_id, t.position).where(sql`test_id IS NOT NULL`),
+		index("ai_runs_told_idx").on(t.organization_id, t.created_at).where(sql`told_customer = 1`),
+		index("ai_runs_gap_idx")
+			.on(t.organization_id, t.created_at)
+			.where(sql`gap IS NOT NULL AND gap_closed_at IS NULL`),
+	],
 );
 
 /** Public Status Page components (API, Dashboard, Webhooks, etc.). */

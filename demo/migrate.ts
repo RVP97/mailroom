@@ -9,7 +9,14 @@ const files = import.meta.glob("../drizzle/*.sql", {
 
 export function migrate(sqlite: Database) {
 	for (const name of Object.keys(files).sort()) {
-		const sql = (files[name] as string).split("--> statement-breakpoint").join("\n");
+		const sql = (files[name] as string)
+			.split("--> statement-breakpoint")
+			.join("\n")
+			// The browser's SQLite has no FTS5: the tables exist, and searches rank another way.
+			.replace(/USING fts5\(([^)]*)\)/gi, (_all, list: string) => {
+				const columns = list.split(",").filter((c) => !c.includes("="));
+				return `USING fts4(${columns.join(",")})`;
+			});
 		try {
 			sqlite.exec(sql);
 		} catch (error) {

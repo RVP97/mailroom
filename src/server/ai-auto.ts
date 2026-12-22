@@ -1,7 +1,10 @@
 import { waitUntil } from "cloudflare:workers";
 import { and, desc, eq, inArray, ne } from "drizzle-orm";
-import { type AiAutoMode, buildContext, callLlm, getAiSettings } from "./ai";
-import { DATA_RULE, jsonIn } from "./ai-prompt";
+import { type AiAutoMode, getAiSettings, type OrgAiRow } from "./ai";
+import { type AgentAnswer, AI_ID, agentActor, runSupportAgent, withLinks } from "./ai-agent";
+import { saveRun, toldCustomer } from "./ai-runs";
+import { CHAT_LIMITS } from "./chat";
+import { isExternalChannel } from "./chat-delivery";
 import { db, schema } from "./db";
 import { ApiError } from "./errors";
 import type { InboxActor } from "./inboxes";
@@ -10,17 +13,14 @@ import { reportError } from "./sentry";
 import { iso } from "./time";
 
 /**
- * Automatic drafts and replies (Settings → AI, "Automatic replies"): after an email or a
- * chat message came in and the inbox's rules ran, the AI writes a draft for the team, or answers
- * when the Help Center covers the question and hands the rest over with a note.
+ * The AI agent, live (Settings → AI): after an email or a chat message came in and the inbox's
+ * rules ran, it writes a draft for the team, or answers when what it knows covers the question and
+ * hands the rest over with a note. How it finds and checks an answer is in ai-agent.ts.
  *
  * People come first: it stays quiet when someone has the conversation or answered lately, and
- * looks again right before it sends. Nobody reads what it sends, so its prompt has nothing only
- * the team may know (buildContext, reader "customer").
+ * looks again right before it changes or sends anything. Nobody reads what it sends, so its prompt
+ * has nothing only the team may know (buildContext, reader "customer").
  */
-
-const AI_ID = "ai-assistant";
-const AI_NAME = "AI Assistant";
 
 export const AUTO_LIMITS = {
 	/** Answers in a row without a person: past these, a person takes over. */
@@ -159,7 +159,8 @@ async function standDown(
 	now: number,
 ): Promise<string | null> {
 	const { holderOf } = await import("./inbox-workflow");
-	const [x, newest, team] = await Promise.all([
+	const quietFrom = iso(now - AUTO_LIMITS.quietHours * 3_600_000);
+	const [x, newest, team, told] = await Promise.all([
 		db
 			.select()
 			.from(schema.conversations)
@@ -167,6 +168,7 @@ async function standDown(
 			.get(),
 		newestInbound(conversationId),
 		teamActivity(conversationId),
+		mode === "reply" ? toldCustomer(conversationId, quietFrom) : false,
 	]);
 	if (!x) return "gone";
 	if (x.held_at) return "held";
@@ -177,10 +179,10 @@ async function standDown(
 	if (newest?.id !== messageId) return "newer_message";
 	if (team.personAt) {
 		// A draft is only for the team: it waits just for a reply to this very message.
-		const quietSince =
-			mode === "reply" ? iso(now - AUTO_LIMITS.quietHours * 3_600_000) : newest.at;
-		if (team.personAt >= quietSince) return "person_replied";
+		if (team.personAt >= (mode === "reply" ? quietFrom : newest.at)) return "person_replied";
 	}
+	// The customer was told a person will answer: the next word is a person's.
+	if (told) return "handed_over";
 	return null;
 }
 
@@ -191,7 +193,7 @@ async function handOver(
 	why: string,
 	draft: string | null,
 	now: number,
-): Promise<AutoOutcome> {
+): Promise<{ outcome: AutoOutcome; itemId: string | null }> {
 	const [{ saveDraft }, { addNote }] = await Promise.all([
 		import("./conversations"),
 		import("./inbox-workflow"),
@@ -205,18 +207,52 @@ async function handOver(
 			.where(eq(schema.conversations.id, conversationId))
 			.get(),
 		db
-			.select({ text: nt.text })
+			.select({ id: nt.id, text: nt.text })
 			.from(nt)
 			.where(and(eq(nt.conversation_id, conversationId), eq(nt.author_id, AI_ID)))
 			.orderBy(desc(nt.created_at))
 			.limit(1)
 			.get(),
 	]);
-	if (!x) return nothing("gone");
-	if (last?.text !== text) await addNote(actor, x, { text }, now);
-	if (draft) await saveDraft(actor, conversationId, { text: draft }, { now });
-	return { did: "handed_over", why };
+	if (!x) return { outcome: nothing("gone"), itemId: null };
+	const note = last?.text === text ? last : await addNote(actor, x, { text }, now);
+	const saved = draft ? await saveDraft(actor, conversationId, { text: draft }, { now }) : null;
+	return { outcome: { did: "handed_over", why }, itemId: saved?.id ?? note.id };
 }
+
+/**
+ * Tells the customer a person will answer, when the organization wrote what to say. Best effort:
+ * the note for the team is there already.
+ */
+async function tellCustomer(
+	actor: InboxActor,
+	cfg: OrgAiRow,
+	conversationId: string,
+	messageId: string,
+	now: number,
+): Promise<boolean> {
+	const text = cfg.handover_message?.trim();
+	if (cfg.auto_mode !== "reply" || !text) return false;
+	try {
+		const [{ sendReply }, { sender }] = await Promise.all([
+			import("./conversations"),
+			import("./inbox-api"),
+		]);
+		await sendReply(actor, conversationId, { text }, sender({ source: "agent" }), {
+			now,
+			automatic: true,
+			clientId: `ai-handover:${messageId}`,
+		});
+		return true;
+	} catch (error) {
+		await reportError(error);
+		return false;
+	}
+}
+
+/** The actions that changed something, for the note. */
+const ranText = (a: AgentAnswer) =>
+	`It already ran ${a.changed.join(", ")} for the customer: check it before doing it again.`;
 
 const messageOf = (error: unknown) =>
 	error instanceof ApiError ? error.message : "something failed on our side";
@@ -238,7 +274,7 @@ export async function maybeAutoRespond(
 		const orgId = await organizationOf(brandId);
 		const cfg = await getAiSettings(orgId);
 		if (!cfg?.api_key_encrypted || cfg.auto_mode === "off") return nothing("off");
-		const mode = cfg.auto_mode as AiAutoMode;
+		const mode = cfg.auto_mode as Exclude<AiAutoMode, "off">;
 
 		const before = await standDown(conversationId, messageId, mode, clock());
 		if (before) return nothing(before);
@@ -247,144 +283,111 @@ export async function maybeAutoRespond(
 			.from(schema.conversations)
 			.where(eq(schema.conversations.id, conversationId))
 			.get();
-		const actor: InboxActor = {
-			organizationId: orgId,
-			brands: [brandId],
-			inboxIds: row?.inbox_id ? [row.inbox_id] : null,
-			type: "agent",
-			id: AI_ID,
-			name: AI_NAME,
-			reader: `agent:${AI_ID}`,
-			permissions: new Set(["read", "draft", "send", "notes", "triage"]),
-			sendScope: "replies",
-			masked: false,
-		};
+		const actor = agentActor(orgId, brandId, row?.inbox_id ?? null);
 		if (
 			mode === "reply" &&
 			(await teamActivity(conversationId)).automatic >= AUTO_LIMITS.replies
 		)
-			return await handOver(
-				actor,
-				conversationId,
-				`it already answered ${AUTO_LIMITS.replies} times without a person, so it stopped.`,
-				null,
-				clock(),
-			);
+			return (
+				await handOver(
+					actor,
+					conversationId,
+					`it already answered ${AUTO_LIMITS.replies} times without a person, so it stopped.`,
+					null,
+					clock(),
+				)
+			).outcome;
 
-		const ctx = await buildContext(actor, conversationId, { reader: "customer" });
-		// Only files: nothing it can read.
-		if (!ctx.question) return nothing("no_text");
-
-		let raw: string;
-		try {
-			raw = await callLlm(
-				cfg,
-				[
-					{
-						role: "system",
-						content: [
-							"You are an automated support agent. A customer reads your reply as it is: nobody checks it first.",
-							DATA_RULE,
-							"Answer only from the help articles, saved replies and action results given. Set confident to true only when they directly answer the question without guessing. Set it to false when the customer asks for a person, is upset, or needs something done or decided.",
-							"Write the reply in the customer's language, brief and in plain sentences.",
-							'Respond with JSON only: {"confident":boolean,"reply":"the answer for the customer","reason":"brief internal reason"}',
-							cfg.system_prompt ? `Brand instructions:\n${cfg.system_prompt}` : null,
-						]
-							.filter(Boolean)
-							.join("\n\n"),
-					},
-					{
-						role: "user",
-						content: [
-							ctx.subject,
-							ctx.customerSummary,
-							ctx.kbSnippets || "(No help article matches.)",
-							ctx.savedSnippets,
-							`The conversation, oldest first:\n${ctx.transcript}`,
-						]
-							.filter(Boolean)
-							.join("\n\n"),
-					},
-				],
-				{
-					maxTokens: 700,
-					temperature: 0.2,
-					timeoutMs:
-						o.timeoutMs ??
-						Math.min(
-							AUTO_LIMITS.modelMs,
-							Math.max(1000, AUTO_LIMITS.totalMs - (Date.now() - started)),
-						),
-				},
-			);
-		} catch (error) {
-			// callLlm reported it already.
-			const now = clock();
-			const since = await standDown(conversationId, messageId, mode, now);
-			if (since) return nothing(since);
-			return await handOver(
-				actor,
-				conversationId,
-				`it couldn't answer. ${messageOf(error)}`,
-				null,
-				now,
-			);
-		}
-
-		const answer = jsonIn(raw);
-		const reply = typeof answer?.reply === "string" ? answer.reply.trim() : "";
-		const reason =
-			typeof answer?.reason === "string"
-				? answer.reason.replace(/\s+/g, " ").trim().slice(0, 300)
-				: "";
+		const answer = await runSupportAgent({
+			cfg,
+			actor,
+			brandId,
+			conversationId,
+			messageId,
+			mode,
+			totalMs: Math.max(1000, AUTO_LIMITS.totalMs - (Date.now() - started)),
+			modelMs: AUTO_LIMITS.modelMs,
+			timeoutMs: o.timeoutMs,
+			stillFree: async () => !(await standDown(conversationId, messageId, mode, clock())),
+		});
+		if (answer.outcome === "nothing" && answer.reason === "no_text") return nothing("no_text");
+		const keep = (done: Omit<Parameters<typeof saveRun>[2], "now">) =>
+			saveRun({ brandId, conversationId, messageId }, answer, { ...done, now: clock() });
 
 		// The model took a while: a person, a rule or the customer may have moved on since.
 		const now = clock();
 		const since = await standDown(conversationId, messageId, mode, now);
-		if (since) return nothing(since);
-		if (!reply)
-			return await handOver(
-				actor,
-				conversationId,
-				answer && reason ? reason : "it couldn't write a usable answer.",
-				null,
-				now,
-			);
+		if (since) {
+			// What it already did can't be undone: whoever has it now must know.
+			if (answer.changed.length && since !== "gone") {
+				const { itemId } = await handOver(
+					actor,
+					conversationId,
+					ranText(answer),
+					null,
+					now,
+				);
+				await keep({ outcome: "handed_over", itemId });
+			}
+			return nothing(since);
+		}
+		if (answer.outcome === "nothing") {
+			await keep({ outcome: "nothing" });
+			return nothing("no_answer_needed");
+		}
+
+		/** A person takes it: the note, the draft, and the word to the customer. */
+		const toTeam = async (why: string, draft: string | null) => {
+			const at = clock();
+			const text = answer.changed.length ? `${why} ${ranText(answer)}` : why;
+			const { outcome, itemId } = await handOver(actor, conversationId, text, draft, at);
+			const told =
+				outcome.did === "handed_over" &&
+				(await tellCustomer(actor, cfg, conversationId, messageId, at));
+			await keep({ outcome: "handed_over", itemId, toldCustomer: told });
+			return outcome;
+		};
 
 		const { saveDraft, sendReply } = await import("./conversations");
+		const { channel } = (await db
+			.select({ channel: schema.conversations.channel })
+			.from(schema.conversations)
+			.where(eq(schema.conversations.id, conversationId))
+			.get()) ?? { channel: "email" };
+		const text = withLinks(answer, {
+			markdown: !isExternalChannel(channel),
+			max: channel === "email" ? undefined : CHAT_LIMITS.teamText,
+		});
 		if (mode === "draft") {
-			await saveDraft(actor, conversationId, { text: reply }, { now });
+			if (!answer.reply) return await toTeam(answer.reason, null);
+			const draft = await saveDraft(actor, conversationId, { text }, { now });
+			await keep({ outcome: "drafted", itemId: draft.id });
 			return { did: "draft" };
 		}
-		if (answer?.confident !== true)
-			return await handOver(
-				actor,
-				conversationId,
-				reason || "it wasn't sure of the answer.",
-				reply,
-				now,
-			);
+		if (answer.outcome === "handed_over")
+			return await toTeam(answer.reason, answer.reply || null);
 		const { sender } = await import("./inbox-api");
+		let sent: { id: string };
 		try {
-			await sendReply(
+			sent = await sendReply(
 				actor,
 				conversationId,
-				{ text: reply },
+				{ text },
 				sender({ source: "agent" }),
 				// The message's id: the same answer never goes in a chat twice.
 				{ now, automatic: true, clientId: `ai:${messageId}` },
 			);
-			return { did: "reply" };
 		} catch (error) {
 			await reportError(error);
-			return await handOver(
-				actor,
-				conversationId,
-				`its answer wasn't sent, or not completely. ${messageOf(error)}`,
-				null,
-				now,
-			);
+			const why = `its answer wasn't sent, or not completely. ${messageOf(error)}`;
+			const { outcome, itemId } = await handOver(actor, conversationId, why, null, now);
+			answer.cause = "failed";
+			answer.reason = why;
+			await keep({ outcome: "handed_over", itemId });
+			return outcome;
 		}
+		await keep({ outcome: "answered", itemId: sent.id });
+		return { did: "reply" };
 	} catch (error) {
 		await reportError(error);
 		return nothing("error");
