@@ -13,7 +13,12 @@ export function migrate(sqlite: Database) {
 		const sql = (files[name] as string)
 			.split("--> statement-breakpoint")
 			.join("\n")
-			.replace(/CREATE VIRTUAL TABLE `message_search` USING fts5\([^;]*;/, PLAIN_TABLE);
+			.replace(/CREATE VIRTUAL TABLE `message_search` USING fts5\([^;]*;/, PLAIN_TABLE)
+			// The browser's SQLite has no FTS5: the tables exist, and searches rank another way.
+			.replace(/USING fts5\(([^)]*)\)/gi, (_all, list: string) => {
+				const columns = list.split(",").filter((c) => !c.includes("="));
+				return `USING fts4(${columns.join(",")})`;
+			});
 		try {
 			sqlite.exec(sql);
 		} catch (error) {

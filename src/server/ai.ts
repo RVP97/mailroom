@@ -1,29 +1,38 @@
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq, lte } from "drizzle-orm";
 import { z } from "zod";
-import { AI_PROVIDERS, type AiProvider, DEFAULT_MODELS } from "../lib/ai-models";
+import { AI_PROVIDERS, type AiProvider, DEFAULT_MODELS, priceOf } from "../lib/ai-models";
+import type { ActionContext } from "./ai-knowledge";
+import { callLlm } from "./ai-llm";
 import { DATA_RULE, jsonIn, tagged, untrusted } from "./ai-prompt";
+import { docKey, type KnowledgeHit, searchKnowledge, searchWords } from "./ai-search";
 import { bareAddress } from "./aws/mime";
 import { db, schema } from "./db";
 import { ApiError, validation } from "./errors";
 import type { InboxActor } from "./inboxes";
-import { decryptSecret, encryptSecret, organizationOf } from "./org-aws";
+import { encryptSecret, organizationOf } from "./org-aws";
 import { reportError } from "./sentry";
 import { iso } from "./time";
 
 /**
- * BYO-key AI Copilot & Auto-Responder for the Inbox.
+ * The organization's AI settings, and what people ask it for: reply drafts, summaries, triage,
+ * copy and articles.
  *
  * Organizations optionally plug in their own Anthropic, OpenAI, or OpenAI-compatible API key
  * (encrypted with AES-GCM via BETTER_AUTH_SECRET). Nothing leaves the Worker unless configured.
- * Automatic drafts and replies are in src/server/ai-auto.ts.
+ * The agent that answers on its own is in src/server/ai-agent.ts and ai-auto.ts; the providers
+ * are in ai-llm.ts.
  */
 
 export type { AiProvider };
-export { AI_PROVIDERS, DEFAULT_MODELS };
+export { AI_PROVIDERS, callLlm, DEFAULT_MODELS };
 export const AI_AUTO_MODES = ["off", "draft", "reply"] as const;
 export type AiAutoMode = (typeof AI_AUTO_MODES)[number];
 export const AI_TONES = ["clear", "friendly", "shorter", "formal"] as const;
 export type AiTone = (typeof AI_TONES)[number];
+
+/** How the agent writes: "clear" is its own default. */
+export const AI_AGENT_TONES = ["clear", "friendly", "formal"] as const;
+export type AiAgentTone = (typeof AI_AGENT_TONES)[number];
 
 export type OrgAiRow = typeof schema.orgAiSettings.$inferSelect;
 
@@ -36,9 +45,19 @@ const saveSchema = z.object({
 	copilot_enabled: z.boolean().optional(),
 	auto_mode: z.enum(AI_AUTO_MODES).optional(),
 	system_prompt: z.string().max(4000).nullable().optional(),
+	tone: z.enum(AI_AGENT_TONES).optional(),
+	handover_rules: z.string().max(2000).nullable().optional(),
+	handover_message: z.string().max(500).nullable().optional(),
+	price_input: z.number().min(0).max(1000).nullable().optional(),
+	price_output: z.number().min(0).max(1000).nullable().optional(),
 });
 
 export function aiSettingsView(row: OrgAiRow | null) {
+	const asked = {
+		provider: row?.provider ?? "anthropic",
+		model: row?.model ?? DEFAULT_MODELS.anthropic,
+		base_url: row?.base_url ?? null,
+	};
 	return {
 		configured: Boolean(row?.api_key_encrypted),
 		provider: (row?.provider ?? "anthropic") as AiProvider,
@@ -48,6 +67,20 @@ export function aiSettingsView(row: OrgAiRow | null) {
 		copilot_enabled: row?.copilot_enabled ?? true,
 		auto_mode: (row?.auto_mode ?? "off") as AiAutoMode,
 		system_prompt: row?.system_prompt ?? null,
+		tone: (row?.tone ?? "clear") as AiAgentTone,
+		/** In the organization's words, when a person takes over. */
+		handover_rules: row?.handover_rules ?? null,
+		/** What the customer is told then; null: nothing. */
+		handover_message: row?.handover_message ?? null,
+		/** US dollars per million tokens: the organization's own numbers, else the list price. */
+		price: priceOf({
+			...asked,
+			price_input: row?.price_input,
+			price_output: row?.price_output,
+		}),
+		price_is_own: row?.price_input != null && row?.price_output != null,
+		/** The model refused tools: the agent answers from what Mailroom found for it. */
+		without_tools: Boolean(row?.no_tools_model && row.no_tools_model === row.model),
 		updated_at: row?.updated_at ?? null,
 	};
 }
@@ -87,10 +120,12 @@ async function mergeSettings(org: string, raw: unknown, userId: string, now: num
 
 	// Another provider doesn't have the old one's model.
 	const kept = prev?.provider === provider ? prev.model : null;
+	const model = v.model ?? kept ?? DEFAULT_MODELS[provider];
+	const same = kept === model && prev?.base_url === baseUrl ? prev : null;
 	return {
 		organization_id: org,
 		provider,
-		model: v.model ?? kept ?? DEFAULT_MODELS[provider],
+		model,
 		base_url: baseUrl,
 		api_key_encrypted: encrypted,
 		api_key_hint: hint,
@@ -100,6 +135,20 @@ async function mergeSettings(org: string, raw: unknown, userId: string, now: num
 			v.system_prompt !== undefined
 				? v.system_prompt?.trim() || null
 				: (prev?.system_prompt ?? null),
+		tone: v.tone ?? prev?.tone ?? null,
+		handover_rules:
+			v.handover_rules !== undefined
+				? v.handover_rules?.trim() || null
+				: (prev?.handover_rules ?? null),
+		handover_message:
+			v.handover_message !== undefined
+				? v.handover_message?.trim() || null
+				: (prev?.handover_message ?? null),
+		// Another model has another price.
+		price_input: v.price_input !== undefined ? v.price_input : (same?.price_input ?? null),
+		price_output: v.price_output !== undefined ? v.price_output : (same?.price_output ?? null),
+		// The connection was just set again: give tools another try.
+		no_tools_model: null as string | null,
 		updated_by: userId,
 		updated_at: iso(now),
 	};
@@ -146,162 +195,6 @@ export async function testAiConnection(organizationId: string, raw: unknown, use
 	}
 }
 
-// ── LLM invocation ───────────────────────────────────────────────────────────
-
-interface ChatMessage {
-	role: "system" | "user" | "assistant";
-	content: string;
-}
-
-/**
- * Room for what a model thinks before it writes. Current Claude and OpenAI models always think a
- * little, and it counts against the limit: with only the answer's length they'd stop with nothing
- * written (https://platform.claude.com/docs/en/build-with-claude/effort,
- * https://developers.openai.com/api/docs/guides/reasoning). Prompts set how long an answer is.
- */
-const THINKING_ROOM = 4000;
-
-/** How long a person waits for the Copilot before it gives up. */
-const COPILOT_TIMEOUT_MS = 60_000;
-
-/** What the provider said went wrong, in its words. */
-async function refusal(who: string, res: Response) {
-	const text = await res.text().catch(() => "");
-	const error = (jsonIn(text)?.error ?? null) as { message?: unknown } | string | null;
-	const said = typeof error === "string" ? error : error?.message;
-	return new Error(
-		`${who} HTTP ${res.status}: ${(typeof said === "string" ? said : text).slice(0, 300)}`,
-	);
-}
-
-export async function callLlm(
-	row: Pick<OrgAiRow, "provider" | "model" | "base_url" | "api_key_encrypted">,
-	messages: ChatMessage[],
-	opts: { maxTokens?: number; temperature?: number; timeoutMs?: number } = {},
-): Promise<string> {
-	if (!row.api_key_encrypted)
-		throw new ApiError(422, "ai_not_configured", "Add an AI API key in Settings → AI first");
-	const apiKey = await decryptSecret(row.api_key_encrypted);
-	const maxTokens = opts.maxTokens ?? 700;
-	const timeoutMs = opts.timeoutMs ?? COPILOT_TIMEOUT_MS;
-	const signal = AbortSignal.timeout(timeoutMs);
-
-	try {
-		return row.provider === "anthropic"
-			? await askAnthropic(row, apiKey, messages, maxTokens, signal)
-			: await askOpenAi(row, apiKey, messages, maxTokens, opts.temperature ?? 0.3, signal);
-	} catch (error) {
-		await reportError(error);
-		if (error instanceof ApiError) throw error;
-		if (error instanceof Error && error.name === "TimeoutError")
-			throw new ApiError(
-				504,
-				"ai_timeout",
-				`The AI provider didn't answer within ${Math.max(1, Math.round(timeoutMs / 1000))} seconds`,
-			);
-		throw new ApiError(
-			502,
-			"ai_upstream_error",
-			error instanceof Error ? error.message : "The AI provider could not answer",
-		);
-	}
-}
-
-async function askAnthropic(
-	row: Pick<OrgAiRow, "model" | "base_url">,
-	apiKey: string,
-	messages: ChatMessage[],
-	maxTokens: number,
-	signal: AbortSignal,
-) {
-	const system = messages
-		.filter((m) => m.role === "system")
-		.map((m) => m.content)
-		.join("\n\n");
-	const turns = messages.filter((m) => m.role !== "system");
-	const base = (row.base_url || "https://api.anthropic.com").replace(/\/$/, "");
-	const res = await fetch(`${base}/v1/messages`, {
-		method: "POST",
-		headers: {
-			"content-type": "application/json",
-			"x-api-key": apiKey,
-			"anthropic-version": "2023-06-01",
-		},
-		// No temperature, top_p or top_k: Claude 4.7 and later answer 400 to them. No `thinking`
-		// either: Sonnet 5.6 refuses turning it off or giving it a budget, and older models think
-		// only when asked (https://platform.claude.com/docs/en/models/sonnet-5-6/migration-guide).
-		body: JSON.stringify({
-			model: row.model,
-			max_tokens: maxTokens + THINKING_ROOM,
-			...(system ? { system } : {}),
-			messages: turns,
-		}),
-		signal,
-	});
-	if (!res.ok) throw await refusal("Anthropic", res);
-	const body = (await res.json()) as {
-		content?: { type: string; text?: string }[];
-		stop_reason?: string;
-	};
-	if (body.stop_reason === "refusal") throw new Error("Anthropic: the model declined to answer");
-	const text = (body.content ?? [])
-		.filter((c) => c.type === "text" && c.text)
-		.map((c) => c.text)
-		.join("\n")
-		.trim();
-	if (!text)
-		throw new Error(`Empty response from Anthropic (${body.stop_reason ?? "no reason"})`);
-	return text;
-}
-
-/** OpenAI, or a server that speaks its /chat/completions (OpenRouter, Ollama, Workers AI…). */
-async function askOpenAi(
-	row: Pick<OrgAiRow, "provider" | "model" | "base_url">,
-	apiKey: string,
-	messages: ChatMessage[],
-	maxTokens: number,
-	temperature: number,
-	signal: AbortSignal,
-) {
-	const base = (row.base_url || "https://api.openai.com/v1").replace(/\/$/, "");
-	const endpoint = base.endsWith("/chat/completions") ? base : `${base}/chat/completions`;
-	const own = row.provider === "openai" || new URL(base).host === "api.openai.com";
-	const res = await fetch(endpoint, {
-		method: "POST",
-		headers: {
-			"content-type": "application/json",
-			authorization: `Bearer ${apiKey}`,
-		},
-		body: JSON.stringify({
-			model: row.model,
-			// OpenAI's reasoning models refuse max_tokens, and any temperature but their own
-			// (https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create).
-			// Compatible servers may know only the old names.
-			...(own
-				? { max_completion_tokens: maxTokens + THINKING_ROOM }
-				: { max_tokens: maxTokens, temperature }),
-			messages,
-		}),
-		signal,
-	});
-	if (!res.ok) throw await refusal(own ? "OpenAI" : "AI provider", res);
-	const body = (await res.json()) as {
-		choices?: {
-			message?: { content?: string | null; refusal?: string | null };
-			finish_reason?: string;
-		}[];
-	};
-	const choice = body.choices?.[0];
-	const text = choice?.message?.content?.trim();
-	if (!text)
-		throw new Error(
-			choice?.message?.refusal
-				? "The model declined to answer"
-				: `Empty response from the AI provider (${choice?.finish_reason ?? "no reason"})`,
-		);
-	return text;
-}
-
 /** The JSON a prompt asked for; an answer without it is the provider's failure, said as such. */
 function askedJson(raw: string) {
 	const value = jsonIn(raw);
@@ -331,6 +224,8 @@ export async function verifiedIdentity(
 		typeof schema.conversations.$inferSelect,
 		"id" | "channel" | "visitor_user_id" | "visitor_email" | "visitor_email_verified"
 	>,
+	/** As it was then (a test on a past conversation). */
+	until?: string,
 ): Promise<{ email: string | null; userId: string | null } | null> {
 	if (x.channel === "chat")
 		return x.visitor_user_id
@@ -340,7 +235,7 @@ export async function verifiedIdentity(
 				}
 			: null;
 	if (x.channel !== "email") return null;
-	const last = await lastReceived(x.id);
+	const last = await lastReceived(x.id, until);
 	if (last?.dmarc !== "PASS") return null;
 	const email = bareAddress(last.from).toLowerCase();
 	// One address and nothing that looks like a second (a name with <someone@else> in it).
@@ -350,7 +245,7 @@ export async function verifiedIdentity(
 	return { email, userId: null };
 }
 
-const lastReceived = (conversationId: string) =>
+const lastReceived = (conversationId: string, until?: string) =>
 	db
 		.select({
 			id: schema.receivedEmails.id,
@@ -359,7 +254,12 @@ const lastReceived = (conversationId: string) =>
 			dmarc: schema.receivedEmails.dmarc,
 		})
 		.from(schema.receivedEmails)
-		.where(eq(schema.receivedEmails.conversation_id, conversationId))
+		.where(
+			and(
+				eq(schema.receivedEmails.conversation_id, conversationId),
+				until ? lte(schema.receivedEmails.created_at, until) : undefined,
+			),
+		)
 		.orderBy(desc(schema.receivedEmails.created_at), desc(schema.receivedEmails.id))
 		.limit(1)
 		.get();
@@ -377,34 +277,36 @@ export async function buildContext(
 		reader?: "team" | "customer";
 		/** The conversation alone: no articles, saved replies or live actions. */
 		bare?: boolean;
+		/** Only what was said up to then (a test on a past conversation). */
+		until?: string;
 	} = {},
 ) {
 	const forCustomer = o.reader === "customer";
-	const [
-		{ getConversation },
-		{ articleView, helpCenterOf, searchArticles },
-		{ listSavedReplies },
-		{ personPanel },
-	] = await Promise.all([
+	const [{ getConversation }, { listSavedReplies }, { personPanel }] = await Promise.all([
 		import("./conversations"),
-		import("./help-center"),
 		import("./inbox-workflow"),
 		import("./timeline"),
 	]);
-	const conv = await getConversation(actor, conversationId, { bodies: true, markRead: false });
+	const until = o.until;
+	const conv = await getConversation(actor, conversationId, {
+		bodies: true,
+		markRead: false,
+		before: until ? iso(Date.parse(until) + 1) : null,
+	});
 	const row = await db
 		.select()
 		.from(schema.conversations)
 		.where(eq(schema.conversations.id, conversationId))
 		.get();
-	const identity = row ? await verifiedIdentity(row) : null;
+	const identity = row ? await verifiedIdentity(row, until) : null;
 
 	const spoken = conv.timeline.filter(
 		(t) =>
-			t.type === "inbound" ||
-			t.type === "reply" ||
-			t.type === "chat" ||
-			(t.type === "note" && !forCustomer),
+			(!until || t.at <= until) &&
+			(t.type === "inbound" ||
+				t.type === "reply" ||
+				t.type === "chat" ||
+				(t.type === "note" && !forCustomer)),
 	);
 	const fromCustomer = (t: (typeof spoken)[number]) =>
 		t.type === "inbound" || (t.type === "chat" && t.author.type === "visitor");
@@ -417,49 +319,46 @@ export async function buildContext(
 			recent = [latest];
 	}
 
-	const actionParams: Record<string, string> = {
-		conversation_id: conv.id,
-		subject: conv.subject || "",
-		...(identity?.email
-			? { email: identity.email, contact_email: identity.email, contact: identity.email }
-			: {}),
-		...(identity?.userId ? { user_id: identity.userId } : {}),
-	};
 	// The team's own panel shows the same person; a customer hears only about themselves.
 	const about = forCustomer ? identity?.email : (row?.contact_address ?? conv.contact);
-	const queryText = o.bare ? "" : (question || conv.subject || "").slice(0, 400);
+	// "And dinner?" says little alone: what it follows says the rest.
+	const before =
+		searchWords(question).length < 3
+			? [
+					conv.subject ?? "",
+					...recent
+						.filter((t) => t !== latest && fromCustomer(t))
+						.slice(-1)
+						.map((t) => ("text" in t ? (t.text ?? "") : "")),
+				]
+			: [];
+	const queryText = o.bare ? "" : [question, ...before].join("\n").slice(0, 600).trim();
 
-	const [articlesRes, center, saved, person, knowledgeChunks, actionResults] = await Promise.all([
+	const actionContext: ActionContext = {
+		identity,
+		conversationId: conv.id,
+		subject: conv.subject || "",
+	};
+	const [found, saved, person, actionResults] = await Promise.all([
 		queryText
-			? searchArticles(conv.brand_id, queryText, { limit: 4 }).catch(() => ({ results: [] }))
-			: { results: [] },
-		o.bare ? null : helpCenterOf(conv.brand_id).catch(() => null),
-		o.bare ? [] : listSavedReplies(actor, { inbox: conv.inbox_id }).catch(() => []),
-		about ? personPanel(conv.brand_id, about, conv.id).catch(() => null) : null,
-		queryText
-			? import("./ai-knowledge")
-					.then((m) => m.searchKnowledgeChunks(conv.brand_id, queryText, 4))
-					.catch(() => [])
+			? searchKnowledge(conv.brand_id, queryText, { inboxId: conv.inbox_id }).catch(
+					async (error) => {
+						// Without its articles it says it doesn't know: that's worth hearing about.
+						await reportError(error);
+						return [] as KnowledgeHit[];
+					},
+				)
 			: [],
+		o.bare || forCustomer
+			? []
+			: listSavedReplies(actor, { inbox: conv.inbox_id }).catch(() => []),
+		about ? personPanel(conv.brand_id, about, conv.id).catch(() => null) : null,
 		o.bare
 			? []
 			: import("./ai-knowledge")
-					.then((m) => m.gatherAiActionContext(conv.brand_id, actionParams))
+					.then((m) => m.gatherAiActionContext(conv.brand_id, actionContext))
 					.catch(() => []),
 	]);
-
-	const sources = [
-		...articlesRes.results.map((a) => {
-			const v = articleView(a, center, false);
-			return { id: v.id, title: v.title, url: v.url, text: a.text.slice(0, 1800) };
-		}),
-		...knowledgeChunks.map((k) => ({
-			id: k.id,
-			title: k.title,
-			url: k.url ?? "",
-			text: k.content.slice(0, 1200),
-		})),
-	];
 
 	const transcript = recent
 		.map((item) => {
@@ -513,32 +412,21 @@ export async function buildContext(
 		.filter(Boolean)
 		.join("\n");
 
-	const savedSnippets = saved
-		.slice(0, 8)
-		.map((s) => tagged("saved_reply", s.text, { max: 350, attributes: { name: s.name } }))
-		.join("\n");
-
-	const kbSnippets = [
-		...sources.map((a) =>
-			tagged("help_article", a.text, { attributes: { title: a.title, url: a.url } }),
-		),
-		...actionResults.map((r) =>
-			tagged("action_result", r.body, {
-				attributes: { name: r.name, what: r.description },
-			}),
-		),
-	].join("\n\n");
-
 	return {
 		conv,
 		/** What the customer's latest message says ("" when it's only files). */
 		question,
+		identity,
+		actionContext,
 		subject: tagged("subject", conv.subject || "(no subject)", { max: 300 }),
 		transcript,
 		customerSummary,
-		savedSnippets,
-		kbSnippets,
-		sources,
+		/** The pieces of articles, sources and saved replies that match, best first. */
+		found,
+		/** What the reading actions Mailroom can fill in answered. */
+		actionResults,
+		/** The team's most used saved replies (the Copilot's, for how they write). */
+		saved,
 	};
 }
 
@@ -559,8 +447,38 @@ export async function draftReplyWithAi(
 	if (!cfgRow.copilot_enabled)
 		throw new ApiError(403, "ai_disabled", "AI Copilot is turned off in Settings");
 
-	const { conv, subject, transcript, customerSummary, savedSnippets, kbSnippets, sources } =
+	const { conv, subject, transcript, customerSummary, found, actionResults, saved } =
 		await buildContext(actor, conversationId);
+	const kbSnippets = [
+		...found
+			.filter((h) => h.kind !== "saved")
+			.map((h) =>
+				tagged("help_article", h.heading ? `${h.heading}\n${h.text}` : h.text, {
+					attributes: { title: h.title, url: h.url },
+				}),
+			),
+		...actionResults.map((r) =>
+			tagged("action_result", r.body, {
+				attributes: { name: r.name, what: r.description },
+			}),
+		),
+	].join("\n\n");
+	// The ones that match the question first, then the ones they use most.
+	const matching = found.filter((h) => h.kind === "saved").map((h) => h.ref);
+	const savedSnippets = [
+		...saved.filter((s) => matching.includes(s.id)),
+		...saved.filter((s) => !matching.includes(s.id)),
+	]
+		.slice(0, 8)
+		.map((s) => tagged("saved_reply", s.text, { max: 350, attributes: { name: s.name } }))
+		.join("\n");
+	const sources = [
+		...new Map(
+			found
+				.filter((h) => h.kind !== "saved")
+				.map((h) => [docKey(h), { id: h.ref, title: h.title, url: h.url }]),
+		).values(),
+	];
 
 	const system = [
 		"You are a concise, helpful customer support assistant drafting a reply for a human teammate.",
@@ -593,10 +511,7 @@ export async function draftReplyWithAi(
 		{ role: "system", content: system },
 		{ role: "user", content: user },
 	]);
-	return {
-		text,
-		sources: sources.map(({ id, title, url }) => ({ id, title, url })),
-	};
+	return { text, sources };
 }
 
 export async function summarizeConversationWithAi(actor: InboxActor, conversationId: string) {

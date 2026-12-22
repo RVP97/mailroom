@@ -1,17 +1,25 @@
 import { and, desc, eq } from "drizzle-orm";
 import { z } from "zod";
+import {
+	piecesOf,
+	type Section,
+	searchKnowledge,
+	sectionsOfHtml,
+	sectionsOfMarkdown,
+} from "./ai-search";
 import { isPrivateWebhookHost } from "./automations";
-import { db, schema } from "./db";
+import { batch, db, schema } from "./db";
 import { ApiError, notFound, validation } from "./errors";
 import { decryptSecret, encryptSecret, organizationOf } from "./org-aws";
 import { iso } from "./time";
 
 /**
- * AI Agent 2.0:
- *  - Knowledge Sources: crawl docs URLs, sitemap.xml feeds, or Markdown text into indexed chunks
- *    automatically grounded into AI Copilot drafts and the AI Auto-Responder.
- *  - Custom AI Actions: SSRF-guarded HTTP GET/POST tools the AI agent can invoke to fetch live
- *    customer/order/billing state before replying.
+ * What the AI agent is given besides the Help Center:
+ *  - Knowledge sources: a web page, a sitemap's pages or pasted text, kept in pieces that
+ *    src/server/ai-search.ts ranks for each question.
+ *  - Actions: the organization's own HTTPS endpoints, called with SSRF guards. Who the customer is
+ *    comes from Mailroom (a verified identity), never from the model, and one that changes
+ *    something runs on its own only once the organization allows it.
  */
 
 const sourceInput = z.object({
@@ -46,6 +54,8 @@ const actionInput = z.object({
 	headers: z.record(z.string().trim().min(1).max(64), z.string().max(1000)).optional(),
 	body_template: z.string().max(8000).nullable().optional(),
 	enabled: z.boolean().optional(),
+	run_alone: z.boolean().optional(),
+	public_data: z.boolean().optional(),
 });
 
 /** Strip HTML markup to readable plain text for chunking. */
@@ -164,91 +174,136 @@ export async function listKnowledgeSources(organizationId: string) {
 		.orderBy(desc(schema.aiKnowledgeSources.updated_at));
 }
 
+type Page = { title: string; url: string | null; pieces: Section[] };
+
+/** What a source says now, page by page. */
+async function readSource(v: {
+	kind: string;
+	title: string;
+	url?: string | null;
+	content?: string | null;
+}): Promise<Page[]> {
+	if (v.kind === "markdown") {
+		if (!v.content?.trim()) throw validation("content: paste Markdown or text knowledge");
+		return [
+			{
+				title: v.title,
+				url: v.url ?? null,
+				pieces: piecesOf(sectionsOfMarkdown(v.content)),
+			},
+		];
+	}
+	const page = (html: string, url: string, title: string): Page => ({
+		title: entitiesOut(htmlToPlainText(html).title) || title,
+		url,
+		pieces: piecesOf(sectionsOfHtml(html)),
+	});
+	if (!v.url) throw validation("url: enter the address to read");
+	if (v.kind === "url") return [page(await fetchPublicPage(v.url), v.url, v.title)];
+	// sitemap.xml: up to MAX_PAGES of its pages.
+	const xml = await fetchPublicPage(v.url);
+	const locs = [...xml.matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/gi)]
+		.map((m) => (m[1] ?? "").replace(/&amp;/g, "&"))
+		.filter((u) => /^https?:\/\//i.test(u) && !isPrivateWebhookHost(u))
+		.slice(0, MAX_PAGES);
+	if (!locs.length) throw validation("No <loc> URLs found in that sitemap");
+	const pages: Page[] = [];
+	for (const url of locs) {
+		try {
+			pages.push(page(await fetchPublicPage(url), url, url));
+		} catch {
+			// One page that doesn't open doesn't stop the others.
+		}
+	}
+	return pages;
+}
+
+const entitiesOut = (s: string | null) =>
+	s
+		?.replace(/&quot;/gi, '"')
+		.replace(/&#0?39;|&apos;/gi, "'")
+		.replace(/&amp;/gi, "&") ?? null;
+
+const MAX_PAGES = 8;
+
+const chunksOf = (pages: Page[], sourceId: string, org: string, at: string) =>
+	pages.flatMap((page) =>
+		page.pieces.map((p) => ({
+			id: `kc_${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`,
+			source_id: sourceId,
+			organization_id: org,
+			title: page.title.slice(0, 160),
+			url: page.url,
+			content: p.heading ? `${p.heading}\n${p.text}` : p.text,
+			created_at: at,
+		})),
+	);
+
 export async function addKnowledgeSource(organizationId: string, raw: unknown, now = Date.now()) {
 	const v = sourceInput.parse(raw ?? {});
 	const org = await organizationOf(organizationId);
 	const id = `ks_${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`;
 	const at = iso(now);
-
-	const extracted: { title: string; url: string | null; text: string }[] = [];
-	if (v.kind === "markdown") {
-		if (!v.content?.trim()) throw validation("content: paste Markdown or text knowledge");
-		extracted.push({ title: v.title, url: v.url ?? null, text: v.content.trim() });
-	} else if (v.kind === "url") {
-		if (!v.url) throw validation("url: enter a page URL to crawl");
-		const html = await fetchPublicPage(v.url);
-		const parsed = htmlToPlainText(html);
-		extracted.push({ title: parsed.title || v.title, url: v.url, text: parsed.text });
-	} else {
-		// sitemap.xml -> crawl up to 8 pages
-		if (!v.url) throw validation("url: enter a sitemap.xml URL");
-		const xml = await fetchPublicPage(v.url);
-		const locs = [...xml.matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/gi)]
-			.map((m) => m[1] ?? "")
-			.filter((u) => /^https?:\/\//i.test(u) && !isPrivateWebhookHost(u))
-			.slice(0, 8);
-		if (!locs.length) throw validation("No <loc> URLs found in that sitemap");
-		for (const pageUrl of locs) {
-			try {
-				const html = await fetchPublicPage(pageUrl);
-				const parsed = htmlToPlainText(html);
-				if (parsed.text)
-					extracted.push({
-						title: parsed.title || pageUrl,
-						url: pageUrl,
-						text: parsed.text,
-					});
-			} catch {
-				// Skip individual unreachable pages in a sitemap.
-			}
-		}
-	}
-
-	const chunkRows: (typeof schema.aiKnowledgeChunks.$inferInsert)[] = [];
-	for (const doc of extracted) {
-		for (const piece of chunkText(doc.text)) {
-			chunkRows.push({
-				id: `kc_${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`,
-				source_id: id,
-				organization_id: org,
-				title: doc.title.slice(0, 160),
-				url: doc.url,
-				content: piece,
-				created_at: at,
-			});
-		}
-	}
-
-	await db.insert(schema.aiKnowledgeSources).values({
-		id,
-		organization_id: org,
-		kind: v.kind,
-		title: v.title,
-		url: v.url ?? null,
-		content: v.kind === "markdown" ? (v.content ?? null) : null,
-		chunks_count: chunkRows.length,
-		status: chunkRows.length ? "ready" : "error",
-		last_error: chunkRows.length ? null : "No readable text found",
-		last_synced_at: at,
-		created_at: at,
-		updated_at: at,
-	});
-	// Insert chunks in batches (D1 batch avoids N+1 roundtrips and partial counts).
-	for (let i = 0; i < chunkRows.length; i += 50) {
-		const slice = chunkRows.slice(i, i + 50);
-		if (slice.length === 1 && slice[0]) {
-			await db.insert(schema.aiKnowledgeChunks).values(slice[0]);
-		} else if (slice.length > 1) {
-			await db.batch(
-				slice.map((chunk) => db.insert(schema.aiKnowledgeChunks).values(chunk)) as never,
-			);
-		}
-	}
+	const chunks = chunksOf(await readSource(v), id, org, at);
+	// All or nothing: the agent's search indexes a source once, as it finds it.
+	await batch([
+		db.insert(schema.aiKnowledgeSources).values({
+			id,
+			organization_id: org,
+			kind: v.kind,
+			title: v.title,
+			url: v.url ?? null,
+			content: v.kind === "markdown" ? (v.content ?? null) : null,
+			chunks_count: chunks.length,
+			status: chunks.length ? "ready" : "error",
+			last_error: chunks.length ? null : "No readable text found",
+			last_synced_at: at,
+			created_at: at,
+			updated_at: at,
+		}),
+		...chunks.map((c) => db.insert(schema.aiKnowledgeChunks).values(c)),
+	]);
 	return db
 		.select()
 		.from(schema.aiKnowledgeSources)
 		.where(eq(schema.aiKnowledgeSources.id, id))
 		.get();
+}
+
+/** Reads a crawled source again. When it can't be read, what it said before stays. */
+export async function refreshKnowledgeSource(organizationId: string, id: string, now = Date.now()) {
+	const org = await organizationOf(organizationId);
+	const t = schema.aiKnowledgeSources;
+	const mine = and(eq(t.id, id), eq(t.organization_id, org));
+	const row = await db.select().from(t).where(mine).get();
+	if (!row) throw notFound("Knowledge source");
+	const at = iso(now);
+	const failed = async (message: string) => {
+		await db.update(t).set({ status: "error", last_error: message }).where(mine);
+		return db.select().from(t).where(mine).get();
+	};
+	let chunks: ReturnType<typeof chunksOf>;
+	try {
+		chunks = chunksOf(await readSource(row), row.id, org, at);
+	} catch (error) {
+		return failed(error instanceof Error ? error.message : "It couldn't be read");
+	}
+	if (!chunks.length) return failed("No readable text found");
+	await batch([
+		db.delete(schema.aiKnowledgeChunks).where(eq(schema.aiKnowledgeChunks.source_id, row.id)),
+		...chunks.map((c) => db.insert(schema.aiKnowledgeChunks).values(c)),
+		db
+			.update(t)
+			.set({
+				status: "ready",
+				last_error: null,
+				chunks_count: chunks.length,
+				last_synced_at: at,
+				updated_at: at,
+			})
+			.where(mine),
+	]);
+	return db.select().from(t).where(mine).get();
 }
 
 export async function deleteKnowledgeSource(organizationId: string, id: string) {
@@ -266,45 +321,94 @@ export async function deleteKnowledgeSource(organizationId: string, id: string) 
 	return { deleted: true, id: removed.id };
 }
 
-function normalizeText(s: string): string {
-	return s
-		.toLowerCase()
-		.normalize("NFD")
-		.replace(/\p{Diacritic}/gu, "");
-}
-
-/** Retrieve top matching knowledge chunks for a customer question (Unicode & diacritic aware). */
+/** The knowledge sources' pieces that best answer a question. */
 export async function searchKnowledgeChunks(organizationId: string, query: string, limit = 4) {
-	const terms = normalizeText(query)
-		.split(/[^\p{L}\p{N}]+/u)
-		.filter((t) => t.length >= 2);
-	if (!terms.length) return [];
-	const org = await organizationOf(organizationId);
-	const rows = await db
-		.select()
-		.from(schema.aiKnowledgeChunks)
-		.where(eq(schema.aiKnowledgeChunks.organization_id, org))
-		.orderBy(desc(schema.aiKnowledgeChunks.created_at))
-		.limit(1000);
-	if (!rows.length) return [];
-	const scored = rows
-		.map((r) => {
-			const normTitle = normalizeText(r.title);
-			const hay = `${normTitle} ${normalizeText(r.content)}`;
-			let score = 0;
-			for (const t of terms) {
-				if (normTitle.includes(t)) score += 3;
-				if (hay.includes(t)) score += 1;
-			}
-			return { row: r, score };
-		})
-		.filter((x) => x.score > 0)
-		.sort((a, b) => b.score - a.score)
-		.slice(0, limit);
-	return scored.map((s) => s.row);
+	return (await searchKnowledge(organizationId, query, { limit, kinds: ["source"] })).map(
+		(h) => ({ id: h.ref, title: h.title, url: h.url, content: h.text }),
+	);
 }
 
-// ── Custom AI HTTP Actions (tool calling) ────────────────────────────────────
+// ── Actions ──────────────────────────────────────────────────────────────────
+
+type ActionRow = typeof schema.aiActions.$inferSelect;
+
+/** Who the customer provably is and what they wrote about: what Mailroom itself fills in. */
+export type ActionContext = {
+	identity: { email: string | null; userId: string | null } | null;
+	conversationId: string;
+	subject: string;
+};
+
+const PLACEHOLDER = /\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g;
+const placeholdersOf = (a: Pick<ActionRow, "url" | "body_template" | "method">) => [
+	...new Set(
+		[
+			...`${a.url} ${a.method === "POST" ? (a.body_template ?? "") : ""}`.matchAll(
+				PLACEHOLDER,
+			),
+		].map((m) => m[1] as string),
+	),
+];
+
+/**
+ * Who a placeholder is about, by its name: these are only ever the verified customer's, whatever
+ * the model or the customer says. The rest ({{order_id}}) the model fills in.
+ */
+function ownPart(name: string): "email" | "user" | "conversation" | "subject" | null {
+	const n = name.toLowerCase().replace(/[^a-z0-9]/g, "");
+	if (n === "conversationid") return "conversation";
+	if (n === "subject") return "subject";
+	if (n === "contact" || n === "customer" || /e?mail(address)?$|^e?mail/.test(n)) return "email";
+	if (
+		/^(user|customer|client|account|member|contact|visitor|person)(id|ref|uuid|number)?$/.test(
+			n,
+		)
+	)
+		return "user";
+	return null;
+}
+
+/** What an action asks for, and why the agent can't run it as it is (null: it can). */
+export function actionNeeds(
+	a: Pick<ActionRow, "url" | "body_template" | "method" | "run_alone" | "public_data">,
+) {
+	const all = placeholdersOf(a);
+	const fromModel = all.filter((p) => !ownPart(p));
+	const customer = all.some((p) => ["email", "user"].includes(ownPart(p) ?? ""));
+	return {
+		/** Values the agent takes from the conversation. */
+		from_model: fromModel,
+		/** It says who the customer is, so only verified customers get it. */
+		about_customer: customer,
+		blocked:
+			a.method !== "GET" && !a.run_alone
+				? "It changes something: allow the agent to run it on its own first."
+				: fromModel.length && !customer && !a.public_data
+					? `Anyone could type someone else's ${fromModel[0]}. Add {{email}} or {{user_id}} so your endpoint can check it's theirs, or mark its answer as public.`
+					: null,
+	};
+}
+
+/** The placeholders Mailroom fills in for this conversation; null: one of them isn't known. */
+export function ownParams(
+	a: Pick<ActionRow, "url" | "body_template" | "method">,
+	c: ActionContext,
+): Record<string, string> | null {
+	const out: Record<string, string> = {};
+	for (const p of placeholdersOf(a)) {
+		const part = ownPart(p);
+		if (!part) continue;
+		const v = {
+			email: c.identity?.email,
+			user: c.identity?.userId,
+			conversation: c.conversationId,
+			subject: c.subject,
+		}[part]?.trim();
+		if (!v) return null;
+		out[p] = v;
+	}
+	return out;
+}
 
 export async function listAiActions(organizationId: string) {
 	const org = await organizationOf(organizationId);
@@ -313,18 +417,23 @@ export async function listAiActions(organizationId: string) {
 		.from(schema.aiActions)
 		.where(eq(schema.aiActions.organization_id, org))
 		.orderBy(desc(schema.aiActions.updated_at));
-	return rows.map((r) => ({
-		id: r.id,
-		name: r.name,
-		description: r.description,
-		method: r.method as "GET" | "POST",
-		url: r.url,
-		has_headers: Boolean(r.headers_encrypted),
-		body_template: r.body_template,
-		enabled: r.enabled,
-		updated_at: r.updated_at,
-	}));
+	return rows.map(actionView);
 }
+
+const actionView = (r: ActionRow) => ({
+	id: r.id,
+	name: r.name,
+	description: r.description,
+	method: r.method as "GET" | "POST",
+	url: r.url,
+	has_headers: Boolean(r.headers_encrypted),
+	body_template: r.body_template,
+	enabled: r.enabled,
+	run_alone: r.run_alone,
+	public_data: r.public_data,
+	needs: actionNeeds(r),
+	updated_at: r.updated_at,
+});
 
 function assertSafeActionUrlTemplate(rawUrl: string): URL {
 	// Placeholders are only permitted in path/query, never in scheme, userinfo, host, or port.
@@ -379,6 +488,8 @@ export async function saveAiAction(organizationId: string, raw: unknown, now = D
 		body_template:
 			v.body_template !== undefined ? v.body_template : (existing?.body_template ?? null),
 		enabled: v.enabled ?? existing?.enabled ?? true,
+		run_alone: v.run_alone ?? existing?.run_alone ?? false,
+		public_data: v.public_data ?? existing?.public_data ?? false,
 		created_at: existing?.created_at ?? at,
 		updated_at: at,
 	};
@@ -387,17 +498,7 @@ export async function saveAiAction(organizationId: string, raw: unknown, now = D
 	} else {
 		await db.insert(schema.aiActions).values(row);
 	}
-	return {
-		id: row.id,
-		name: row.name,
-		description: row.description,
-		method: row.method as "GET" | "POST",
-		url: row.url,
-		has_headers: Boolean(row.headers_encrypted),
-		body_template: row.body_template,
-		enabled: row.enabled,
-		updated_at: row.updated_at,
-	};
+	return actionView(row);
 }
 
 export async function deleteAiAction(organizationId: string, id: string) {
@@ -415,6 +516,7 @@ export async function executeAiAction(
 	organizationId: string,
 	actionName: string,
 	params: Record<string, string>,
+	o: { timeoutMs?: number; idempotencyKey?: string } = {},
 ): Promise<{ status: number; body: string }> {
 	const org = await organizationOf(organizationId);
 	const action = await db
@@ -456,11 +558,13 @@ export async function executeAiAction(
 		>;
 		for (const [k, v] of Object.entries(rawHeaders)) headers[k] = v;
 	}
+	// The same change asked for twice for one message is one change, where the endpoint honors it.
+	if (action.method !== "GET" && o.idempotencyKey) headers["idempotency-key"] = o.idempotencyKey;
 	const init: RequestInit = {
 		method: action.method,
 		headers,
 		redirect: "manual",
-		signal: AbortSignal.timeout(8_000),
+		signal: AbortSignal.timeout(Math.min(8_000, o.timeoutMs ?? 8_000)),
 	};
 	if (action.method === "POST" && action.body_template) {
 		headers["content-type"] = headers["content-type"] ?? "application/json";
@@ -475,39 +579,33 @@ export async function executeAiAction(
 	return { status: res.status, body };
 }
 
-/** Run enabled GET custom AI actions whose {{param}} placeholders can be filled from conversation context. */
+/**
+ * Runs, before the model is asked, the reading actions Mailroom can fill in on its own (at most
+ * three): "their last order" is usually what the question is about.
+ */
 export async function gatherAiActionContext(
 	organizationId: string,
-	params: Record<string, string>,
+	context: ActionContext,
 ): Promise<{ name: string; description: string; body: string }[]> {
-	const actions = (await listAiActions(organizationId)).filter(
-		(a) => a.enabled && a.method === "GET",
-	);
-	if (!actions.length) return [];
-	const runnable = actions
-		.filter((a) => {
-			const keys = [...a.url.matchAll(/\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g)].map(
-				(m) => m[1] ?? "",
-			);
-			return keys.every((k) => Boolean(params[k]?.trim()));
+	const ready = (await listAiActions(organizationId))
+		.filter((a) => a.enabled && a.method === "GET" && !a.needs.from_model.length)
+		.flatMap((a) => {
+			const params = ownParams(a, context);
+			return params ? [{ a, params }] : [];
 		})
 		.slice(0, 3);
-	const out: { name: string; description: string; body: string }[] = [];
-	await Promise.all(
-		runnable.map(async (a) => {
+	const results = await Promise.all(
+		ready.map(async ({ a, params }) => {
 			try {
 				const res = await executeAiAction(organizationId, a.name, params);
-				if (res.status >= 200 && res.status < 300 && res.body.trim()) {
-					out.push({
-						name: a.name,
-						description: a.description,
-						body: res.body.slice(0, 1500),
-					});
-				}
+				return res.status >= 200 && res.status < 300 && res.body.trim()
+					? [{ name: a.name, description: a.description, body: res.body.slice(0, 1500) }]
+					: [];
 			} catch {
-				// Live action failures never block drafting a reply.
+				// An endpoint that's down never stops a reply.
+				return [];
 			}
 		}),
 	);
-	return out;
+	return results.flat();
 }

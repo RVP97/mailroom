@@ -235,6 +235,7 @@ export const getConversationFn = createServerFn({ method: "GET" })
 				contact,
 				articles,
 				aiRow,
+				aiRuns,
 			] = await Promise.all([
 				getConversation(actor, id, {
 					html: true,
@@ -289,6 +290,9 @@ export const getConversationFn = createServerFn({ method: "GET" })
 				import("@/server/ai")
 					.then((m) => m.getAiSettings(context.organizationId))
 					.catch(() => null),
+				import("@/server/ai-runs")
+					.then((m) => m.conversationRuns(actor, id))
+					.catch(() => []),
 			]);
 			const settings = settingsOf(inbox);
 			return {
@@ -307,6 +311,8 @@ export const getConversationFn = createServerFn({ method: "GET" })
 					configured: Boolean(aiRow?.api_key_encrypted),
 					copilot: Boolean(aiRow?.api_key_encrypted && aiRow.copilot_enabled),
 					auto_mode: aiRow?.auto_mode ?? "off",
+					/** What the agent did with this conversation's messages, newest first. */
+					runs: aiRuns,
 				},
 				variables: VARIABLES.map((v) => ({ ...v })),
 				workflow: {

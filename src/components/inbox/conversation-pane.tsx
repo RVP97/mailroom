@@ -37,6 +37,7 @@ import { AnswerMenu } from "@/components/answer-menu";
 import { ApiDrawer } from "@/components/api-drawer";
 import { ChatThread, type Live } from "@/components/chat-thread";
 import { Confirm } from "@/components/confirm";
+import { AgentAnswers } from "@/components/inbox/agent-answers";
 import { CompanyAndIssuesCards } from "@/components/inbox/company-and-issues-cards";
 import { EmailHtmlFrame } from "@/components/inbox/email-html-frame";
 import {
@@ -514,6 +515,11 @@ function Pane({
 					</Detail>
 				)}
 			</dl>
+
+			<AgentAnswers
+				runs={data.ai.runs}
+				canMark={canReply}
+			/>
 
 			{/* Contact + PersonPanel + Previous conversations */}
 			<div className="flex flex-col gap-4 border-t border-border pt-4">

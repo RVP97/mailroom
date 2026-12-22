@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { z } from "zod";
 import { AccessLogCard } from "@/components/access-log-card";
-import { AiSettingsCard } from "@/components/ai-settings-card";
+import { AiSettings } from "@/components/ai-settings-card";
 import { ArchiveCard } from "@/components/archive-card";
 import { DigestCard } from "@/components/digest-card";
 import { FirewallCard, FirewallsOverview } from "@/components/firewall-card";
@@ -35,11 +35,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import {
-	AiKnowledgeAndActionsCard,
-	OmnichannelCard,
-	StatusPageAndPortalCard,
-} from "@/components/v3-platform-cards";
+import { OmnichannelCard, StatusPageAndPortalCard } from "@/components/v3-platform-cards";
 import { accessLogFn, firewallsFn } from "@/functions/recipients";
 import { renameOrganizationFn, teamFn } from "@/functions/team";
 import { errorMessage } from "@/lib/errors";
@@ -294,8 +290,7 @@ function Settings() {
 					value="ai"
 					className="flex flex-col gap-6"
 				>
-					<AiSettingsCard canEdit={canManage} />
-					<AiKnowledgeAndActionsCard canEdit={canManage} />
+					<AiSettings canEdit={canManage} />
 				</TabsContent>
 				<TabsContent
 					value="integrations"

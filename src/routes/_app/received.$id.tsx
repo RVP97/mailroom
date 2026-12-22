@@ -149,7 +149,7 @@ function ConversationSketch() {
 		people: [],
 		saved: [],
 		articles: [],
-		ai: { configured: false, copilot: false, auto_mode: "off" },
+		ai: { configured: false, copilot: false, auto_mode: "off", runs: [] },
 		variables: [],
 		workflow: { tags: [], undo_seconds: 0, signature: false, sla: false },
 		contact: null,

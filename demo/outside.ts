@@ -4,6 +4,7 @@
  * leaves the visitor's browser.
  */
 
+import { demoModel } from "./ai-model";
 import { clockTime, realNow } from "./clock";
 import { onSesSend } from "./ses";
 
@@ -130,6 +131,7 @@ export function installOutside() {
 		if (url.host.endsWith(".amazonaws.com")) return aws(url, request);
 		if (url.host === "cloudflare-dns.com" || url.host === "dns.google") return dns(url);
 		if (url.host.endsWith("googleapis.com") || url.host.endsWith("google.com")) return json({});
+		if (url.host === "api.anthropic.com") return demoModel(request);
 		if (url.host === "api.github.com") return real(input, init);
 		// One of the demo's webhook endpoints was down for half a day a week ago: its deliveries
 		// failed and were retried.

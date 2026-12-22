@@ -2,7 +2,7 @@ import { and, eq } from "drizzle-orm";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { saveAiSettings, testAiConnection } from "@/server/ai";
 import { AUTO_LIMITS, maybeAutoRespond } from "@/server/ai-auto";
-import { saveAiAction } from "@/server/ai-knowledge";
+import { addKnowledgeSource, saveAiAction } from "@/server/ai-knowledge";
 import { jsonIn, tagged } from "@/server/ai-prompt";
 import {
 	getChatWidget,
@@ -50,8 +50,13 @@ afterEach(async () => {
 // biome-ignore lint/suspicious/noExplicitAny: request bodies, read loosely in tests
 type Json = any;
 
-const says = (o: { confident?: unknown; reply?: string; reason?: string }) => JSON.stringify(o);
-const SURE = says({ confident: true, reply: "Yes, breakfast is included." });
+const says = (o: { confident?: unknown; reply?: string; reason?: string; sources?: string[] }) =>
+	JSON.stringify(o);
+/** A sure answer names what it rests on: A1, the guide below. */
+const SURE = says({ confident: true, reply: "Yes, breakfast is included.", sources: ["A1"] });
+const GUIDE = `# Meals and orders
+Breakfast is included with every stay. Dinner is from 7 pm, and we say hello at the door.
+Questions about the status of an order: an order shows in your account within a day.`;
 
 /** The outside world: AWS and the inbox's bucket, the AI provider, and live actions. */
 function outside(answer: string | ((prompt: Json) => string | Promise<string>) = SURE) {
@@ -106,6 +111,7 @@ async function setUp(mode: "draft" | "reply" = "reply") {
 		{ provider: "anthropic", api_key: "sk-ant-test-1234", auto_mode: mode },
 		"user_admin",
 	);
+	await addKnowledgeSource(org.id, { kind: "markdown", title: "House guide", content: GUIDE });
 	return { org, inbox, to: inbox.address };
 }
 

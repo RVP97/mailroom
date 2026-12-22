@@ -138,6 +138,26 @@ export async function inboxReport(actor: InboxActor, o: ReportInput = {}) {
 		)
 		.limit(CAP);
 
+	// Conversations the agent passed to a person after telling the customer so: its message there
+	// isn't an answer.
+	const run = schema.aiRuns;
+	const passedOn = new Set(
+		(
+			await db
+				.selectDistinct({ id: run.conversation_id })
+				.from(run)
+				.where(
+					and(
+						inArray(run.organization_id, actor.brands.length ? actor.brands : [""]),
+						// Written out: a bound value wouldn't use the partial index.
+						sql`${run.told_customer} = 1`,
+						gte(run.created_at, prevStart),
+					),
+				)
+				.limit(CAP)
+		).map((x) => x.id),
+	);
+
 	// Agents' drafts: discarded ones are only in the activity.
 	const discarded = await db
 		.select({ at: a.created_at, detail: a.detail })
@@ -236,7 +256,7 @@ export async function inboxReport(actor: InboxActor, o: ReportInput = {}) {
 		}
 		let deflected = 0;
 		for (const id of agentOnlyConvIds) {
-			if (!humanConvIds.has(id)) deflected++;
+			if (!humanConvIds.has(id) && !passedOn.has(id)) deflected++;
 		}
 		return {
 			conversations: rows.length,

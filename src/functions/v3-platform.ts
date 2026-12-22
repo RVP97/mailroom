@@ -6,6 +6,7 @@ import {
 	deleteKnowledgeSource,
 	listAiActions,
 	listKnowledgeSources,
+	refreshKnowledgeSource,
 	saveAiAction,
 } from "@/server/ai-knowledge";
 import { can, orgMiddleware } from "@/server/middleware";
@@ -96,6 +97,13 @@ export const deleteKnowledgeSourceFn = createServerFn({ method: "POST" })
 		call(() => deleteKnowledgeSource(context.organizationId, data.id)),
 	);
 
+export const refreshKnowledgeSourceFn = createServerFn({ method: "POST" })
+	.middleware([can("settings:manage")])
+	.validator(z.object({ id: z.string() }))
+	.handler(({ data, context }) =>
+		call(() => refreshKnowledgeSource(context.organizationId, data.id)),
+	);
+
 export const saveAiActionFn = createServerFn({ method: "POST" })
 	.middleware([can("settings:manage")])
 	.validator(
@@ -108,6 +116,8 @@ export const saveAiActionFn = createServerFn({ method: "POST" })
 			headers: z.record(z.string(), z.string()).optional(),
 			body_template: z.string().max(8000).nullable().optional(),
 			enabled: z.boolean().optional(),
+			run_alone: z.boolean().optional(),
+			public_data: z.boolean().optional(),
 		}),
 	)
 	.handler(({ data, context }) => call(() => saveAiAction(context.organizationId, data)));
