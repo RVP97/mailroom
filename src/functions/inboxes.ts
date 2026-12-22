@@ -1,6 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
+import type { Row } from "@/components/inbox/rows";
 import { maskDigits } from "@/lib/roles";
 import { brandIn, viewScope } from "@/server/brands";
 import {
@@ -79,7 +80,7 @@ const listFilter = z.object({
 	priority: z.enum(PRIORITIES).nullish(),
 	sla: z.enum(["due", "breached"]).nullish(),
 	held: z.boolean().nullish(),
-	search: z.string().max(200).nullish(),
+	search: z.string().max(500).nullish(),
 	after: z.string().nullish(),
 });
 
@@ -119,6 +120,7 @@ export const listConversationsFn = createServerFn({ method: "GET" })
 				for (const t of r.tags) if (!tags.has(t)) tags.set(t, "gray");
 			return {
 				...page,
+				data: page.data as Row[],
 				brands,
 				inboxes: inboxes.map(lite),
 				address: addresses.own ?? addresses.fallback,

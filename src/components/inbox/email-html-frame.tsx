@@ -1,5 +1,6 @@
 import { Image as ImageIcon, ShieldAlert } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { markHtml, useFind } from "@/components/inbox/found";
 import { Button } from "@/components/ui/button";
 
 const hasRemoteImages = (html: string) => /<img[^>]+src\s*=\s*["']?https?:/i.test(html);
@@ -25,7 +26,11 @@ export function EmailHtmlFrame({
 	const [showImages, setShowImages] = useState(false);
 	const [height, setHeight] = useState(compact ? 220 : 320);
 	const remote = useMemo(() => hasRemoteImages(html), [html]);
-	const srcDoc = useMemo(() => `${csp(showImages)}${BASE}${html}`, [html, showImages]);
+	// Marked once it's in the browser: the server has no DOM to do it with.
+	const { terms } = useFind();
+	const [shown, setShown] = useState(html);
+	useEffect(() => setShown(terms.length ? markHtml(html, terms) : html), [html, terms]);
+	const srcDoc = useMemo(() => `${csp(showImages)}${BASE}${shown}`, [shown, showImages]);
 
 	return (
 		<div className="flex flex-col gap-2">

@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { createContext, type ReactNode, useContext, useEffect, useState } from "react";
+import { Snippet } from "@/components/inbox/found";
 import { OrgAvatar } from "@/components/org-avatar";
 import { OPEN_SWITCHER } from "@/components/org-switcher";
 import { useTheme } from "@/components/theme-provider";
@@ -49,6 +50,8 @@ const KIND: Record<Hit["kind"], { label: string; icon: LucideIcon }> = {
 	article: { label: "Help articles", icon: LifeBuoy },
 	domain: { label: "Domains", icon: Globe },
 };
+
+const nameOf = (from: string) => from.replace(/\s*<[^>]*>$/, "").replace(/^"|"$/g, "") || from;
 
 /** A hit's value for the menu: always matches what was typed, so the menu never hides it. */
 const hitValue = (h: Hit, q: string) => `${h.kind} ${h.id} ${h.title} ${h.detail ?? ""} ${q}`;
@@ -235,11 +238,29 @@ export function CommandMenu({
 															return <Icon strokeWidth={1.75} />;
 														})()}
 														<span className="min-w-0 flex-1 truncate">
-															{h.title}
-															{h.detail && (
-																<span className="ml-2 text-muted-foreground">
-																	{h.detail}
+															{h.match ? (
+																<span className="block truncate">
+																	{h.title}
 																</span>
+															) : (
+																h.title
+															)}
+															{h.match ? (
+																<span className="block truncate text-xs text-muted-foreground">
+																	{nameOf(h.match.from)}:{" "}
+																	<Snippet
+																		text={h.match.snippet}
+																		highlights={
+																			h.match.highlights
+																		}
+																	/>
+																</span>
+															) : (
+																h.detail && (
+																	<span className="ml-2 text-muted-foreground">
+																		{h.detail}
+																	</span>
+																)
 															)}
 														</span>
 														{h.brand && (
@@ -270,7 +291,22 @@ export function CommandMenu({
 									</Command.Group>
 								)}
 								{q.length > 1 && (
-									<Command.Group heading="Emails">
+									<Command.Group heading="Search">
+										<Item
+											value={`search the inbox ${q}`}
+											icon={MessageSquare}
+											onSelect={() =>
+												run(() =>
+													router.navigate({
+														to: "/received",
+														search: { q },
+													}),
+												)
+											}
+										>
+											Find messages in the Inbox with “
+											<span className="font-medium">{q}</span>”
+										</Item>
 										<Item
 											value={`search emails ${q}`}
 											icon={Search}

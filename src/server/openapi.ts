@@ -76,6 +76,9 @@ const GENERATED = generated as unknown as Generated;
 
 const ref = (name: string): JsonSchema => ({ $ref: `#/components/schemas/${name}` });
 
+const SEARCH_TEXT =
+	'Words anyone wrote, `"exact phrases"` and operators: `from:`, `to:`, `tag:`, `inbox:`, `is:open`, `is:snoozed`, `is:resolved`, `is:unread`, `assigned:me`, `assigned:nobody`, `after:2026-03-01`, `before:2026-04-01`, `has:attachment`.';
+
 /** Query parameters by name; `<operation> <name>` overrides one. */
 const QUERY: Record<string, string> = {
 	brand: "Only this brand: its id, slug or external id.",
@@ -123,6 +126,10 @@ const QUERY: Record<string, string> = {
 	"GET /conversations status": "`open` (the default), `snoozed`, `resolved` or `all`.",
 	"GET /inboxes/{id}/conversations status":
 		"`open` (the default), `snoozed`, `resolved` or `all`.",
+	"GET /conversations search": SEARCH_TEXT,
+	"GET /inboxes/{id}/conversations search": SEARCH_TEXT,
+	"GET /messages q": SEARCH_TEXT,
+	"GET /messages/search q": SEARCH_TEXT,
 	"GET /contacts/{id}/events before": "Only those before this time: the page's `next`.",
 	"GET /contacts/{id}/timeline before": "Only what's before this time: the page's `next`.",
 	"GET /conversations/{id} before": "Only messages before this time, for older pages.",

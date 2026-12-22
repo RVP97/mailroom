@@ -164,6 +164,28 @@ describe("a triage action before the server answers", () => {
 });
 
 describe("rows a live event names", () => {
+	it("keeps a search's order: by the message each was found by", () => {
+		const match = (day: string) => ({
+			id: "m",
+			kind: "note" as const,
+			at: `2026-05-0${day}T00:00:00.000Z`,
+			from: "Ana",
+			snippet: "",
+			highlights: [],
+		});
+		const page: ListPage = {
+			data: [row("a", 1, { match: match("9") }), row("b", 9, { match: match("8") })],
+			has_more: false,
+			views: { open: 2, mine: 0, unassigned: 0, snoozed: 0, overdue: 0, held: 0 },
+		};
+		const fresh = row("b", 9, { match: match("8"), unread: true });
+		const { data } = mergeRows(page, ["b"], { data: [fresh] });
+		expect(data.map((r) => [r.id, r.unread])).toEqual([
+			["a", false],
+			["b", true],
+		]);
+	});
+
 	it("changes them in place, adds new ones by date and drops those that left", () => {
 		const newer = row("d", 9, { unread: true });
 		const next = mergeRows(page, ["b", "c", "d"], {

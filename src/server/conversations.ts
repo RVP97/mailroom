@@ -1,7 +1,7 @@
-import { and, asc, desc, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, lt, or, type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 import { refuseFile } from "../lib/file-safety";
-import { maskDigits, maskedSearch, maskHeaders } from "../lib/permissions";
+import { maskDigits, maskHeaders } from "../lib/permissions";
 import { markdownToEmailHtml } from "../lib/reply-markdown";
 import { bareAddress } from "./aws/mime";
 import { isExternalChannel } from "./chat-delivery";
@@ -11,6 +11,7 @@ import { cfg } from "./env";
 import { ApiError, notFound, validation } from "./errors";
 import { attachmentsView, downloadUrl, parsedMessage, receivedView } from "./inbound";
 import { notifyInboxChange } from "./inbox-live";
+import type { SearchMatch } from "./inbox-search";
 import {
 	afterSavedReply,
 	assertFree,
@@ -35,6 +36,7 @@ import {
 	snooze,
 } from "./inbox-workflow";
 import { checkSendLists, type Inbox, type InboxActor, inboxFor, logInbox, need } from "./inboxes";
+import { forgetMessages, indexMessage } from "./message-index";
 import { iso } from "./time";
 import type { InboxEvent } from "./webhooks";
 
@@ -356,7 +358,9 @@ const chunk = <T>(list: T[], n: number) =>
 
 /** What an actor may see: their brands, and an agent only its inboxes (and nothing held from
  * agents: suspicious mail waits for a person). */
-function visible(actor: Pick<InboxActor, "brands" | "inboxIds"> & { type?: InboxActor["type"] }) {
+export function visible(
+	actor: Pick<InboxActor, "brands" | "inboxIds"> & { type?: InboxActor["type"] },
+) {
 	if (!actor.brands.length || actor.inboxIds?.length === 0) return sql`0`;
 	return and(
 		inArray(c.organization_id, actor.brands),
@@ -396,7 +400,8 @@ export interface ConversationFilter {
 	sla?: "due" | "breached" | null;
 	/** People only: conversations holding mail back from agents. */
 	held?: boolean | null;
-	/** In the subject or the contact. */
+	/** Words anyone wrote in it, its subject or who's in it, and operators (from:ana is:unread):
+	 * src/lib/inbox-query.ts. An is: in it counts before `status`. */
 	search?: string | null;
 	/** Only these, when they match the rest (at most 50: D1's parameter limit). */
 	ids?: string[] | null;
@@ -406,14 +411,14 @@ export interface ConversationFilter {
 	now?: number;
 }
 
-export async function listConversations(actor: InboxActor, f: ConversationFilter = {}) {
-	need(actor, "read");
-	const limit = Math.min(Math.max(f.limit ?? 25, 1), 100);
+/** The conditions a filter puts on conversations, apart from who may see them (`visible`) and
+ * what's searched for; null: nothing can match. */
+export async function conversationConds(actor: InboxActor, f: ConversationFilter) {
 	const at = iso(f.now ?? Date.now());
-	const conds = [visible(actor)];
+	const conds: (SQL | undefined)[] = [];
 	if (f.ids) conds.push(inArray(c.id, f.ids.slice(0, 50)));
 	if (f.inbox === "none") {
-		if (actor.inboxIds) return { has_more: false, data: [] };
+		if (actor.inboxIds) return null;
 		conds.push(isNull(c.inbox_id));
 	} else if (f.inbox) conds.push(eq(c.inbox_id, (await inboxFor(actor, f.inbox)).id));
 	const status = f.status ?? "open";
@@ -422,64 +427,108 @@ export async function listConversations(actor: InboxActor, f: ConversationFilter
 	else if (status === "snoozed") conds.push(sql`${c.snoozed_until} > ${at}`);
 	else if (status !== "all") conds.push(eq(c.status, status));
 	if (f.unread) conds.push(sql`${unreadSql(actor.reader)} = 1`);
-	const held = or(isNull(c.claimed_until), sql`${c.claimed_until} > ${at}`);
-	if (f.assignee === "none")
-		conds.push(or(isNull(c.assignee), sql`${c.claimed_until} <= ${at}`) as never);
-	else if (f.assignee === "anyone") conds.push(sql`${c.assignee} IS NOT NULL`, held as never);
+	if (f.assignee === "none") conds.push(or(isNull(c.assignee), sql`${c.claimed_until} <= ${at}`));
+	else if (f.assignee === "anyone")
+		conds.push(and(sql`${c.assignee} IS NOT NULL`, stillClaimed(at)));
 	else if (f.assignee) {
 		const who = f.assignee === "me" ? actor.reader : f.assignee;
-		if (!who) return { has_more: false, data: [] };
-		conds.push(eq(c.assignee, who), held as never);
+		if (!who) return null;
+		conds.push(and(eq(c.assignee, who), stillClaimed(at)));
 	}
-	if (f.tag?.trim())
-		conds.push(
-			sql`EXISTS (SELECT 1 FROM json_each(coalesce(${c.tags}, '[]')) t WHERE t.value = ${f.tag.trim().toLowerCase()})`,
-		);
+	if (f.tag?.trim()) conds.push(tagged(f.tag));
 	if (f.priority) conds.push(eq(c.priority, f.priority));
 	if (f.sla === "breached") conds.push(sql`${c.sla_breached} IS NOT NULL`);
 	else if (f.sla === "due")
 		conds.push(sql`(${c.sla_first_due_at} IS NOT NULL OR ${c.sla_resolve_due_at} IS NOT NULL)`);
 	if (f.held && actor.type !== "agent") conds.push(sql`${c.held_at} IS NOT NULL`);
-	const search = f.search?.trim().toLowerCase();
-	if (search) {
-		const p = `%${search.replace(/[%_\\]/g, "\\$&")}%`;
-		// Subjects hold the digits a masked member sees dotted: their search can't test for them.
-		const inSubject = actor.masked ? maskedSearch(search) : search;
-		const ps = inSubject ? `%${inSubject.replace(/[%_\\]/g, "\\$&")}%` : null;
-		conds.push(
-			or(
-				eq(c.id, search),
-				...(ps ? [sql`lower(${c.subject}) LIKE ${ps} ESCAPE '\\'`] : []),
-				sql`lower(${c.contact}) LIKE ${p} ESCAPE '\\'`,
-				ps
-					? sql`EXISTS (SELECT 1 FROM ${re} m WHERE m.conversation_id = ${C_ID} AND (lower(m."from") LIKE ${p} ESCAPE '\\' OR lower(m.subject) LIKE ${ps} ESCAPE '\\'))`
-					: sql`EXISTS (SELECT 1 FROM ${re} m WHERE m.conversation_id = ${C_ID} AND lower(m."from") LIKE ${p} ESCAPE '\\')`,
-			) as never,
-		);
-	}
-	if (f.after) {
+	return conds;
+}
+
+/** Whoever has it still does (an agent's claim ends on its own). */
+export const stillClaimed = (at: string) =>
+	or(isNull(c.claimed_until), sql`${c.claimed_until} > ${at}`);
+
+export const tagged = (tag: string) =>
+	sql`EXISTS (SELECT 1 FROM json_each(coalesce(${c.tags}, '[]')) t WHERE t.value = ${tag.trim().toLowerCase()})`;
+
+/** The words in a conversation's subject or who's in it. Search uses it for what isn't in its
+ * index yet (src/server/inbox-search.ts). */
+export function named(actor: InboxActor, words: string) {
+	const search = words.trim().toLowerCase();
+	// Subjects hold the digits a masked member sees dotted: finding any digit in one, even "48",
+	// would tell them bit by bit.
+	const inSubject = !actor.masked || !/\d/.test(search);
+	return or(
+		eq(c.id, search),
+		...(inSubject ? [has(c.subject, search)] : []),
+		has(c.contact, search),
+		sql`EXISTS (SELECT 1 FROM ${re} m WHERE m.conversation_id = ${C_ID} AND (${has(sql`m."from"`, search)}${
+			inSubject ? sql` OR ${has(sql`m.subject`, search)}` : sql``
+		}))`,
+	);
+}
+
+/** A column with these words in it, whatever its case (D1 refuses a LIKE of over 50 bytes). */
+export const has = (column: unknown, words: string) =>
+	sql`instr(lower(${column}), ${words.trim().toLowerCase()}) > 0`;
+
+/** Conversations the actor may see that match, newest activity first, as rows for a list. */
+export async function conversationRows(
+	actor: InboxActor,
+	conds: (SQL | undefined)[],
+	o: { limit: number; after?: string | null; now?: number },
+) {
+	const all = [visible(actor), ...conds];
+	if (o.after) {
 		const cursor = await db
 			.select({ at: c.last_message_at })
 			.from(c)
-			.where(and(eq(c.id, f.after), visible(actor)))
+			.where(and(eq(c.id, o.after), visible(actor)))
 			.get();
 		if (cursor)
-			conds.push(
+			all.push(
 				or(
 					lt(c.last_message_at, cursor.at),
-					and(eq(c.last_message_at, cursor.at), lt(c.id, f.after)),
-				) as never,
+					and(eq(c.last_message_at, cursor.at), lt(c.id, o.after)),
+				),
 			);
 	}
 	const rows = await db
 		.select({ c, unread: unreadSql(actor.reader), drafts: draftsSql })
 		.from(c)
-		.where(and(...conds))
+		.where(and(...all))
 		.orderBy(desc(c.last_message_at), desc(c.id))
-		.limit(limit + 1);
+		.limit(o.limit);
+	return rows.map((r) => conversationView(r.c, r, actor, o.now));
+}
+
+export interface ConversationPage {
+	has_more: boolean;
+	/** `match`: while searching, the message each was found by, with its words around the match. */
+	data: (ReturnType<typeof conversationView> & { match: SearchMatch | null })[];
+	/** About a search: `problems`, what in it couldn't be used; `indexing`, how much of the older
+	 * messages is searchable so far, in percent (null: all). */
+	search: { problems: string[]; indexing: number | null } | null;
+}
+
+export async function listConversations(
+	actor: InboxActor,
+	f: ConversationFilter = {},
+): Promise<ConversationPage> {
+	need(actor, "read");
+	const limit = Math.min(Math.max(f.limit ?? 25, 1), 100);
+	if (f.search?.trim()) {
+		const { searchConversations } = await import("./inbox-search");
+		return searchConversations(actor, f.search, { ...f, limit });
+	}
+	const conds = await conversationConds(actor, f);
+	const rows = conds
+		? await conversationRows(actor, conds, { limit: limit + 1, after: f.after, now: f.now })
+		: [];
 	return {
 		has_more: rows.length > limit,
-		data: rows.slice(0, limit).map((r) => conversationView(r.c, r, actor, f.now)),
+		data: rows.slice(0, limit).map((r) => ({ ...r, match: null })),
+		search: null,
 	};
 }
 
@@ -607,6 +656,15 @@ async function readState(reader: string | null, conversationId: string, ids: str
 	return { mark: mark?.at ?? "", read: new Set(rows.map((r) => r.id)) };
 }
 const MAX_CHAT = 300;
+
+/** Its chat from one line on (a search found it), up to 2,000 lines; none when it isn't there. */
+export async function chatFrom(actor: InboxActor, id: string, line: string) {
+	await conversationFor(actor, id);
+	const { chatLines, teamLines } = await import("./chat");
+	const lines = await chatLines(id, { from: line, limit: 2000 });
+	const shown = lines.some((l) => l.id === line) ? await teamLines(lines) : [];
+	return shown.map((l) => ({ ...l, text: actor.masked ? maskDigits(l.text) : l.text }));
+}
 
 /**
  * A conversation with its timeline, newest page first: what came in (with bodies unless
@@ -1207,6 +1265,7 @@ export async function startConversation(
 			})
 			.onConflictDoNothing(),
 	] as never);
+	await indexMessage("reply", replyId);
 	await markRead(actor, { id: convId, channel: "email" }, true, now);
 	await logInbox(actor, {
 		brandId,
@@ -1265,6 +1324,10 @@ export async function mergeConversations(
 			.update(schema.chatMessages)
 			.set({ conversation_id: keep.id })
 			.where(inArray(schema.chatMessages.conversation_id, ids)),
+		db
+			.update(schema.messageIndex)
+			.set({ conversation_id: keep.id })
+			.where(inArray(schema.messageIndex.conversation_id, ids)),
 		db
 			.delete(schema.conversationRefs)
 			.where(inArray(schema.conversationRefs.conversation_id, ids)),
@@ -1353,9 +1416,9 @@ function visibleMessages(
 	);
 }
 
-export interface MessageSearch {
+export interface MessageFilter {
 	inbox?: string | null;
-	/** In from, to or the subject. */
+	/** Words in the message, its subject or its addresses, and operators (src/lib/inbox-query.ts). */
 	query?: string | null;
 	from?: string | null;
 	/** ISO date: received since. */
@@ -1367,26 +1430,19 @@ export interface MessageSearch {
 	limit?: number;
 }
 
-export async function searchMessages(actor: InboxActor, f: MessageSearch = {}) {
+/** Received messages, newest first. Everything anyone wrote, replies and notes too, is
+ * searchMessages (src/server/inbox-search.ts). */
+export async function listMessages(actor: InboxActor, f: MessageFilter = {}) {
 	need(actor, "read");
 	const limit = Math.min(Math.max(f.limit ?? 25, 1), 100);
 	const conds = [visibleMessages(actor)];
 	if (f.inbox === "none") conds.push(isNull(re.inbox_id));
 	else if (f.inbox) conds.push(eq(re.inbox_id, (await inboxFor(actor, f.inbox)).id));
-	const like = (s: string) =>
-		`%${s
-			.trim()
-			.toLowerCase()
-			.replace(/[%_\\]/g, "\\$&")}%`;
-	if (f.query?.trim())
-		conds.push(
-			or(
-				sql`lower(${re.from}) LIKE ${like(f.query)} ESCAPE '\\'`,
-				sql`lower(${re.to}) LIKE ${like(f.query)} ESCAPE '\\'`,
-				sql`lower(${re.subject}) LIKE ${like(f.query)} ESCAPE '\\'`,
-			) as never,
-		);
-	if (f.from?.trim()) conds.push(sql`lower(${re.from}) LIKE ${like(f.from)} ESCAPE '\\'`);
+	if (f.query?.trim()) {
+		const { receivedMatching } = await import("./inbox-search");
+		conds.push(await receivedMatching(actor, f.query));
+	}
+	if (f.from?.trim()) conds.push(has(re.from, f.from));
 	if (f.since) conds.push(sql`${re.created_at} >= ${f.since}`);
 	if (f.after_time) conds.push(sql`${re.created_at} > ${f.after_time}`);
 	if (f.has_attachments)
@@ -2226,6 +2282,7 @@ export async function sendReply(
 			)
 			.where(eq(c.id, x.id)),
 	] as never);
+	await indexMessage("reply", replyId);
 	if (!o.automatic) await slaReplied(x, sendAt ?? now);
 	await markRead(actor, x, true, now);
 	await logInbox(actor, {
@@ -2306,6 +2363,7 @@ export async function unsendReply(actor: InboxActor, replyId: string, now = Date
 			updated_at: iso(now),
 		})
 		.where(eq(rp.id, r.id));
+	await forgetMessages("messages", [r.id]);
 	// The conversation as if it hadn't been sent.
 	const others = await db
 		.select({ at: rp.sent_at })
@@ -2496,6 +2554,10 @@ async function purgeWhere(where: ReturnType<typeof and>, rounds: number) {
 				c.id,
 				rows.map((r) => r.id),
 			),
+		);
+		await forgetMessages(
+			"conversations",
+			rows.map((r) => r.id),
 		);
 		if (rows.length < 90) return;
 	}

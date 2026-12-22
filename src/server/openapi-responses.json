@@ -1813,7 +1813,22 @@
 				},
 				"held": { "type": "boolean" },
 				"held_at": { "type": ["string", "null"], "format": "date-time" },
-				"channel": { "type": "string", "enum": ["chat", "email", "telegram", "whatsapp"] }
+				"channel": { "type": "string", "enum": ["chat", "email", "telegram", "whatsapp"] },
+				"match": {
+					"type": ["object", "null"],
+					"properties": {
+						"id": { "type": "string" },
+						"kind": { "type": "string", "enum": ["chat", "email", "note", "reply"] },
+						"at": { "type": "string", "format": "date-time" },
+						"from": { "type": "string" },
+						"snippet": { "type": "string" },
+						"highlights": {
+							"type": "array",
+							"items": { "type": "array", "items": { "type": "number" } }
+						}
+					},
+					"required": ["id", "kind", "at", "from", "snippet", "highlights"]
+				}
 			},
 			"required": [
 				"object",
@@ -1842,7 +1857,8 @@
 				"csat",
 				"held",
 				"held_at",
-				"channel"
+				"channel",
+				"match"
 			]
 		},
 		"ConversationDetail": {
@@ -3615,6 +3631,44 @@
 				"to"
 			]
 		},
+		"MessageHit": {
+			"type": "object",
+			"properties": {
+				"object": { "type": "string", "const": "message_match" },
+				"conversation": {
+					"type": "object",
+					"properties": {
+						"id": { "type": "string" },
+						"brand_id": { "type": "string" },
+						"inbox_id": { "type": ["string", "null"] },
+						"subject": { "type": "string" },
+						"contact": { "type": "string" },
+						"status": { "type": "string", "enum": ["open", "resolved"] }
+					},
+					"required": ["id", "brand_id", "inbox_id", "subject", "contact", "status"]
+				},
+				"text": { "type": "string" },
+				"id": { "type": "string" },
+				"kind": { "type": "string", "enum": ["chat", "email", "note", "reply"] },
+				"at": { "type": "string", "format": "date-time" },
+				"from": { "type": "string" },
+				"snippet": { "type": "string" },
+				"highlights": {
+					"type": "array",
+					"items": { "type": "array", "items": { "type": "number" } }
+				}
+			},
+			"required": [
+				"object",
+				"conversation",
+				"id",
+				"kind",
+				"at",
+				"from",
+				"snippet",
+				"highlights"
+			]
+		},
 		"Note": {
 			"type": "object",
 			"properties": {
@@ -4919,7 +4973,161 @@
 		"DELETE /conversations/{id}/claim": {
 			"full": true,
 			"query": {},
-			"responses": { "200": { "$ref": "#/components/schemas/Conversation" } }
+			"responses": {
+				"200": {
+					"type": "object",
+					"properties": {
+						"visitor": {
+							"type": "object",
+							"properties": {
+								"name": { "type": ["string", "null"] },
+								"email": { "type": ["string", "null"] },
+								"page_url": { "type": ["string", "null"] },
+								"seen_at": { "type": ["string", "null"], "format": "date-time" },
+								"verified": { "type": "boolean" },
+								"user_id": { "type": ["string", "null"] },
+								"attributes": {
+									"type": ["object", "null"],
+									"additionalProperties": {
+										"anyOf": [
+											{ "type": "boolean" },
+											{ "type": "number" },
+											{ "type": "string" }
+										]
+									}
+								},
+								"context": {
+									"anyOf": [
+										{ "$ref": "#/components/schemas/VisitorSessionContext" },
+										{ "type": "null" }
+									]
+								}
+							},
+							"required": [
+								"name",
+								"email",
+								"page_url",
+								"seen_at",
+								"verified",
+								"user_id",
+								"attributes",
+								"context"
+							]
+						},
+						"object": { "type": "string", "const": "conversation" },
+						"id": { "type": "string" },
+						"brand_id": { "type": "string" },
+						"inbox_id": { "type": ["string", "null"] },
+						"subject": { "type": "string" },
+						"contact": { "type": "string" },
+						"status": { "type": "string", "enum": ["open", "resolved"] },
+						"unread": { "type": "boolean" },
+						"messages": { "type": "number" },
+						"drafts": { "type": "number" },
+						"snippet": { "type": ["string", "null"] },
+						"last_message_at": { "type": "string", "format": "date-time" },
+						"last_inbound_at": { "type": ["string", "null"], "format": "date-time" },
+						"last_reply_at": { "type": ["string", "null"], "format": "date-time" },
+						"replied_by": { "type": ["string", "null"] },
+						"resolved_at": { "type": ["string", "null"], "format": "date-time" },
+						"created_at": { "type": "string", "format": "date-time" },
+						"assignee": {
+							"type": ["object", "null"],
+							"properties": {
+								"reader": { "type": "string" },
+								"name": { "type": "string" },
+								"type": { "type": "string", "enum": ["agent", "person"] },
+								"until": { "type": ["string", "null"] }
+							},
+							"required": ["reader", "name", "type", "until"]
+						},
+						"tags": { "type": "array", "items": { "type": "string" } },
+						"priority": {
+							"type": "string",
+							"enum": ["high", "low", "normal", "urgent"]
+						},
+						"snoozed_until": { "type": ["string", "null"] },
+						"first_reply_at": { "type": ["string", "null"], "format": "date-time" },
+						"sla": {
+							"type": "object",
+							"properties": {
+								"reply_due_at": {
+									"type": ["string", "null"],
+									"format": "date-time"
+								},
+								"resolve_due_at": {
+									"type": ["string", "null"],
+									"format": "date-time"
+								},
+								"breached": {
+									"type": "array",
+									"items": { "type": "string", "enum": ["reply", "resolve"] }
+								}
+							},
+							"required": ["reply_due_at", "resolve_due_at", "breached"]
+						},
+						"csat": {
+							"anyOf": [
+								{
+									"type": "object",
+									"properties": {
+										"rating": { "type": "null" },
+										"comment": { "type": "null" },
+										"at": { "type": "null" },
+										"sent_at": { "type": "string", "format": "date-time" }
+									},
+									"required": ["rating", "comment", "at", "sent_at"]
+								},
+								{
+									"type": "object",
+									"properties": {
+										"rating": { "type": "number" },
+										"comment": { "type": ["string", "null"] },
+										"at": { "type": ["string", "null"], "format": "date-time" }
+									},
+									"required": ["rating", "comment", "at"]
+								},
+								{ "type": "null" }
+							]
+						},
+						"held": { "type": "boolean" },
+						"held_at": { "type": ["string", "null"], "format": "date-time" },
+						"channel": {
+							"type": "string",
+							"enum": ["chat", "email", "telegram", "whatsapp"]
+						}
+					},
+					"required": [
+						"object",
+						"id",
+						"brand_id",
+						"inbox_id",
+						"subject",
+						"contact",
+						"status",
+						"unread",
+						"messages",
+						"drafts",
+						"snippet",
+						"last_message_at",
+						"last_inbound_at",
+						"last_reply_at",
+						"replied_by",
+						"resolved_at",
+						"created_at",
+						"assignee",
+						"tags",
+						"priority",
+						"snoozed_until",
+						"first_reply_at",
+						"sla",
+						"csat",
+						"held",
+						"held_at",
+						"channel"
+					]
+				}
+			}
 		},
 		"DELETE /conversations/{id}/notes/{note}": {
 			"full": true,
@@ -6329,9 +6537,17 @@
 							"type": "array",
 							"items": { "$ref": "#/components/schemas/Conversation" }
 						},
+						"search": {
+							"type": ["object", "null"],
+							"properties": {
+								"problems": { "type": "array", "items": { "type": "string" } },
+								"indexing": { "type": ["number", "null"] }
+							},
+							"required": ["problems", "indexing"]
+						},
 						"object": { "type": "string", "const": "list" }
 					},
-					"required": ["has_more", "data", "object"]
+					"required": ["has_more", "data", "search", "object"]
 				}
 			}
 		},
@@ -7098,9 +7314,17 @@
 							"type": "array",
 							"items": { "$ref": "#/components/schemas/Conversation" }
 						},
+						"search": {
+							"type": ["object", "null"],
+							"properties": {
+								"problems": { "type": "array", "items": { "type": "string" } },
+								"indexing": { "type": ["number", "null"] }
+							},
+							"required": ["problems", "indexing"]
+						},
 						"object": { "type": "string", "const": "list" }
 					},
-					"required": ["has_more", "data", "object"]
+					"required": ["has_more", "data", "search", "object"]
 				}
 			}
 		},
@@ -7249,6 +7473,26 @@
 						"object": { "type": "string", "const": "list" }
 					},
 					"required": ["has_more", "data", "object"]
+				}
+			}
+		},
+		"GET /messages/search": {
+			"full": true,
+			"query": { "q": "string", "inbox": "string", "after": "string", "limit": "integer" },
+			"responses": {
+				"200": {
+					"type": "object",
+					"properties": {
+						"problems": { "type": "array", "items": { "type": "string" } },
+						"indexing": { "type": ["number", "null"] },
+						"has_more": { "type": "boolean" },
+						"data": {
+							"type": "array",
+							"items": { "$ref": "#/components/schemas/MessageHit" }
+						},
+						"object": { "type": "string", "const": "list" }
+					},
+					"required": ["problems", "indexing", "has_more", "data", "object"]
 				}
 			}
 		},
@@ -8316,7 +8560,161 @@
 		"PATCH /conversations/{id}": {
 			"full": true,
 			"query": {},
-			"responses": { "200": { "$ref": "#/components/schemas/Conversation" } }
+			"responses": {
+				"200": {
+					"type": "object",
+					"properties": {
+						"visitor": {
+							"type": "object",
+							"properties": {
+								"name": { "type": ["string", "null"] },
+								"email": { "type": ["string", "null"] },
+								"page_url": { "type": ["string", "null"] },
+								"seen_at": { "type": ["string", "null"], "format": "date-time" },
+								"verified": { "type": "boolean" },
+								"user_id": { "type": ["string", "null"] },
+								"attributes": {
+									"type": ["object", "null"],
+									"additionalProperties": {
+										"anyOf": [
+											{ "type": "boolean" },
+											{ "type": "number" },
+											{ "type": "string" }
+										]
+									}
+								},
+								"context": {
+									"anyOf": [
+										{ "$ref": "#/components/schemas/VisitorSessionContext" },
+										{ "type": "null" }
+									]
+								}
+							},
+							"required": [
+								"name",
+								"email",
+								"page_url",
+								"seen_at",
+								"verified",
+								"user_id",
+								"attributes",
+								"context"
+							]
+						},
+						"object": { "type": "string", "const": "conversation" },
+						"id": { "type": "string" },
+						"brand_id": { "type": "string" },
+						"inbox_id": { "type": ["string", "null"] },
+						"subject": { "type": "string" },
+						"contact": { "type": "string" },
+						"status": { "type": "string", "enum": ["open", "resolved"] },
+						"unread": { "type": "boolean" },
+						"messages": { "type": "number" },
+						"drafts": { "type": "number" },
+						"snippet": { "type": ["string", "null"] },
+						"last_message_at": { "type": "string", "format": "date-time" },
+						"last_inbound_at": { "type": ["string", "null"], "format": "date-time" },
+						"last_reply_at": { "type": ["string", "null"], "format": "date-time" },
+						"replied_by": { "type": ["string", "null"] },
+						"resolved_at": { "type": ["string", "null"], "format": "date-time" },
+						"created_at": { "type": "string", "format": "date-time" },
+						"assignee": {
+							"type": ["object", "null"],
+							"properties": {
+								"reader": { "type": "string" },
+								"name": { "type": "string" },
+								"type": { "type": "string", "enum": ["agent", "person"] },
+								"until": { "type": ["string", "null"] }
+							},
+							"required": ["reader", "name", "type", "until"]
+						},
+						"tags": { "type": "array", "items": { "type": "string" } },
+						"priority": {
+							"type": "string",
+							"enum": ["high", "low", "normal", "urgent"]
+						},
+						"snoozed_until": { "type": ["string", "null"] },
+						"first_reply_at": { "type": ["string", "null"], "format": "date-time" },
+						"sla": {
+							"type": "object",
+							"properties": {
+								"reply_due_at": {
+									"type": ["string", "null"],
+									"format": "date-time"
+								},
+								"resolve_due_at": {
+									"type": ["string", "null"],
+									"format": "date-time"
+								},
+								"breached": {
+									"type": "array",
+									"items": { "type": "string", "enum": ["reply", "resolve"] }
+								}
+							},
+							"required": ["reply_due_at", "resolve_due_at", "breached"]
+						},
+						"csat": {
+							"anyOf": [
+								{
+									"type": "object",
+									"properties": {
+										"rating": { "type": "null" },
+										"comment": { "type": "null" },
+										"at": { "type": "null" },
+										"sent_at": { "type": "string", "format": "date-time" }
+									},
+									"required": ["rating", "comment", "at", "sent_at"]
+								},
+								{
+									"type": "object",
+									"properties": {
+										"rating": { "type": "number" },
+										"comment": { "type": ["string", "null"] },
+										"at": { "type": ["string", "null"], "format": "date-time" }
+									},
+									"required": ["rating", "comment", "at"]
+								},
+								{ "type": "null" }
+							]
+						},
+						"held": { "type": "boolean" },
+						"held_at": { "type": ["string", "null"], "format": "date-time" },
+						"channel": {
+							"type": "string",
+							"enum": ["chat", "email", "telegram", "whatsapp"]
+						}
+					},
+					"required": [
+						"object",
+						"id",
+						"brand_id",
+						"inbox_id",
+						"subject",
+						"contact",
+						"status",
+						"unread",
+						"messages",
+						"drafts",
+						"snippet",
+						"last_message_at",
+						"last_inbound_at",
+						"last_reply_at",
+						"replied_by",
+						"resolved_at",
+						"created_at",
+						"assignee",
+						"tags",
+						"priority",
+						"snoozed_until",
+						"first_reply_at",
+						"sla",
+						"csat",
+						"held",
+						"held_at",
+						"channel"
+					]
+				}
+			}
 		},
 		"PATCH /domains/{id}": {
 			"full": true,
@@ -8833,7 +9231,161 @@
 		"POST /conversations/{id}/claim": {
 			"full": true,
 			"query": {},
-			"responses": { "200": { "$ref": "#/components/schemas/Conversation" } }
+			"responses": {
+				"200": {
+					"type": "object",
+					"properties": {
+						"visitor": {
+							"type": "object",
+							"properties": {
+								"name": { "type": ["string", "null"] },
+								"email": { "type": ["string", "null"] },
+								"page_url": { "type": ["string", "null"] },
+								"seen_at": { "type": ["string", "null"], "format": "date-time" },
+								"verified": { "type": "boolean" },
+								"user_id": { "type": ["string", "null"] },
+								"attributes": {
+									"type": ["object", "null"],
+									"additionalProperties": {
+										"anyOf": [
+											{ "type": "boolean" },
+											{ "type": "number" },
+											{ "type": "string" }
+										]
+									}
+								},
+								"context": {
+									"anyOf": [
+										{ "$ref": "#/components/schemas/VisitorSessionContext" },
+										{ "type": "null" }
+									]
+								}
+							},
+							"required": [
+								"name",
+								"email",
+								"page_url",
+								"seen_at",
+								"verified",
+								"user_id",
+								"attributes",
+								"context"
+							]
+						},
+						"object": { "type": "string", "const": "conversation" },
+						"id": { "type": "string" },
+						"brand_id": { "type": "string" },
+						"inbox_id": { "type": ["string", "null"] },
+						"subject": { "type": "string" },
+						"contact": { "type": "string" },
+						"status": { "type": "string", "enum": ["open", "resolved"] },
+						"unread": { "type": "boolean" },
+						"messages": { "type": "number" },
+						"drafts": { "type": "number" },
+						"snippet": { "type": ["string", "null"] },
+						"last_message_at": { "type": "string", "format": "date-time" },
+						"last_inbound_at": { "type": ["string", "null"], "format": "date-time" },
+						"last_reply_at": { "type": ["string", "null"], "format": "date-time" },
+						"replied_by": { "type": ["string", "null"] },
+						"resolved_at": { "type": ["string", "null"], "format": "date-time" },
+						"created_at": { "type": "string", "format": "date-time" },
+						"assignee": {
+							"type": ["object", "null"],
+							"properties": {
+								"reader": { "type": "string" },
+								"name": { "type": "string" },
+								"type": { "type": "string", "enum": ["agent", "person"] },
+								"until": { "type": ["string", "null"] }
+							},
+							"required": ["reader", "name", "type", "until"]
+						},
+						"tags": { "type": "array", "items": { "type": "string" } },
+						"priority": {
+							"type": "string",
+							"enum": ["high", "low", "normal", "urgent"]
+						},
+						"snoozed_until": { "type": ["string", "null"] },
+						"first_reply_at": { "type": ["string", "null"], "format": "date-time" },
+						"sla": {
+							"type": "object",
+							"properties": {
+								"reply_due_at": {
+									"type": ["string", "null"],
+									"format": "date-time"
+								},
+								"resolve_due_at": {
+									"type": ["string", "null"],
+									"format": "date-time"
+								},
+								"breached": {
+									"type": "array",
+									"items": { "type": "string", "enum": ["reply", "resolve"] }
+								}
+							},
+							"required": ["reply_due_at", "resolve_due_at", "breached"]
+						},
+						"csat": {
+							"anyOf": [
+								{
+									"type": "object",
+									"properties": {
+										"rating": { "type": "null" },
+										"comment": { "type": "null" },
+										"at": { "type": "null" },
+										"sent_at": { "type": "string", "format": "date-time" }
+									},
+									"required": ["rating", "comment", "at", "sent_at"]
+								},
+								{
+									"type": "object",
+									"properties": {
+										"rating": { "type": "number" },
+										"comment": { "type": ["string", "null"] },
+										"at": { "type": ["string", "null"], "format": "date-time" }
+									},
+									"required": ["rating", "comment", "at"]
+								},
+								{ "type": "null" }
+							]
+						},
+						"held": { "type": "boolean" },
+						"held_at": { "type": ["string", "null"], "format": "date-time" },
+						"channel": {
+							"type": "string",
+							"enum": ["chat", "email", "telegram", "whatsapp"]
+						}
+					},
+					"required": [
+						"object",
+						"id",
+						"brand_id",
+						"inbox_id",
+						"subject",
+						"contact",
+						"status",
+						"unread",
+						"messages",
+						"drafts",
+						"snippet",
+						"last_message_at",
+						"last_inbound_at",
+						"last_reply_at",
+						"replied_by",
+						"resolved_at",
+						"created_at",
+						"assignee",
+						"tags",
+						"priority",
+						"snoozed_until",
+						"first_reply_at",
+						"sla",
+						"csat",
+						"held",
+						"held_at",
+						"channel"
+					]
+				}
+			}
 		},
 		"POST /conversations/{id}/drafts": {
 			"full": true,

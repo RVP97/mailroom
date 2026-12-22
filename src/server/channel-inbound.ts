@@ -1,5 +1,6 @@
 import { and, eq, sql } from "drizzle-orm";
 import { db, schema } from "./db";
+import { indexMessage } from "./message-index";
 import { iso } from "./time";
 
 /**
@@ -106,6 +107,7 @@ export async function customerLine(
 		db.insert(cm).values(line),
 	]);
 
+	await indexMessage("chat", line.id);
 	// It's saved: from here on nothing may make the provider send it again.
 	try {
 		await tell(x, line, o, text, snippet, now);

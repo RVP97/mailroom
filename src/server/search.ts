@@ -1,11 +1,12 @@
 import { and, desc, inArray, like, or, sql } from "drizzle-orm";
+import type { Range } from "../lib/inbox-query";
 import { maskDigits } from "../lib/roles";
 import { listConversations } from "./conversations";
 import { db, schema } from "./db";
 import type { InboxActor } from "./inboxes";
 
 /**
- * Search everything (⌘K and the assistant): contacts, conversations, broadcasts and issues,
+ * Search everything (⌘K and the assistant): contacts, conversations (any word in their messages, as in the Inbox), broadcasts and issues,
  * templates, segments, automations, newsletters, campaigns, surveys, help articles and domains of
  * the brands someone sees, a few of each, best first.
  */
@@ -33,6 +34,9 @@ export type SearchHit = {
 	brand: string | null;
 	/** Its page in the dashboard. */
 	path: string;
+	/** A conversation's: who wrote the message that matched, its words around the match, and
+	 * where the matching ones are in them ([start, end) pairs). */
+	match?: { from: string; snippet: string; highlights: Range[] };
 };
 
 export const SEARCH_KINDS: SearchKind[] = [
@@ -50,8 +54,13 @@ export const SEARCH_KINDS: SearchKind[] = [
 	"domain",
 ];
 
-/** `%term%` for LIKE, the term lowercased and its wildcards dropped. */
-const pattern = (q: string) => `%${q.toLowerCase().replace(/[%_\\]/g, "")}%`;
+/** `%term%` for LIKE, the term lowercased and its wildcards dropped (its beginning when it's long:
+ * D1 refuses a pattern of over 50 bytes). */
+const pattern = (q: string) => {
+	let term = q.toLowerCase().replace(/[%_\\]/g, "");
+	while (new TextEncoder().encode(term).length > 48) term = term.slice(0, -1);
+	return `%${term}%`;
+};
 const lower = (col: unknown) => sql`lower(${col})`;
 
 export async function searchEverything(o: {
@@ -103,7 +112,7 @@ export async function searchEverything(o: {
 				)
 				.orderBy(
 					// An exact address first, then where it starts with the term.
-					sql`CASE WHEN ${s.contacts.email} = ${q.toLowerCase()} THEN 0 WHEN ${s.contacts.email} LIKE ${`${q.toLowerCase().replace(/[%_\\]/g, "")}%`} THEN 1 ELSE 2 END`,
+					sql`CASE WHEN ${s.contacts.email} = ${q.toLowerCase()} THEN 0 WHEN ${s.contacts.email} LIKE ${p.slice(1)} THEN 1 ELSE 2 END`,
 					desc(s.contacts.created_at),
 				)
 				.limit(per)
@@ -135,7 +144,19 @@ export async function searchEverything(o: {
 								.filter(Boolean)
 								.join(" · "),
 							brand: brandName(c.brand_id),
-							path: `/received/${c.id}`,
+							// At the message that matched, with its words marked.
+							path: c.match
+								? `/received/${c.id}?${new URLSearchParams({ q, m: c.match.id })}`
+								: `/received/${c.id}`,
+							...(c.match
+								? {
+										match: {
+											from: c.match.from,
+											snippet: c.match.snippet,
+											highlights: c.match.highlights,
+										},
+									}
+								: {}),
 						}),
 					),
 			)

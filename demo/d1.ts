@@ -4,6 +4,7 @@
  * the repo's migrations run on it unchanged.
  */
 import initSqlJs, { type Database, type SqlValue } from "sql.js";
+import { match } from "./match";
 
 let sqlite: Database | null = null;
 
@@ -19,6 +20,7 @@ export async function openDemoDb(o: { wasm: string | ArrayBuffer; data?: Uint8Ar
 	);
 	sqlite = new SQL.Database(o.data);
 	sqlite.run("PRAGMA foreign_keys = ON");
+	sqlite.create_function("match", match);
 	return sqlite;
 }
 
@@ -52,6 +54,9 @@ interface Result {
 }
 
 function execute(query: string, params: unknown[]): Result {
+	// FTS5's own upkeep: the demo's search is a plain table (./match.ts).
+	if (query.startsWith("INSERT INTO message_search (message_search"))
+		return { columns: [], rows: [], changes: 0, lastRowId: 0 };
 	const d = db();
 	const stmt = d.prepare(query);
 	try {

@@ -1241,6 +1241,14 @@ export type Conversation = {
 	held: boolean;
 	held_at: string | null;
 	channel: "chat" | "email" | "telegram" | "whatsapp";
+	match: {
+		id: string;
+		kind: "chat" | "email" | "note" | "reply";
+		at: string;
+		from: string;
+		snippet: string;
+		highlights: Array<Array<number>>;
+	} | null;
 };
 
 export type ConversationDetail = {
@@ -2228,6 +2236,25 @@ export type Message = {
 	created_at: string;
 	from: string;
 	to: Array<string>;
+};
+
+export type MessageHit = {
+	object: "message_match";
+	conversation: {
+		id: string;
+		brand_id: string;
+		inbox_id: string | null;
+		subject: string;
+		contact: string;
+		status: "open" | "resolved";
+	};
+	text?: string;
+	id: string;
+	kind: "chat" | "email" | "note" | "reply";
+	at: string;
+	from: string;
+	snippet: string;
+	highlights: Array<Array<number>>;
 };
 
 export type Note = {
@@ -4319,6 +4346,10 @@ export interface Operations {
 		answer: {
 			has_more: boolean;
 			data: Array<Conversation>;
+			search: {
+				problems: Array<string>;
+				indexing: number | null;
+			} | null;
 			object: "list";
 		};
 	};
@@ -4635,6 +4666,10 @@ export interface Operations {
 		answer: {
 			has_more: boolean;
 			data: Array<Conversation>;
+			search: {
+				problems: Array<string>;
+				indexing: number | null;
+			} | null;
 			object: "list";
 		};
 	};
@@ -4652,7 +4687,66 @@ export interface Operations {
 	"PATCH /conversations/{id}": {
 		query: Record<string, never>;
 		body: UpdateConversationRequest;
-		answer: Conversation;
+		answer: {
+			visitor?: {
+				name: string | null;
+				email: string | null;
+				page_url: string | null;
+				seen_at: string | null;
+				verified: boolean;
+				user_id: string | null;
+				attributes: { [key: string]: boolean | number | string } | null;
+				context: VisitorSessionContext | null;
+			};
+			object: "conversation";
+			id: string;
+			brand_id: string;
+			inbox_id: string | null;
+			subject: string;
+			contact: string;
+			status: "open" | "resolved";
+			unread: boolean;
+			messages: number;
+			drafts: number;
+			snippet: string | null;
+			last_message_at: string;
+			last_inbound_at: string | null;
+			last_reply_at: string | null;
+			replied_by: string | null;
+			resolved_at: string | null;
+			created_at: string;
+			assignee: {
+				reader: string;
+				name: string;
+				type: "agent" | "person";
+				until: string | null;
+			} | null;
+			tags: Array<string>;
+			priority: "high" | "low" | "normal" | "urgent";
+			snoozed_until: string | null;
+			first_reply_at: string | null;
+			sla: {
+				reply_due_at: string | null;
+				resolve_due_at: string | null;
+				breached: Array<"reply" | "resolve">;
+			};
+			csat:
+				| {
+						rating: null;
+						comment: null;
+						at: null;
+						sent_at: string;
+				  }
+				| {
+						rating: number;
+						comment: string | null;
+						at: string | null;
+				  }
+				| null;
+			held: boolean;
+			held_at: string | null;
+			channel: "chat" | "email" | "telegram" | "whatsapp";
+		};
 	};
 	"POST /conversations/{id}/reply": {
 		query: Record<string, never>;
@@ -4729,12 +4823,130 @@ export interface Operations {
 	"POST /conversations/{id}/claim": {
 		query: Record<string, never>;
 		body: ClaimRequest;
-		answer: Conversation;
+		answer: {
+			visitor?: {
+				name: string | null;
+				email: string | null;
+				page_url: string | null;
+				seen_at: string | null;
+				verified: boolean;
+				user_id: string | null;
+				attributes: { [key: string]: boolean | number | string } | null;
+				context: VisitorSessionContext | null;
+			};
+			object: "conversation";
+			id: string;
+			brand_id: string;
+			inbox_id: string | null;
+			subject: string;
+			contact: string;
+			status: "open" | "resolved";
+			unread: boolean;
+			messages: number;
+			drafts: number;
+			snippet: string | null;
+			last_message_at: string;
+			last_inbound_at: string | null;
+			last_reply_at: string | null;
+			replied_by: string | null;
+			resolved_at: string | null;
+			created_at: string;
+			assignee: {
+				reader: string;
+				name: string;
+				type: "agent" | "person";
+				until: string | null;
+			} | null;
+			tags: Array<string>;
+			priority: "high" | "low" | "normal" | "urgent";
+			snoozed_until: string | null;
+			first_reply_at: string | null;
+			sla: {
+				reply_due_at: string | null;
+				resolve_due_at: string | null;
+				breached: Array<"reply" | "resolve">;
+			};
+			csat:
+				| {
+						rating: null;
+						comment: null;
+						at: null;
+						sent_at: string;
+				  }
+				| {
+						rating: number;
+						comment: string | null;
+						at: string | null;
+				  }
+				| null;
+			held: boolean;
+			held_at: string | null;
+			channel: "chat" | "email" | "telegram" | "whatsapp";
+		};
 	};
 	"DELETE /conversations/{id}/claim": {
 		query: Record<string, never>;
 		body: undefined;
-		answer: Conversation;
+		answer: {
+			visitor?: {
+				name: string | null;
+				email: string | null;
+				page_url: string | null;
+				seen_at: string | null;
+				verified: boolean;
+				user_id: string | null;
+				attributes: { [key: string]: boolean | number | string } | null;
+				context: VisitorSessionContext | null;
+			};
+			object: "conversation";
+			id: string;
+			brand_id: string;
+			inbox_id: string | null;
+			subject: string;
+			contact: string;
+			status: "open" | "resolved";
+			unread: boolean;
+			messages: number;
+			drafts: number;
+			snippet: string | null;
+			last_message_at: string;
+			last_inbound_at: string | null;
+			last_reply_at: string | null;
+			replied_by: string | null;
+			resolved_at: string | null;
+			created_at: string;
+			assignee: {
+				reader: string;
+				name: string;
+				type: "agent" | "person";
+				until: string | null;
+			} | null;
+			tags: Array<string>;
+			priority: "high" | "low" | "normal" | "urgent";
+			snoozed_until: string | null;
+			first_reply_at: string | null;
+			sla: {
+				reply_due_at: string | null;
+				resolve_due_at: string | null;
+				breached: Array<"reply" | "resolve">;
+			};
+			csat:
+				| {
+						rating: null;
+						comment: null;
+						at: null;
+						sent_at: string;
+				  }
+				| {
+						rating: number;
+						comment: string | null;
+						at: string | null;
+				  }
+				| null;
+			held: boolean;
+			held_at: string | null;
+			channel: "chat" | "email" | "telegram" | "whatsapp";
+		};
 	};
 	"GET /conversations/{id}/notes": {
 		query: Record<string, never>;
@@ -4914,6 +5126,17 @@ export interface Operations {
 				from: string;
 				to: Array<string>;
 			}>;
+			object: "list";
+		};
+	};
+	"GET /messages/search": {
+		query: { q?: string; inbox?: string; after?: string; limit?: number };
+		body: undefined;
+		answer: {
+			problems: Array<string>;
+			indexing: number | null;
+			has_more: boolean;
+			data: Array<MessageHit>;
 			object: "list";
 		};
 	};
