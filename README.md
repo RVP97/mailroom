@@ -24,8 +24,8 @@ Built by [Rodrigo Valle](https://github.com/RVP97), for the love of it.
 - **Resend-compatible sending API + OpenAPI 3.1 + zero-dep TypeScript & React SDKs**: Resend's SDKs work by changing their base URL, or `npm install mailroom-email`, a typed client for the whole API with the chat widget for React (`<MailroomChat />`; its code is in `sdk/`). Public docs at `/developers`, with a reference made from the live `/api/openapi.json` spec, which covers every route. Includes `mailroom dev` local sandbox server for offline email testing.
 - **Pluggable sending transports**: Amazon SES by default ($0.10 / 1,000 emails), or plug in a Resend or Postmark API key per brand to start sending in 2 minutes while waiting for SES production access. Add the webhook shown in Settings › Sending (Resend's signing secret, or a password in Postmark's URL) and deliveries, bounces and complaints come back too.
 - **Newsletters, broadcasts & public changelog**: visual editor, A/B subject tests, local-time sends, public archive with RSS, standalone `/changelog/<slug>` page + RSS feed + emoji reactions, and a "What's new" tab inside the website chat widget.
-- **Automations + native Stripe / Polar / Lemon Squeezy sync**: visual canvas with triggers, waits, if/else branches, goal/exit events, SSRF-guarded custom HTTP webhook steps (`POST`/`PUT`, headers, JSON templates), and SaaS blueprints (dunning, trial-ending, win-back) powered by HMAC-verified billing webhooks that auto-sync Contacts and B2B Companies.
-- **Intercom-style omnichannel shared inbox + BYO AI Agent 2.0**: installable PWA with 3-pane inbox for email, live website chat (with live visitor session & page trail), **WhatsApp Business Cloud API** (beta), and **Telegram Bot** (beta), desktop notifications, snooze, collision detection, SLA timers, macros, multi-language Help Center, **B2B Customer Support Portal (`/portal/<slug>`)** (beta), **Public Status Page (`/status/<slug>`)** (beta) with live chat outage banners, B2B **Companies / Accounts** (plan, MRR, seats, auto-grouped by domain), **GitHub / Linear issue sync** (auto-reopens conversations when issues close), **two-way Slack replies**, and BYO AI (OpenAI, Anthropic, Gemini, OpenRouter, Ollama) with **docs/sitemap knowledge crawling**, **custom HTTP actions**, auto-triage, drafting, tone polish, summaries, auto-responder, and AI deflection/savings reports.
+- **Automations + native Stripe / Polar / Lemon Squeezy sync**: visual canvas with people, drop-off, opens, clicks and revenue on every step, triggers, waits, if/else branches, goal/exit events, SSRF-guarded custom HTTP webhook steps (`POST`/`PUT`, headers, JSON templates), and SaaS blueprints (dunning, trial-ending, win-back) powered by HMAC-verified billing webhooks that auto-sync Contacts and B2B Companies.
+- **Intercom-style omnichannel shared inbox + BYO AI Agent 2.0**: installable PWA with 3-pane inbox for email, live website chat (with live visitor session & page trail), **WhatsApp Business Cloud API** (beta), and **Telegram Bot** (beta), desktop notifications, snooze, collision detection, SLA timers, macros, multi-language Help Center, **B2B Customer Support Portal (`/portal/<slug>`)** (beta), **Public Status Page (`/status/<slug>`)** (beta) with live chat outage banners, B2B **Companies / Accounts** (plan, MRR, seats, auto-grouped by domain), **GitHub / Linear issue sync** (auto-reopens conversations when issues close), **two-way Slack replies**, and BYO AI (OpenAI, Anthropic, Gemini, OpenRouter, Ollama): an **AI agent that answers from your articles and guides with its sources**, looks things up in your app and hands over when unsure, which you can **try on past conversations first**, plus auto-triage, drafting, tone polish, summaries and AI reports.
 - **One-click migration importers**: paste or upload CSV/JSON exports from Mailchimp, Beehiiv, Loops, Resend, Intercom, or Zendesk to import contacts, auto-create B2B companies, and migrate Help Center articles.
 - **Deliverability watch & automated domain warm-up**: DNS and blocklist checks, automated exponential domain warm-up ramps with bounce-rate safety holds, bounce and complaint limits under SES's review levels, Gmail Postmaster data, and time to inbox per provider.
 - **Many businesses, one install**: each organization is its own SES tenant, so one brand's complaints never pause another's sending.
@@ -227,7 +227,8 @@ An organization that should be fully apart can optionally use its own SES accoun
 - **Search everything** with ⌘K: contacts (address or name), conversations, broadcasts and
   issues, templates, segments, automations, newsletters, campaigns, surveys, help articles and
   domains across every brand, a few of each as you type, Enter opens the first (MCP
-  `search_everything`).
+  `search_everything`). The Inbox's own search looks inside every message, reply, chat and
+  note, with operators such as `from:ana`, `has:attachment` and `before:2026-04-01`.
 - **Lead score**: points for what each contact did lately (opens, clicks, the events your app
   sends, purchases, chats, or anything a live segment can check, with caps and negative points),
   hot and warm thresholds you pick, the hottest leads on Contacts › Leads, each contact's score
@@ -832,6 +833,11 @@ redirects) and a 1×1 image `https://<tracking host>/o/<email id>/<signature>` r
 `<a data-mailroom-track="false">` stay as written. Both are on by default; turn them off per
 domain on its page or with `PATCH /api/domains/:id`.
 
+**Rates count people.** Apple Mail's privacy protection, Gmail's prefetch and security scanners open
+and click on their own: those are recognized and shown apart, and don't start automations.
+`opened` and `clicked` in the API still say whether anything did; `human_opened` and
+`human_clicked` say whether a person did.
+
 The tracking host is the deployment's own address until the domain turns on **links.<domain>**
 on its page and adds a CNAME to `TRACKING_CNAME_TARGET`. That's a Cloudflare for SaaS custom
 hostname (100 free, then $0.10 a month each): on the zone of `TRACKING_ZONE_ID`, enable
@@ -946,7 +952,7 @@ approved a draft).
 
 **Connecting an agent.** MCP: `https://<your Mailroom>/mcp` with
 `Authorization: Bearer mri_…` (no OAuth); it sees only the tools its credential allows
-(`list_conversations`, `get_conversation`, `search_messages`, `get_message`, `update_message`,
+(`list_conversations`, `search_inbox`, `get_conversation`, `search_messages`, `get_message`, `update_message`,
 `get_attachment`, `save_draft`, `delete_draft`, `send_reply`, `unsend_reply`,
 `update_conversation`, `claim_conversation`, `add_note`, `list_assignees`, `list_saved_replies`,
 `wait_for_messages`, `inbox_activity`). People connected to the MCP
@@ -1149,7 +1155,8 @@ activity log. A person connects with OAuth (signing in to Mailroom), and every c
 against their role in the organization it names, as the dashboard checks it; changes show in the
 activity log as made by the assistant. The deployment's admins also get the AWS, SES account,
 sending limits and Postmaster tools. Secrets (API keys, SMTP passwords, webhook secrets, inbox
-credential tokens) are never shown or made there. An agent inbox's own credential gets only
+credential tokens) are never shown or made there. `setup_status` says what's left before the
+first delivered email. An agent inbox's own credential gets only
 that inbox's tools (see Agent inboxes).
 
 ## Workers Paid, and the free plan
@@ -1157,7 +1164,8 @@ that inbox's tools (see Agent inboxes).
 Mailroom is sized for Workers Paid ($5 a month): it includes 50 million D1 rows written a month
 (an email with its sent, delivered and opened events writes about 20 rows, so about 2.5 million
 emails), Email Sending for Mailroom's own emails, and enough queries and outside calls per
-request for the Dispatcher to send 100 emails per run and the cron to retry 200 webhook
+request for the Dispatcher to send up to 300 emails per run, five at once (with more objects like it
+when the account's rate needs them: 200 a second takes ten), and the cron to retry 200 webhook
 deliveries a minute.
 
 It still runs on the free plan: 10 ms of CPU per request is enough (the dashboard renders in the
@@ -1239,7 +1247,8 @@ Either way, if you changed files yourself, git may ask you to settle conflicts f
 your own values in `MAILROOM_WRANGLER_CONFIG` instead of `wrangler.jsonc` avoids most of them.
 
 Read the release notes first: anything that needs a step from you (a new secret, an AWS
-permission: `scripts/update-iam.sh`) is listed there.
+permission: `scripts/update-iam.sh`) is listed there. If the IAM policy changed, update the
+CloudFormation stack with the new `aws/mailroom.json`.
 
 **Releasing (maintainers).** Bump `version` in `package.json`, push to main, then publish a
 GitHub release tagged `v<version>` whose notes list the changes as `- ` bullets (the first

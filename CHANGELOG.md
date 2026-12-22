@@ -9,8 +9,18 @@ All notable changes to Mailroom are documented here.
 - **Stripe's webhook** needs `checkout.session.completed`, `customer.*`, `customer.subscription.*` and `invoice.payment_*` for trials, cancellations and MRR to stay right.
 - **Resend and Postmark**: add the webhook shown in Settings › Sending, or their deliveries, bounces and complaints don't reach Mailroom.
 - A full-access API key can now read a webhook's signing secret (`GET /api/webhooks/:id`), as in Resend.
+- **Open and click rates will drop** from this update on: automatic opens and clicks (Apple Mail, Gmail's prefetch, security scanners) no longer count. Earlier emails keep the numbers they had. `opened` and `clicked` mean what they did in the API; `human_opened` and `human_clicked` are new.
+- **Automations no longer start** on an automatic open or click.
+- **The Inbox's search index** fills in the background after the update, so old messages show up in results little by little. `wrangler d1 export` can't export a database with full-text tables, which this adds: use D1's Time Travel to go back in time.
+- Six migrations (0075 to 0080) are applied by the deploy, as always.
 
 ### Added
+- **An AI agent that shows its sources**: it answers from your help articles, saved replies and guides, looks things up with the actions you allow, and hands over when nothing covers the question. An action that changes something runs alone only if you say so.
+- **Try the agent on past conversations** before you turn it on: its answer next to your team's, with the cost shown first and a spending limit. Then see what it couldn't answer, and write that article.
+- **Automations on a canvas with numbers on every step**: who's there, who left, opens, clicks and revenue. Click a step to see the people and their path. Editing one that's on keeps a draft until you publish, and a check finds problems before you turn it on.
+- **Search inside every message** in the Inbox: emails, replies, chats and notes, with operators (`from:`, `has:attachment`, `before:`…). Also in ⌘K, the API and MCP (`search_inbox`).
+- **Opens and clicks by people**, apart from automatic ones, in the dashboard, API, webhooks and MCP.
+- **Setup is one checklist** on Overview, with what's missing and AWS's errors explained (MCP `setup_status`). A CloudFormation template makes Mailroom's IAM user and key, and you can start with Resend or Postmark, without AWS.
 - **Drafts save themselves**: broadcasts and templates save as you write, ask before you leave with unsaved words, and name who changed them when two people edit at once (`if_updated_at` in the API and MCP).
 - **Public developer docs** at `/developers`: ten guides and a reference made from the OpenAPI spec, which now covers every route. CI fails when they stop matching the code.
 - **Test API keys** (`mr_test_…`), whose emails reach nobody but still call your webhooks.
@@ -21,6 +31,9 @@ All notable changes to Mailroom are documented here.
 - Conditional blocks, undo by pause and by block, and every block from the keyboard in the email editor.
 
 ### Changed
+- **Broadcasts leave as fast as the account's rate allows**: several emails at once, and more senders when the rate needs them. A broadcast on its way shows what's left, how fast it goes and about how long.
+- When SES says it's too fast, the account slows down and recovers on its own; it no longer uses up an email's retries.
+- The sign-in page says where your code is when no sender is set up yet.
 - **The menu has five groups** and folds to icons (⌘B). **Today** shows only what needs you, most urgent first. Settings has AI and Integrations sections.
 - **The inbox gives the conversation the most room**, and live events update only the rows they touch.
 - **Other mail goes before broadcasts**, which keep a share of the queue, and up to 50,000 contacts a minute are queued.
@@ -33,6 +46,10 @@ All notable changes to Mailroom are documented here.
 - Sign-up forms limit confirmation emails to one per address per form every 24 hours. API sign-ups also have a separate hourly limit per form, configurable with `SIGNUP_API_PER_HOUR` (default 60). Sites can forward the visitor's Turnstile token and IP for verification and rate limiting. (#10 and #11, thanks @fortunto2)
 
 ### Fixed
+- Saving an automation in the dashboard keeps its template variables and its poll and survey conditions.
+- Searching Emails and Received for a long subject works.
+- The subject keeps its room in Emails when there are several brands.
+- Inbox reports no longer count a message that hands over to a person as solved by AI.
 - Conditional blocks work on every send, not only broadcasts: automations, API and MCP template sends, tests and web versions.
 - Resend and Postmark sends keep their attachments and tags, and a retry first checks whether the email already went.
 - Buttons and widths in Outlook on Windows; importing HTML or MJML keeps every word and lists what it can't convert.
@@ -43,6 +60,7 @@ All notable changes to Mailroom are documented here.
 - "Done" in the API key dialog clears the key and refreshes the list.
 
 ### Security
+- A member who sees codes masked can't find their digits by searching the Inbox, Emails or Received.
 - Linking, listing and removing an issue needs access to the conversation it's on.
 - AI actions get a customer's email or id only when it's verified (a signed chat identity, or mail that passes DMARC). Customer text is escaped, internal notes stay out of automatic replies, and a display name can't pose as an address.
 
