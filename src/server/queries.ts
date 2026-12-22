@@ -15,7 +15,7 @@ import {
 	sql,
 } from "drizzle-orm";
 import { type EmailFilterValue, NOT_DELIVERED } from "../lib/email-status";
-import { maskedSearch } from "../lib/permissions";
+import { maskedStart } from "../lib/permissions";
 import { domainsOf, KNOWN_DOMAINS, type Provider } from "../lib/providers";
 import { db, schema } from "./db";
 import type { EmailStatus } from "./db/schema";
@@ -23,6 +23,13 @@ import { clickedByPerson, humanSums, openedByPerson } from "./human";
 import { dayRange, iso, lastDays } from "./time";
 
 /** Reads shared by the API and the dashboard. */
+
+// Whatever their case. Not LIKE: D1 refuses a pattern of over 50 bytes, so a pasted subject failed.
+export const contains = (column: unknown, words: string) =>
+	sql`instr(lower(${column}), lower(${words})) > 0`;
+/** Null (no condition) for no words. */
+export const startsWith = (column: unknown, words: string) =>
+	words ? sql`substr(lower(${column}), 1, length(${words})) = lower(${words})` : undefined;
 
 const e = schema.emails;
 
@@ -165,8 +172,8 @@ function emailConditions(scope: Scope, f: EmailFilter): SQL[] {
 		else
 			conds.push(
 				or(
-					like(e.to, `%${q.replace(/[%_"]/g, "")}%`),
-					like(e.subject, `${(f.masked ? maskedSearch(q) : q).replace(/[%_]/g, "")}%`),
+					contains(e.to, q.replaceAll('"', "")),
+					startsWith(e.subject, f.masked ? maskedStart(q) : q),
 				) as never,
 			);
 	}

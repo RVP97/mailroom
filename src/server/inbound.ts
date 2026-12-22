@@ -1,6 +1,6 @@
-import { and, desc, eq, inArray, like, lt, ne, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, lt, ne, or, sql } from "drizzle-orm";
 import PostalMime, { type Address, type Email } from "postal-mime";
-import { maskedSearch } from "../lib/permissions";
+import { maskedStart } from "../lib/permissions";
 import { archiveBucket, archiveReceived, archivingBrands } from "./archive";
 import { ambiguousFrom, isAutomaticMail } from "./auto-mail";
 import {
@@ -71,7 +71,7 @@ import {
 	toAccount,
 } from "./org-aws";
 import { accountId, inboundMx } from "./provision";
-import { inScope, type Scope } from "./queries";
+import { contains, inScope, type Scope, startsWith } from "./queries";
 import { getSetting, setSetting } from "./settings";
 import { iso } from "./time";
 import { emitEvent } from "./webhooks";
@@ -1082,16 +1082,12 @@ export async function listReceived(scope: Scope, f: ReceivedFilter = {}, max = 1
 	const conds = [inScope(re.organization_id, scope)];
 	const search = f.search?.trim().toLowerCase();
 	if (search) {
-		const pattern = `%${search.replace(/[%_\\]/g, "\\$&")}%`;
 		conds.push(
 			or(
 				eq(re.id, search),
-				sql`lower(${re.from}) LIKE ${pattern} ESCAPE '\\'`,
-				sql`lower(${re.to}) LIKE ${pattern} ESCAPE '\\'`,
-				like(
-					re.subject,
-					`${(f.masked ? maskedSearch(search) : search).replace(/[%_\\]/g, "\\$&")}%`,
-				),
+				contains(re.from, search),
+				contains(re.to, search),
+				startsWith(re.subject, f.masked ? maskedStart(search) : search),
 			) as never,
 		);
 	}
