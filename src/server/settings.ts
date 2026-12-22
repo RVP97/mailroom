@@ -12,6 +12,9 @@ export type SettingKey =
 	/** When the configuration sets stopped asking SES for opens and clicks: Mailroom tracks
 	 * them itself from then on (src/server/tracking.ts). */
 	| "own_tracking_at"
+	/** When opens and clicks started being told apart, a person's or a machine's
+	 * (src/server/human.ts): the migration that adds the split sets it. */
+	| "human_split_at"
 	/** Receiving (src/server/inbound.ts): the S3 drop box, the receipt rule set Mailroom's rules
 	 * are in, and the Mailroom address domain's DKIM tokens. */
 	| "inbound_bucket"

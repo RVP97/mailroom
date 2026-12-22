@@ -1,3 +1,5 @@
+import { byPeople } from "./human";
+
 /**
  * What each email status means, in one place: the badge, the Emails filter, the email page, the
  * Overview and the API docs all read these words, so a soft bounce never reads as "failed" on one
@@ -69,14 +71,18 @@ export const STATUS_INFO: Record<string, StatusInfo> = {
 export const NOT_DELIVERED = ["bounced", "soft_bounced", "failed", "suppressed"] as const;
 
 /**
- * What the Emails list can filter by: a status, opened/clicked (delivered emails that were), or
- * the "not delivered" group.
+ * What the Emails list can filter by: a status, opened/clicked (delivered emails that were, by
+ * anyone or anything; human_ by a person, auto_ only by a machine), or the "not delivered" group.
  */
 export const EMAIL_FILTERS = [
 	"not_delivered",
 	"delivered",
 	"opened",
 	"clicked",
+	"human_opened",
+	"human_clicked",
+	"auto_opened",
+	"auto_clicked",
 	"complained",
 	"sent",
 	"delivery_delayed",
@@ -94,6 +100,31 @@ export type EmailFilterValue = (typeof EMAIL_FILTERS)[number];
 
 export const FILTER_INFO: Record<EmailFilterValue, StatusInfo> = {
 	...(STATUS_INFO as Record<EmailFilterValue, StatusInfo>),
+	opened: {
+		label: "Opened, any way",
+		description: "Opened by a person or automatically.",
+	},
+	clicked: {
+		label: "Clicked, any way",
+		description: "A link in it was followed, by a person or automatically.",
+	},
+	human_opened: {
+		label: "Opened",
+		description: "Opened by a person. Automatic opens aren't counted.",
+	},
+	human_clicked: {
+		label: "Clicked",
+		description: "A person clicked a link in it. Automatic clicks aren't counted.",
+	},
+	auto_opened: {
+		label: "Only opened automatically",
+		description:
+			"Its images were loaded by a machine, like Apple Mail's privacy protection. The person may have read it too.",
+	},
+	auto_clicked: {
+		label: "Only clicked automatically",
+		description: "Its links were followed by a machine, like a security scanner.",
+	},
 	not_delivered: {
 		label: "Not delivered",
 		description: "Bounced, soft bounced, failed or suppressed.",
@@ -123,6 +154,9 @@ export function shownStatus(e: {
 	last_event?: string | null;
 	open_count?: number | null;
 	click_count?: number | null;
+	/** How many of those a machine made: alone, they don't make it opened or clicked. */
+	auto_open_count?: number | null;
+	auto_click_count?: number | null;
 	dropped?: Record<string, string> | null;
 }) {
 	if (e.status === "suppressed" && e.dropped) {
@@ -132,8 +166,10 @@ export function shownStatus(e: {
 		if (why.length && why.every((r) => r.startsWith("unsubscribed"))) return "unsubscribed";
 	}
 	if (e.status !== "delivered") return e.status;
-	if (e.click_count || e.last_event === "clicked") return "clicked";
-	if (e.open_count || e.last_event === "opened") return "opened";
+	if (byPeople(e.click_count, e.auto_click_count)) return "clicked";
+	if (e.last_event === "clicked" && !e.auto_click_count) return "clicked";
+	if (byPeople(e.open_count, e.auto_open_count)) return "opened";
+	if (e.last_event === "opened" && !e.auto_open_count) return "opened";
 	return e.status;
 }
 

@@ -17,6 +17,7 @@ import { db, raw, schema } from "./db";
 import { retrying } from "./db/retry";
 import type { AutomationStep, AutomationTrigger } from "./db/schema";
 import { ApiError, notFound, validation } from "./errors";
+import { clickedByPerson, openedByPerson } from "./human";
 import { createEmails, parseSend } from "./send";
 import { getTemplate, variableValues } from "./templates";
 import { iso } from "./time";
@@ -1171,8 +1172,9 @@ async function holds(
 	}
 	if (s.engaged) {
 		if (!run.last_email_id) return false;
+		// By a person: what a mail app or a scanner opened on its own doesn't count (human.ts).
 		const e = await db
-			.select({ opened: schema.emails.opened_at, clicked: schema.emails.clicked_at })
+			.select({ opened: openedByPerson, clicked: clickedByPerson })
 			.from(schema.emails)
 			.where(eq(schema.emails.id, run.last_email_id))
 			.get();

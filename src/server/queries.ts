@@ -19,6 +19,7 @@ import { maskedSearch } from "../lib/permissions";
 import { domainsOf, KNOWN_DOMAINS, type Provider } from "../lib/providers";
 import { db, schema } from "./db";
 import type { EmailStatus } from "./db/schema";
+import { clickedByPerson, humanSums, openedByPerson } from "./human";
 import { dayRange, iso, lastDays } from "./time";
 
 /** Reads shared by the API and the dashboard. */
@@ -129,6 +130,9 @@ export async function listQuery(scope: Scope, f: EmailFilter = {}, max = 100) {
 			tags: e.tags,
 			open_count: e.open_count,
 			click_count: e.click_count,
+			/** Of those, the ones a machine made (src/server/human.ts). */
+			auto_open_count: e.auto_open_count,
+			auto_click_count: e.auto_click_count,
 		})
 		.from(e)
 		.where(where)
@@ -174,6 +178,10 @@ export const SUMMARY = [
 	"delivered",
 	"opened",
 	"clicked",
+	"human_opened",
+	"human_clicked",
+	"auto_opened",
+	"auto_clicked",
 	"not_delivered",
 	...NOT_DELIVERED,
 	"complained",
@@ -238,6 +246,12 @@ function statusCondition(status: EmailFilterValue | EmailStatus): SQL {
 	if (status === "not_delivered") return inArray(e.status, [...NOT_DELIVERED]);
 	if (status === "opened") return sql`${e.opened_at} IS NOT NULL`;
 	if (status === "clicked") return sql`${e.clicked_at} IS NOT NULL`;
+	if (status === "human_opened") return sql`${openedByPerson} IS NOT NULL`;
+	if (status === "human_clicked") return sql`${clickedByPerson} IS NOT NULL`;
+	if (status === "auto_opened")
+		return sql`(${e.opened_at} IS NOT NULL AND ${openedByPerson} IS NULL)`;
+	if (status === "auto_clicked")
+		return sql`(${e.clicked_at} IS NOT NULL AND ${clickedByPerson} IS NULL)`;
 	if (status === "firewall") return like(e.dropped, '%"firewall: %');
 	if (status === "unsubscribed") return like(e.dropped, '%"unsubscribed (%');
 	return eq(e.status, status);
@@ -251,9 +265,15 @@ function dayColumn(status: EmailFilterValue | EmailStatus | null | undefined): S
 		case "delivered":
 			return sql`COALESCE(${e.delivered_at}, ${e.created_at})`;
 		case "opened":
+		case "auto_opened":
 			return sql`${e.opened_at}`;
 		case "clicked":
+		case "auto_clicked":
 			return sql`${e.clicked_at}`;
+		case "human_opened":
+			return openedByPerson;
+		case "human_clicked":
+			return clickedByPerson;
 		case "bounced":
 			return sql`COALESCE(${e.bounced_at}, ${e.last_event_at}, ${e.created_at})`;
 		case "complained":
@@ -298,8 +318,12 @@ export interface Totals {
 	bounced: number;
 	soft_bounced: number;
 	complained: number;
+	/** Emails opened and clicked, by anyone or anything: what these always were. */
 	opened: number;
 	clicked: number;
+	/** The ones a person opened and clicked (src/server/human.ts). */
+	human_opened: number;
+	human_clicked: number;
 	failed: number;
 	delayed: number;
 	suppressed: number;
@@ -313,6 +337,8 @@ const ZERO: Totals = {
 	complained: 0,
 	opened: 0,
 	clicked: 0,
+	human_opened: 0,
+	human_clicked: 0,
 	failed: 0,
 	delayed: 0,
 	suppressed: 0,
@@ -369,6 +395,7 @@ export async function dailyStats(
 			complained: sql<number>`SUM(${s.complained})`,
 			opened: sql<number>`SUM(${s.opened})`,
 			clicked: sql<number>`SUM(${s.clicked})`,
+			...humanSums(s),
 			failed: sql<number>`SUM(${s.failed})`,
 			delayed: sql<number>`SUM(${s.delayed})`,
 			suppressed: sql<number>`SUM(${s.suppressed})`,
@@ -417,6 +444,7 @@ export async function statsByDomain(scope: Scope, days: number, now = Date.now()
 			complained: sql<number>`SUM(${d.complained})`,
 			opened: sql<number>`SUM(${d.opened})`,
 			clicked: sql<number>`SUM(${d.clicked})`,
+			...humanSums(d),
 			failed: sql<number>`SUM(${d.failed})`,
 			suppressed: sql<number>`SUM(${d.suppressed})`,
 		})
@@ -537,6 +565,7 @@ export async function statsByProvider(scope: Scope, days: number, now = Date.now
 			bounced: sql<number>`SUM(${p.bounced})`,
 			complained: sql<number>`SUM(${p.complained})`,
 			opened: sql<number>`SUM(${p.opened})`,
+			human_opened: sql<number>`SUM(${p.opened} - ${p.auto_opened})`,
 		})
 		.from(p)
 		.where(and(inScope(p.organization_id, scope), gte(p.day, from)))
@@ -555,8 +584,10 @@ export async function statsByProvider(scope: Scope, days: number, now = Date.now
 				sent,
 				delivered: Number(r.delivered) || 0,
 				opened: Number(r.opened) || 0,
+				human_opened: Number(r.human_opened) || 0,
 				deliveryRate: rate(Number(r.delivered) || 0, sent),
 				openRate: rate(Number(r.opened) || 0, Number(r.delivered) || 0),
+				humanOpenRate: rate(Number(r.human_opened) || 0, Number(r.delivered) || 0),
 				...health(t),
 			};
 		})

@@ -131,6 +131,8 @@ export async function lookupRecipient(
 			dropped: e.dropped,
 			open_count: e.open_count,
 			click_count: e.click_count,
+			auto_open_count: e.auto_open_count,
+			auto_click_count: e.auto_click_count,
 			created_at: e.created_at,
 		})),
 	};

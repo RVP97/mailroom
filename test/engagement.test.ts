@@ -7,6 +7,7 @@ import {
 	coldContacts,
 	engagementOf,
 	engagementOverview,
+	type Stats,
 	scoreOf,
 } from "@/server/engagement";
 import { iso } from "@/server/time";
@@ -35,43 +36,74 @@ const mail = (
 	clicked_at: o.clicked ? iso(now - daysAgo * DAY + 3_600_000) : null,
 });
 
+/** Everything opened and clicked was by a person, unless it says otherwise. */
+const stats = (
+	s: Pick<Stats, "sent" | "opened" | "clicked" | "last_sent_at" | "last_engaged_at"> &
+		Partial<Stats>,
+): Stats => ({ human_opened: s.opened, human_clicked: s.clicked, unclear: 0, ...s });
+
 describe("engagement", () => {
 	it("scores from opens, clicks and how recent; too few emails is too new to tell", () => {
 		expect(scoreOf(undefined).level).toBe("new");
 		expect(
-			scoreOf({ sent: 2, opened: 0, clicked: 0, last_sent_at: null, last_engaged_at: null })
-				.level,
+			scoreOf(
+				stats({
+					sent: 2,
+					opened: 0,
+					clicked: 0,
+					last_sent_at: null,
+					last_engaged_at: null,
+				}),
+			).level,
 		).toBe("new");
 		// One opened email (or four) is still too little to call anyone engaged.
 		const once = scoreOf(
-			{ sent: 1, opened: 1, clicked: 0, last_sent_at: null, last_engaged_at: iso(now - DAY) },
+			stats({
+				sent: 1,
+				opened: 1,
+				clicked: 0,
+				last_sent_at: null,
+				last_engaged_at: iso(now - DAY),
+			}),
 			now,
 		);
 		expect(once).toMatchObject({ score: null, level: "new", stars: 0 });
 		expect(
 			scoreOf(
-				{ sent: 4, opened: 4, clicked: 2, last_sent_at: null, last_engaged_at: iso(now) },
+				stats({
+					sent: 4,
+					opened: 4,
+					clicked: 2,
+					last_sent_at: null,
+					last_engaged_at: iso(now),
+				}),
 				now,
 			).level,
 		).toBe("new");
 		const fan = scoreOf(
-			{ sent: 6, opened: 6, clicked: 3, last_sent_at: null, last_engaged_at: iso(now - DAY) },
+			stats({
+				sent: 6,
+				opened: 6,
+				clicked: 3,
+				last_sent_at: null,
+				last_engaged_at: iso(now - DAY),
+			}),
 			now,
 		);
 		expect(fan).toMatchObject({ level: "champion", stars: 5 });
 		const quiet = scoreOf(
-			{ sent: 8, opened: 0, clicked: 0, last_sent_at: null, last_engaged_at: null },
+			stats({ sent: 8, opened: 0, clicked: 0, last_sent_at: null, last_engaged_at: null }),
 			now,
 		);
 		expect(quiet).toMatchObject({ score: 0, level: "cold", stars: 1 });
 		const fading = scoreOf(
-			{
+			stats({
 				sent: 8,
 				opened: 2,
 				clicked: 0,
 				last_sent_at: null,
 				last_engaged_at: iso(now - 50 * DAY),
-			},
+			}),
 			now,
 		);
 		expect(fading.level).toBe("cooling");

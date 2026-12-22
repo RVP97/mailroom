@@ -3,6 +3,7 @@ import { type ContactEvent, eventView } from "./contact-events";
 import type { Contact } from "./contacts";
 import { batch, db, raw, schema } from "./db";
 import { validation } from "./errors";
+import { clickedByPerson, openedByPerson } from "./human";
 import { iso } from "./time";
 
 /**
@@ -29,6 +30,9 @@ export type TimelineItem =
 			template_id: string | null;
 			opened_at: string | null;
 			clicked_at: string | null;
+			/** When a person did (src/server/human.ts): null when only a machine opened it. */
+			human_opened_at: string | null;
+			human_clicked_at: string | null;
 	  }
 	| {
 			kind: "conversation";
@@ -93,6 +97,8 @@ export async function contactTimeline(
 				template_id: em.template_id,
 				opened_at: em.opened_at,
 				clicked_at: em.clicked_at,
+				human_opened_at: openedByPerson,
+				human_clicked_at: clickedByPerson,
 				created_at: em.created_at,
 			})
 			.from(em)
@@ -172,6 +178,8 @@ export async function contactTimeline(
 			template_id: x.template_id,
 			opened_at: x.opened_at,
 			clicked_at: x.clicked_at,
+			human_opened_at: x.human_opened_at,
+			human_clicked_at: x.human_clicked_at,
 		})),
 		...conversations.map((x) => ({
 			kind: "conversation" as const,
@@ -273,6 +281,8 @@ export async function personPanel(brand: string, address: string, conversationId
 				broadcast_id: schema.emails.broadcast_id,
 				opened_at: schema.emails.opened_at,
 				clicked_at: schema.emails.clicked_at,
+				human_opened_at: openedByPerson,
+				human_clicked_at: clickedByPerson,
 				created_at: schema.emails.created_at,
 			})
 			.from(schema.emails)

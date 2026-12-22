@@ -7,6 +7,7 @@ import { viewScope } from "@/server/brands";
 import { db, schema } from "@/server/db";
 import { kickDispatcher, rateGate } from "@/server/dispatcher";
 import { ApiError } from "@/server/errors";
+import { personTimes } from "@/server/human";
 import { can, orgMiddleware } from "@/server/middleware";
 import {
 	dailyStats,
@@ -266,7 +267,8 @@ export const getEmailFn = createServerFn({ method: "GET" })
 				.where(eq(schema.receivedEmails.answers_email_id, email.id))
 				.limit(20),
 		]);
-		const { idempotency_key: _k, request_hash: _h, locked_until: _l, ...rest } = email;
+		const { idempotency_key: _k, request_hash: _h, locked_until: _l, ...row } = email;
+		const rest = { ...row, ...personTimes(email) };
 		// Viewer and Support see codes and card numbers as dots (in the HTML, only its text).
 		const dots = context.masked;
 		const html = stored?.content.html ?? null;
@@ -296,6 +298,8 @@ export const getEmailFn = createServerFn({ method: "GET" })
 				at: e.at,
 				recipient: e.recipient,
 				data: e.data as EventData | null,
+				actor: e.actor,
+				actor_reason: e.actor_reason,
 			})),
 		};
 	});

@@ -20,6 +20,7 @@ import { BroadcastStatus } from "@/components/broadcast-status";
 import { Confirm } from "@/components/confirm";
 import { CopyButton } from "@/components/copy";
 import { SwitchRow } from "@/components/design-controls";
+import { HumanNote } from "@/components/human-note";
 import { ListSelect } from "@/components/list-dialogs";
 import { CopyMenuItem, MoreMenu } from "@/components/more-menu";
 import { LookEditor } from "@/components/newsletter-look-editor";
@@ -60,7 +61,7 @@ import { formatAgo, formatDateTime } from "@/lib/format";
 import { useMe } from "@/lib/me";
 import { DEFAULT_LOOK, type Look } from "@/lib/newsletter-look";
 import { allows } from "@/lib/permissions";
-import { Ph, Sketch, usePage } from "@/lib/sketch";
+import { Ph, Sketch, usePage, useSketching } from "@/lib/sketch";
 import { cn } from "@/lib/utils";
 
 const TABS = ["issues", "settings", "page", "referrals"] as const;
@@ -804,16 +805,17 @@ type Issue = Data["issues"][number];
 /** The issues tab: how the recent ones did on average, then each one with its numbers. */
 function Issues({ data }: { data: Data }) {
 	const n = data.newsletter;
+	const sketching = useSketching();
 	const sent = data.issues.filter((x) => x.stats && x.stats.sent > 0);
 	const recent = sent.slice(0, 10);
 	const sum = (k: keyof NonNullable<Issue["stats"]>) =>
 		recent.reduce((a, x) => a + (x.stats?.[k] ?? 0), 0);
 	const total = sum("sent");
-	const top = (k: "opened" | "clicked") =>
+	const top = (k: "human_opened" | "human_clicked") =>
 		Math.max(0, ...recent.map((x) => (x.stats ? x.stats[k] / x.stats.sent : 0)));
 	const best =
 		recent.length > 1
-			? { opened: top("opened"), clicked: top("clicked") }
+			? { opened: top("human_opened"), clicked: top("human_clicked") }
 			: { opened: 2, clicked: 2 };
 	const tiles: [string, string, string | null][] = [
 		[
@@ -830,12 +832,12 @@ function Issues({ data }: { data: Data }) {
 		],
 		[
 			"Open rate",
-			rate(sum("opened"), total),
+			rate(sum("human_opened"), total),
 			recent.length ? `last ${recent.length} issues` : null,
 		],
 		[
 			"Click rate",
-			rate(sum("clicked"), total),
+			rate(sum("human_clicked"), total),
 			recent.length ? `last ${recent.length} issues` : null,
 		],
 		[
@@ -864,6 +866,22 @@ function Issues({ data }: { data: Data }) {
 					</div>
 				))}
 			</Card>
+			{(sketching || recent.length > 0) && (
+				<HumanNote
+					stats={
+						sketching
+							? { opened: 900, clicked: 120, human_opened: 500, human_clicked: 100 }
+							: {
+									opened: sum("opened"),
+									clicked: sum("clicked"),
+									human_opened: sum("human_opened"),
+									human_clicked: sum("human_clicked"),
+								}
+					}
+					from={recent.at(-1)?.started_at ?? null}
+					className="-mt-3 px-1"
+				/>
+			)}
 			<Section
 				title="Issues"
 				description={
@@ -935,12 +953,12 @@ function Issues({ data }: { data: Data }) {
 											{(x.stats?.sent || x.queued).toLocaleString()}
 										</TableCell>
 										<RateCell
-											n={x.stats?.opened}
+											n={x.stats?.human_opened}
 											of={x.stats?.sent}
 											best={best.opened}
 										/>
 										<RateCell
-											n={x.stats?.clicked}
+											n={x.stats?.human_clicked}
 											of={x.stats?.sent}
 											best={best.clicked}
 											className="hidden sm:table-cell"

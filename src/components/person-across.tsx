@@ -9,7 +9,7 @@ export interface AcrossBrand {
 	brand_id: string;
 	brand: string | null;
 	contact: { id: string; unsubscribed: boolean; created_at: string } | null;
-	emails: { sent: number; opened: number; clicked: number; last_at: string | null };
+	emails: { sent: number; human_opened: number; human_clicked: number; last_at: string | null };
 	conversations: { total: number; open: number; last_at: string | null };
 	lead: { score: number; level: LeadLevel } | null;
 	follow_ups: number;
@@ -49,7 +49,7 @@ export function PersonAcrossCard({
 					const here = b.brand_id === current;
 					const facts = [
 						b.emails.sent
-							? `${plural(b.emails.sent, "email")}, ${b.emails.opened} opened`
+							? `${plural(b.emails.sent, "email")}, ${b.emails.human_opened} opened`
 							: null,
 						b.conversations.total
 							? `${plural(b.conversations.total, "conversation")}${b.conversations.open ? ` (${b.conversations.open} open)` : ""}`

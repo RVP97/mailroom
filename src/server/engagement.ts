@@ -4,13 +4,16 @@ import { MIN_EMAILS } from "@/lib/engagement";
 import type { Contact } from "./contacts";
 import { db, schema } from "./db";
 import { validation } from "./errors";
+import { clickedByPerson, HUMAN_COUNTS, openedByPerson } from "./human";
 import { iso } from "./time";
 
 /**
  * Contacts' engagement, like Mailchimp's contact rating and Kit's cold subscribers: from the
  * marketing emails (broadcasts and automations) each one got lately, how much they open and
  * click and how recently. Worked out when asked, from the emails table, so it's never stale.
- * Apple Mail opens emails by itself, so clicks and recency weigh as much as opens.
+ * Only a person's opens and clicks score (src/server/human.ts). An email only a machine opened is
+ * no evidence either way (Apple Mail hides whether it was read), so it's left out of the rates, and
+ * someone whose emails are mostly like that isn't scored until they click.
  */
 
 export const LEVELS = ["champion", "engaged", "cooling", "cold", "new"] as const;
@@ -18,8 +21,14 @@ export type Level = (typeof LEVELS)[number];
 
 export type Stats = {
 	sent: number;
+	/** Opened and clicked by anyone or anything. */
 	opened: number;
 	clicked: number;
+	/** By a person. */
+	human_opened: number;
+	human_clicked: number;
+	/** Opened only by a machine and not clicked: nobody can tell whether they read them. */
+	unclear: number;
 	last_sent_at: string | null;
 	last_engaged_at: string | null;
 };
@@ -43,10 +52,12 @@ export async function engagementStats(
 			sent: sql<number>`COUNT(*)`,
 			opened: sql<number>`COUNT(${em.opened_at})`,
 			clicked: sql<number>`COUNT(${em.clicked_at})`,
+			...HUMAN_COUNTS,
+			unclear: sql<number>`SUM(${em.opened_at} IS NOT NULL AND ${openedByPerson} IS NULL AND ${clickedByPerson} IS NULL)`,
 			last_sent_at: sql<string | null>`MAX(${em.created_at})`,
 			last_engaged_at: sql<
 				string | null
-			>`MAX(MAX(COALESCE(${em.clicked_at}, '')), MAX(COALESCE(${em.opened_at}, '')))`,
+			>`MAX(MAX(COALESCE(${clickedByPerson}, '')), MAX(COALESCE(${openedByPerson}, '')))`,
 		})
 		.from(em)
 		.where(
@@ -71,6 +82,9 @@ export async function engagementStats(
 				sent: Number(r.sent),
 				opened: Number(r.opened),
 				clicked: Number(r.clicked),
+				human_opened: Number(r.human_opened),
+				human_clicked: Number(r.human_clicked),
+				unclear: Number(r.unclear),
 				last_sent_at: r.last_sent_at,
 				last_engaged_at: r.last_engaged_at || null,
 			},
@@ -78,19 +92,25 @@ export async function engagementStats(
 	);
 }
 
-/** A 0–100 score, its level and 1–5 stars. Fewer than MIN_EMAILS emails is too new to tell. */
+/**
+ * A 0–100 score, its level and 1–5 stars. Fewer than MIN_EMAILS emails is too new to tell, and so
+ * is someone who never clicked and whose emails are mostly opened by a machine.
+ */
 export function scoreOf(s: Stats | undefined, now = Date.now()) {
-	if (!s || s.sent < MIN_EMAILS) return { score: null, level: "new" as Level, stars: 0 };
-	const openRate = Math.min(1, (s.opened / s.sent) * 1.25);
-	const clickRate = Math.min(1, (s.clicked / s.sent) * 4);
+	const untold = { score: null, level: "new" as Level, stars: 0 };
+	if (!s || s.sent < MIN_EMAILS) return untold;
+	const known = s.sent - s.unclear;
+	if (!s.human_clicked && (known < MIN_EMAILS || s.unclear > s.sent / 2)) return untold;
+	const openRate = known ? Math.min(1, (s.human_opened / known) * 1.25) : 0;
+	const clickRate = Math.min(1, (s.human_clicked / s.sent) * 4);
 	const days = s.last_engaged_at
 		? (now - Date.parse(s.last_engaged_at)) / DAY
 		: Number.POSITIVE_INFINITY;
 	const recency = days <= 7 ? 1 : days <= 30 ? 0.75 : days <= 60 ? 0.45 : days <= 90 ? 0.2 : 0;
 	const score = Math.round(100 * (0.35 * openRate + 0.3 * clickRate + 0.35 * recency));
 	const level: Level =
-		// Opens alone can be Apple Mail's own: the top level takes a click too.
-		score >= 70 && s.clicked > 0
+		// An open only says the images loaded: the top level takes a click too.
+		score >= 70 && s.human_clicked > 0
 			? "champion"
 			: score >= 40
 				? "engaged"
@@ -140,6 +160,8 @@ export async function engagementOverview(brand: string, now = Date.now()) {
 	let sent = 0;
 	let opened = 0;
 	let clicked = 0;
+	let humanOpened = 0;
+	let humanClicked = 0;
 	for (const c of people) {
 		const s = stats.get(c.email.toLowerCase());
 		levels[scoreOf(s, now).level]++;
@@ -147,6 +169,8 @@ export async function engagementOverview(brand: string, now = Date.now()) {
 			sent += s.sent;
 			opened += s.opened;
 			clicked += s.clicked;
+			humanOpened += s.human_opened;
+			humanClicked += s.human_clicked;
 		}
 	}
 	return {
@@ -154,6 +178,8 @@ export async function engagementOverview(brand: string, now = Date.now()) {
 		levels,
 		open_rate: sent ? opened / sent : null,
 		click_rate: sent ? clicked / sent : null,
+		human_open_rate: sent ? humanOpened / sent : null,
+		human_click_rate: sent ? humanClicked / sent : null,
 		window_days: WINDOW_DAYS,
 	};
 }
@@ -165,7 +191,10 @@ export const coldInput = z.object({
 	days: z.number().int().min(7).max(365).default(90),
 });
 
-/** Subscribed contacts who got emails lately and opened and clicked none (Kit's "cold"). */
+/**
+ * Subscribed contacts who got emails lately and opened and clicked none (Kit's "cold"). Not one a
+ * machine opened either: they may read them all in Apple Mail, and these get deleted.
+ */
 export async function coldContacts(brand: string, raw: unknown, now = Date.now()) {
 	const v = coldInput.parse(raw ?? {});
 	const [people, stats] = await Promise.all([

@@ -7,6 +7,7 @@ import { BrandFilter } from "@/components/brand-filter";
 import { Confirm } from "@/components/confirm";
 import { ContactsHeader } from "@/components/contacts-tabs";
 import { LEVEL, type Level } from "@/components/engagement";
+import { SplitSince } from "@/components/human-note";
 import { ListSelect } from "@/components/list-dialogs";
 import { Page, TableCard } from "@/components/page";
 import { Button } from "@/components/ui/button";
@@ -65,6 +66,8 @@ function EngagementSketch() {
 						levels: { champion: 0, engaged: 0, cooling: 0, cold: 0, new: 0 },
 						open_rate: null,
 						click_rate: null,
+						human_open_rate: null,
+						human_click_rate: null,
 						window_days: 90,
 					},
 					cold: [],
@@ -106,7 +109,9 @@ function EngagementPage() {
 			<p className="-mt-2 max-w-3xl text-sm text-muted-foreground">
 				How much each contact opens and clicks what you send them, from the last 90 days of
 				broadcasts and automations. Clean out the ones who stopped reading to keep your
-				sending reputation up.
+				sending reputation up. Only what people opened and clicked counts, not what Apple
+				Mail's privacy protection or a security scanner did.
+				<SplitSince from={o.window_days} />
 			</p>
 
 			<Card className="gap-0 p-0">
@@ -114,8 +119,8 @@ function EngagementPage() {
 					{(
 						[
 							["Subscribed contacts", o.total.toLocaleString()],
-							["Open rate", pct(o.open_rate)],
-							["Click rate", pct(o.click_rate)],
+							["Open rate", pct(o.human_open_rate)],
+							["Click rate", pct(o.human_click_rate)],
 						] as const
 					).map(([k, v]) => (
 						<div
@@ -292,7 +297,10 @@ function Cleanup() {
 								))}
 							</SelectContent>
 						</Select>
-						<span>and opened or clicked none of them.</span>
+						<span>
+							and opened or clicked none of them, not even automatically: those may
+							have been read.
+						</span>
 					</div>
 				</div>
 				<div className="flex flex-wrap items-center justify-between gap-4 border-t border-border/70 bg-muted/40 px-5 py-4">

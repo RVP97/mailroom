@@ -2,6 +2,7 @@ import { createFileRoute, Link, useRouter } from "@tanstack/react-router";
 import { ArrowRight, ChevronRight, CircleHelp, Globe } from "lucide-react";
 import { z } from "zod";
 import { BrandFilter } from "@/components/brand-filter";
+import { HumanNote } from "@/components/human-note";
 import { DayBars, Delta, type Series, TrendChart } from "@/components/metric-charts";
 import { OrgAvatar } from "@/components/org-avatar";
 import { Page, PageHeader, TableCard } from "@/components/page";
@@ -27,7 +28,7 @@ import {
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { getOverview } from "@/functions/emails";
-import { type EmailFilterValue, STATUS_INFO } from "@/lib/email-status";
+import { type EmailFilterValue, FILTER_INFO, STATUS_INFO } from "@/lib/email-status";
 import { formatNumber, formatPercent } from "@/lib/format";
 import { usePendingSearch } from "@/lib/pending";
 import { PROVIDER_LABEL, type Provider } from "@/lib/providers";
@@ -85,6 +86,8 @@ function OverviewSketch() {
 		complained: 0,
 		opened: 4800,
 		clicked: 960,
+		human_opened: 3600,
+		human_clicked: 900,
 		failed: 20,
 		delayed: 10,
 		suppressed: 60,
@@ -130,7 +133,7 @@ function OverviewSketch() {
 					provider: pick(i, ["gmail", "outlook", "yahoo", "icloud", "other"]),
 					sent: 3000 - i * 500,
 					deliveryRate: 0.98,
-					openRate: 0.4,
+					humanOpenRate: 0.4,
 					bounceRate: 0.01,
 					bounce: "ok",
 				})),
@@ -157,6 +160,8 @@ function OverviewSketch() {
 
 type Data = Awaited<ReturnType<typeof getOverview>>;
 type Totals = Data["totals"];
+/** The emails only a machine opened (or clicked), of all of them. */
+const automatic = (all: number, people: number) => Math.max(0, all - people);
 type Day = Data["series"][number];
 
 /** SES's thresholds: it reviews the account at the first and may pause it at the second. */
@@ -333,7 +338,7 @@ function Overview() {
 					}
 					onPick={(day, status) => open({ day, status })}
 				/>
-				<div className="grid gap-4 md:grid-cols-2">
+				<div className="grid grid-cols-1 gap-4 md:grid-cols-2">
 					<RateCard
 						title="Bounce rate"
 						info="Hard bounces over emails sent: the rate SES watches. Soft bounces (a full, down or refusing server) don't count toward it."
@@ -427,27 +432,35 @@ function Overview() {
 					/>
 					<RateCard
 						title="Open rate"
-						info="Delivered emails opened at least once. A lower bound: some apps block images, and Apple Mail can open emails on its own."
-						value={ratio(t.opened, t.delivered)}
-						before={ratio(data.previous.opened, data.previous.delivered)}
+						info="Delivered emails a person opened at least once. A lower bound: some apps block images, and Apple Mail's privacy protection hides who read it."
+						value={ratio(t.human_opened, t.delivered)}
+						before={ratio(data.previous.human_opened, data.previous.delivered)}
 						goodWhen="up"
 						digits={1}
 						series={[{ key: "opened", label: "Opened", color: "var(--chart-1)" }]}
 						base="delivered"
 						data={data.series.map((d) => ({
 							day: d.day,
-							opened: ratio(d.opened, d.delivered),
+							opened: ratio(d.human_opened, d.delivered),
 							delivered: d.delivered,
-							n_opened: d.opened,
+							n_opened: d.human_opened,
 						}))}
-						onPick={(day) => open({ day, status: "opened" })}
+						onPick={(day) => open({ day, status: "human_opened" })}
 						rows={[
 							{
 								label: "Opened",
 								color: "var(--chart-1)",
-								count: t.opened,
-								share: ratio(t.opened, t.delivered),
-								to: emails({ status: "opened" }),
+								count: t.human_opened,
+								share: ratio(t.human_opened, t.delivered),
+								to: emails({ status: "human_opened" }),
+							},
+							{
+								label: "Automatic only",
+								color: "var(--faint)",
+								count: automatic(t.opened, t.human_opened),
+								share: ratio(automatic(t.opened, t.human_opened), t.delivered),
+								to: emails({ status: "auto_opened" }),
+								hint: FILTER_INFO.auto_opened.description,
 							},
 							{
 								label: "Delivered",
@@ -461,40 +474,55 @@ function Overview() {
 					/>
 					<RateCard
 						title="Click rate"
-						info="Delivered emails with at least one link clicked. Needs click tracking on the domain."
-						value={ratio(t.clicked, t.delivered)}
-						before={ratio(data.previous.clicked, data.previous.delivered)}
+						info="Delivered emails where a person clicked at least one link. Needs click tracking on the domain."
+						value={ratio(t.human_clicked, t.delivered)}
+						before={ratio(data.previous.human_clicked, data.previous.delivered)}
 						goodWhen="up"
 						digits={1}
 						series={[{ key: "clicked", label: "Clicked", color: "var(--chart-6)" }]}
 						base="delivered"
 						data={data.series.map((d) => ({
 							day: d.day,
-							clicked: ratio(d.clicked, d.delivered),
+							clicked: ratio(d.human_clicked, d.delivered),
 							delivered: d.delivered,
-							n_clicked: d.clicked,
+							n_clicked: d.human_clicked,
 						}))}
-						onPick={(day) => open({ day, status: "clicked" })}
+						onPick={(day) => open({ day, status: "human_clicked" })}
 						rows={[
 							{
 								label: "Clicked",
 								color: "var(--chart-6)",
-								count: t.clicked,
-								share: ratio(t.clicked, t.delivered),
-								to: emails({ status: "clicked" }),
+								count: t.human_clicked,
+								share: ratio(t.human_clicked, t.delivered),
+								to: emails({ status: "human_clicked" }),
+							},
+							{
+								label: "Automatic only",
+								color: "var(--faint)",
+								count: automatic(t.clicked, t.human_clicked),
+								share: ratio(automatic(t.clicked, t.human_clicked), t.delivered),
+								to: emails({ status: "auto_clicked" }),
+								hint: FILTER_INFO.auto_clicked.description,
 							},
 							{
 								label: "Click-to-open",
 								color: "var(--chart-1)",
+								// Out of every opened email: Apple Mail hides the opens of people who click.
 								count: t.opened,
-								share: ratio(t.clicked, t.opened),
+								share: ratio(t.human_clicked, t.opened),
 								to: emails({ status: "opened" }),
+								hint: "Emails a person clicked, out of all that were opened, automatically or not: Apple Mail hides which of those were read.",
 								shareOf: "of opened clicked",
-								countLabel: "opened",
+								countLabel: "opened in all",
 							},
 						]}
 					/>
 				</div>
+				<HumanNote
+					stats={t}
+					from={days * 2}
+					className="px-1"
+				/>
 				<div className="grid gap-4 lg:grid-cols-2">
 					<NotDeliveredCard
 						totals={t}
@@ -589,24 +617,26 @@ function Trend({
 		{
 			key: "opened",
 			label: "Opened",
-			value: t.opened,
-			before: p.opened,
-			rate: t.delivered ? formatPercent(ratio(t.opened, t.delivered), 1) : null,
+			value: t.human_opened,
+			before: p.human_opened,
+			rate: t.delivered ? formatPercent(ratio(t.human_opened, t.delivered), 1) : null,
 			goodWhen: "neutral",
-			status: "opened",
-			of: (d) => d.opened,
-			sub: (d) => (d.delivered ? formatPercent(ratio(d.opened, d.delivered), 1) : undefined),
+			status: "human_opened",
+			of: (d) => d.human_opened,
+			sub: (d) =>
+				d.delivered ? formatPercent(ratio(d.human_opened, d.delivered), 1) : undefined,
 		},
 		{
 			key: "clicked",
 			label: "Clicked",
-			value: t.clicked,
-			before: p.clicked,
-			rate: t.delivered ? formatPercent(ratio(t.clicked, t.delivered), 1) : null,
+			value: t.human_clicked,
+			before: p.human_clicked,
+			rate: t.delivered ? formatPercent(ratio(t.human_clicked, t.delivered), 1) : null,
 			goodWhen: "neutral",
-			status: "clicked",
-			of: (d) => d.clicked,
-			sub: (d) => (d.delivered ? formatPercent(ratio(d.clicked, d.delivered), 1) : undefined),
+			status: "human_clicked",
+			of: (d) => d.human_clicked,
+			sub: (d) =>
+				d.delivered ? formatPercent(ratio(d.human_clicked, d.delivered), 1) : undefined,
 		},
 		{
 			key: "not_delivered",
@@ -1164,7 +1194,7 @@ function ProvidersCard({
 									<Ph>{formatPercent(p.deliveryRate, 1)}</Ph>
 								</span>
 								<span className="hidden text-right text-muted-foreground tabular-nums sm:block">
-									<Ph>{formatPercent(p.openRate, 1)}</Ph>
+									<Ph>{formatPercent(p.humanOpenRate, 1)}</Ph>
 								</span>
 								<span
 									className={cn(
@@ -1227,7 +1257,7 @@ function ByDomain({
 			key: "opened",
 			label: "Opened",
 			color: "var(--chart-1)",
-			value: (r) => ratio(r.opened, r.delivered),
+			value: (r) => ratio(r.human_opened, r.delivered),
 			digits: 1,
 			className: "hidden lg:table-cell",
 		},
@@ -1235,7 +1265,7 @@ function ByDomain({
 			key: "clicked",
 			label: "Clicked",
 			color: "var(--chart-6)",
-			value: (r) => ratio(r.clicked, r.delivered),
+			value: (r) => ratio(r.human_clicked, r.delivered),
 			digits: 1,
 			className: "hidden xl:table-cell",
 		},

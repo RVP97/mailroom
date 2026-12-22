@@ -2,6 +2,7 @@ import { createFileRoute, Link, useRouter } from "@tanstack/react-router";
 import { ArrowUpRight, ChevronRight } from "lucide-react";
 import { type CSSProperties, type ReactNode, useState } from "react";
 import { z } from "zod";
+import { HumanNote } from "@/components/human-note";
 import { DayBars, Delta, TrendChart } from "@/components/metric-charts";
 import { Page, PageHeader, Section, TableCard } from "@/components/page";
 import { StatusBadge } from "@/components/status-badge";
@@ -84,6 +85,10 @@ const STATS = {
 	complaintRate: 0,
 	openRate: 0.42,
 	clickRate: 0.08,
+	human_opened: 400,
+	human_clicked: 80,
+	humanOpenRate: 0.34,
+	humanClickRate: 0.07,
 	bounce: "ok" as const,
 	complaint: "ok" as const,
 	soft_bounced: 2,
@@ -121,6 +126,8 @@ function DetailSketch() {
 					complained: 0,
 					opened: 16,
 					clicked: 3,
+					human_opened: 13,
+					human_clicked: 3,
 				})),
 				latency: {
 					count: 1000,
@@ -375,36 +382,41 @@ function Detail() {
 						/>
 						<Kpi
 							label="Opened"
-							value={formatPercent(t.openRate, 1)}
-							sub={formatNumber(t.opened)}
+							value={formatPercent(t.humanOpenRate, 1)}
+							sub={formatNumber(t.human_opened)}
 							delta={
 								compare && (
 									<Delta
-										now={t.openRate}
-										before={p.openRate}
+										now={t.humanOpenRate}
+										before={p.humanOpenRate}
 										kind="rate"
 									/>
 								)
 							}
-							to={emails({ status: "opened" })}
+							to={emails({ status: "human_opened" })}
 						/>
 						<Kpi
 							label="Clicked"
-							value={formatPercent(t.clickRate, 1)}
-							sub={formatNumber(t.clicked)}
+							value={formatPercent(t.humanClickRate, 1)}
+							sub={formatNumber(t.human_clicked)}
 							delta={
 								compare && (
 									<Delta
-										now={t.clickRate}
-										before={p.clickRate}
+										now={t.humanClickRate}
+										before={p.humanClickRate}
 										kind="rate"
 									/>
 								)
 							}
-							to={emails({ status: "clicked" })}
+							to={emails({ status: "human_clicked" })}
 						/>
 					</div>
 				</Card>
+				<HumanNote
+					stats={t}
+					from={days * 2}
+					className="px-1"
+				/>
 				<div className="grid gap-4 lg:grid-cols-2 [&>*]:min-w-0">
 					<ChartCard
 						title="Volume"
@@ -439,11 +451,11 @@ function Detail() {
 					</ChartCard>
 					<ChartCard
 						title="Opens"
-						hint="Delivered emails opened, day by day. A lower bound: some apps block the pixel, and Apple Mail opens emails on its own."
+						hint="Delivered emails people opened, day by day. A lower bound: some apps block the pixel, and Apple Mail hides who read it."
 						legend={[
 							{
 								key: "opened",
-								label: `Open rate ${formatPercent(t.openRate, 1)}`,
+								label: `Open rate ${formatPercent(t.humanOpenRate, 1)}`,
 								color: "var(--chart-1)",
 							},
 						]}
@@ -451,8 +463,8 @@ function Detail() {
 						<TrendChart
 							data={data.series.map((d) => ({
 								day: d.day,
-								value: Math.min(1, ratio(d.opened, d.delivered)),
-								sub: `${formatNumber(d.opened)} of ${formatNumber(d.delivered)}`,
+								value: Math.min(1, ratio(d.human_opened, d.delivered)),
+								sub: `${formatNumber(d.human_opened)} of ${formatNumber(d.delivered)}`,
 							}))}
 							label="Opened"
 							fraction
@@ -460,7 +472,7 @@ function Detail() {
 							format={(v) => formatPercent(v, 1)}
 							formatAxis={(v) => formatPercent(v, 0)}
 							height={200}
-							onPick={(day) => openEmails({ day, status: "opened" })}
+							onPick={(day) => openEmails({ day, status: "human_opened" })}
 						/>
 					</ChartCard>
 				</div>
@@ -744,7 +756,8 @@ function OpenHours({
 			<div className="px-5 pt-4">
 				<p className="font-medium">When people open them</p>
 				<p className="text-sm text-muted-foreground">
-					First opens by the hour of the day. Good for timing reminders and broadcasts.
+					People's first opens by the hour of the day. Good for timing reminders and
+					broadcasts.
 				</p>
 			</div>
 			{total === 0 ? (
@@ -945,10 +958,10 @@ function Breakdown<
 										<Ph>{formatPercent(s.complaintRate, 2)}</Ph>
 									</TableCell>
 									<TableCell className="hidden text-right text-muted-foreground tabular-nums sm:table-cell">
-										<Ph>{formatPercent(s.openRate, 1)}</Ph>
+										<Ph>{formatPercent(s.humanOpenRate, 1)}</Ph>
 									</TableCell>
 									<TableCell className="hidden text-right text-muted-foreground tabular-nums xl:table-cell">
-										<Ph>{formatPercent(s.clickRate, 1)}</Ph>
+										<Ph>{formatPercent(s.humanClickRate, 1)}</Ph>
 									</TableCell>
 									{extra && (
 										<TableCell className="hidden text-right text-muted-foreground tabular-nums lg:table-cell">

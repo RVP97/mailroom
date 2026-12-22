@@ -7,6 +7,7 @@ import { retrying } from "./db/retry";
 import { baseUrl, cfg } from "./env";
 import { ApiError, validation } from "./errors";
 import { applySesEvent } from "./events";
+import { classify } from "./human";
 import { forgetOrg } from "./org";
 import { getSetting } from "./settings";
 import { iso } from "./time";
@@ -20,7 +21,8 @@ import { iso } from "./time";
  * - a 1×1 image https://<tracking host>/o/<email id>/<signature> records the open.
  * The tracking host is the domain's own links.<domain> once its CNAME and certificate are in
  * place (a Cloudflare for SaaS custom hostname on TRACKING_ZONE_ID), else Mailroom's address.
- * Clicks and opens go through applySesEvent as SES's did: counters, webhooks, timelines.
+ * Clicks and opens go through applySesEvent as SES's did: counters, webhooks, timelines. Whether a
+ * person or a machine made each one is decided there (src/server/human.ts).
  *
  * It starts once the configuration sets no longer ask SES for opens and clicks (the setting
  * own_tracking_at, set by syncEventDestinations); until then SES tracks as before.
@@ -158,10 +160,14 @@ export async function handleTracking(request: Request, ctx?: ExecutionContext) {
 		if (ctx) ctx.waitUntil(work);
 		else return work;
 	};
-	const who = {
+	const who: Who = {
 		timestamp: iso(),
 		ipAddress: request.headers.get("cf-connecting-ip") ?? undefined,
 		userAgent: request.headers.get("user-agent") ?? undefined,
+		// A browser loading ahead of time says so, in the header each one uses.
+		prefetch: ["sec-purpose", "purpose", "x-moz"].some((h) =>
+			/prefetch|preview/i.test(request.headers.get(h) ?? ""),
+		),
 	};
 	if (parts[0] === "c" && parts.length === 4) {
 		const [, emailId, encoded, sig] = parts as [string, string, string, string];
@@ -176,7 +182,7 @@ export async function handleTracking(request: Request, ctx?: ExecutionContext) {
 		// Link checkers ask with HEAD: no click.
 		if (request.method === "GET") {
 			await record(click(emailId, target, who));
-			await learn(emailId, request, ctx);
+			await learn(emailId, "click", who, request, ctx);
 		}
 		return new Response(null, {
 			status: 302,
@@ -197,7 +203,7 @@ export async function handleTracking(request: Request, ctx?: ExecutionContext) {
 			await record(open(emailId, who));
 			// Gmail's and Yahoo's image proxies open from their own data centers, not the reader's.
 			if (!/GoogleImageProxy|YahooMailProxy/i.test(who.userAgent ?? ""))
-				await learn(emailId, request, ctx);
+				await learn(emailId, "open", who, request, ctx);
 		}
 		return new Response(request.method === "HEAD" ? null : GIF, {
 			headers: {
@@ -209,25 +215,48 @@ export async function handleTracking(request: Request, ctx?: ExecutionContext) {
 	return new Response("Not found", { status: 404 });
 }
 
-/** The reader's time zone, from where they opened or clicked, kept on their contact. */
-async function learn(emailId: string, request: Request, ctx?: ExecutionContext) {
+/**
+ * The reader's time zone, from where they opened or clicked, kept on their contact: «each person's
+ * own time» sends by it. A machine's is its data center's, so it isn't kept.
+ */
+async function learn(
+	emailId: string,
+	kind: "open" | "click",
+	who: Who,
+	request: Request,
+	ctx?: ExecutionContext,
+) {
 	const tz = (request as Request & { cf?: { timezone?: string } }).cf?.timezone;
 	if (!validZone(tz)) return;
-	const work = learnTimezone(emailId, tz).catch((error) =>
+	const work = learnTimezone(emailId, tz, { kind, who }).catch((error) =>
 		console.error("tracking: time zone not kept", error),
 	);
 	if (ctx) ctx.waitUntil(work);
 	else await work;
 }
 
-export async function learnTimezone(emailId: string, tz: string) {
+export async function learnTimezone(
+	emailId: string,
+	tz: string,
+	from?: { kind: "open" | "click"; who: Who },
+) {
 	const e = await db
-		.select({ org: schema.emails.organization_id, to: schema.emails.to })
+		.select({
+			org: schema.emails.organization_id,
+			to: schema.emails.to,
+			delivered_at: schema.emails.delivered_at,
+			sent_at: schema.emails.sent_at,
+		})
 		.from(schema.emails)
 		.where(eq(schema.emails.id, emailId))
 		.get();
 	const to = e?.to[0];
 	if (!e || !to) return;
+	if (
+		from &&
+		classify({ ...from.who, kind: from.kind, at: from.who.timestamp }, e).actor === "automatic"
+	)
+		return;
 	const c = schema.contacts;
 	// Setting a fixed timezone is safe to repeat, so a transient D1 error is retried.
 	await retrying(() =>
@@ -244,7 +273,7 @@ export async function learnTimezone(emailId: string, tz: string) {
 	);
 }
 
-type Who = { timestamp: string; ipAddress?: string; userAgent?: string };
+type Who = { timestamp: string; ipAddress?: string; userAgent?: string; prefetch?: boolean };
 const mail = (emailId: string) => ({ tags: { mailroom_id: [emailId] } });
 const click = (emailId: string, link: string, who: Who) => ({
 	eventType: "Click",

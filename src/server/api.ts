@@ -103,6 +103,7 @@ import { checkDomainHealth, domainHealth, healthView } from "./deliverability";
 import { kickDispatcher, rateGate } from "./dispatcher";
 import { ApiError, notFound, validation } from "./errors";
 import { getFirewall, setFirewall } from "./firewall";
+import { personTimes } from "./human";
 import {
 	attachmentsView,
 	getReceived,
@@ -305,6 +306,10 @@ async function emailView(scope: Scope, id: string) {
 		text: stored?.content.text ?? null,
 		status: row.status,
 		last_event: row.last_event ?? row.status,
+		opened_at: row.opened_at,
+		clicked_at: row.clicked_at,
+		/** The first ones a person made (src/server/human.ts): null when only a machine did. */
+		...personTimes(row),
 		scheduled_at: row.status === "scheduled" ? row.send_at : null,
 		created_at: row.created_at,
 		tags: row.tags,
@@ -317,6 +322,9 @@ async function emailView(scope: Scope, id: string) {
 			at: ev.at,
 			recipient: ev.recipient,
 			data: ev.data,
+			/** Opens and clicks: "person", "automatic" or "unknown", and why (src/lib/human.ts). */
+			actor: ev.actor ?? null,
+			actor_reason: ev.actor_reason ?? null,
 		})),
 	};
 }

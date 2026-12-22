@@ -5,6 +5,7 @@
  */
 import { and, gt, inArray, lte } from "drizzle-orm";
 import { db, schema } from "@/server/db";
+import { clickedByPerson, openedByPerson } from "@/server/human";
 import { at } from "../clock";
 import { api } from "./api";
 import { ORG } from "./ids";
@@ -77,20 +78,20 @@ export function purchases(
 					source: schema.emails.source,
 					to: schema.emails.recipient,
 					subject: schema.emails.subject,
-					opened: schema.emails.opened_at,
-					clicked: schema.emails.clicked_at,
+					opened: openedByPerson,
+					clicked: clickedByPerson,
 				})
 				.from(schema.emails)
 				.where(
 					and(
 						inArray(schema.emails.organization_id, [ORG, ctx.journal]),
 						inArray(schema.emails.source, ["broadcast", "automation"]),
-						gt(schema.emails.opened_at, new Date(until - DAY).toISOString()),
-						lte(schema.emails.opened_at, new Date(until).toISOString()),
+						gt(openedByPerson, new Date(until - DAY).toISOString()),
+						lte(openedByPerson, new Date(until).toISOString()),
 					),
 				)
 				// Ids are new at each build: an order that stays keeps the numbers drawn the same.
-				.orderBy(schema.emails.opened_at, schema.emails.recipient);
+				.orderBy(openedByPerson, schema.emails.recipient);
 			for (const e of rows) {
 				const [roll, wait] = [r(), r()];
 				const email = e.to;

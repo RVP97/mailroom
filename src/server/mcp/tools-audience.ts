@@ -465,7 +465,7 @@ export const AUDIENCE_TOOLS: Tool[] = [
 		name: "get_engagement",
 		title: "Contact engagement",
 		description:
-			"How engaged a brand's contacts are (highly engaged, engaged, cold, by opens and clicks; new: fewer than 5 marketing emails in 90 days, too few to score), and its cold contacts: subscribed ones that got at least min_emails marketing emails in `days` and opened and clicked none (the first 50, and how many). clean_up_contacts acts on them.",
+			"How engaged a brand's contacts are (highly engaged, engaged, cold, by the opens and clicks people made; new: fewer than 5 marketing emails in 90 days, or mostly opened by their mail app on its own, too little to score), and its cold contacts: subscribed ones that got at least min_emails marketing emails in `days` and opened and clicked none (the first 50, and how many). clean_up_contacts acts on them.",
 		input: {
 			organization,
 			brand: oneBrand,
@@ -657,7 +657,7 @@ export const AUDIENCE_TOOLS: Tool[] = [
 		name: "get_newsletter",
 		title: "Get a newsletter",
 		description:
-			"One newsletter with its settings and look, its issues (broadcasts, with their public URLs and stats: sent, delivered, opened, clicked, bounced, unsubscribed), the referral leaderboard and totals.",
+			"One newsletter with its settings and look, its issues (broadcasts, with their public URLs and stats: sent, delivered, opened, clicked, bounced, unsubscribed; human_opened and human_clicked leave out automatic ones), the referral leaderboard and totals.",
 		input: { organization, newsletter: z.string() },
 		readOnly: true,
 		run: async (a, ctx) => {
