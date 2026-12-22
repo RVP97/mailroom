@@ -190,8 +190,11 @@ async function dispatcherInstance() {
 		const storage = {
 			list: async (o?: { prefix?: string }) =>
 				new Map([...kept].filter(([k]) => k.startsWith(o?.prefix ?? ""))),
+			get: async (k: string) => kept.get(k),
 			put: async (k: string, v: unknown) => void kept.set(k, v),
-			delete: async (k: string) => kept.delete(k),
+			delete: async (k: string | string[]) => {
+				for (const key of [k].flat()) kept.delete(key);
+			},
 			getAlarm: async () => alarmAt,
 			setAlarm: async (t: number | Date) => {
 				alarmAt = Number(t);
@@ -230,6 +233,9 @@ const dispatcherNamespace = {
 	get: () => ({
 		kick: async () => (await dispatcherInstance()).kick(),
 		reserve: async () => 0,
+		// No helpers in the demo: the one object sends everything.
+		help: async () => false,
+		settle: async () => true,
 	}),
 };
 

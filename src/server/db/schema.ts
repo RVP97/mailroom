@@ -352,6 +352,10 @@ export const emails = sqliteTable(
 		index("emails_lane_idx")
 			.on(sql`(broadcast_id IS NOT NULL)`, t.send_at)
 			.where(sql`status IN ('queued', 'scheduled')`),
+		// The same lanes of each brand: claims by sending account (dispatcher.ts, claimQuery).
+		index("emails_brand_lane_idx")
+			.on(t.organization_id, sql`(broadcast_id IS NOT NULL)`, t.send_at)
+			.where(sql`status IN ('queued', 'scheduled')`),
 		// Claims under way, by when they run out.
 		index("emails_sending_idx").on(t.locked_until).where(sql`status = 'sending'`),
 		index("emails_broadcast_idx").on(t.broadcast_id).where(sql`broadcast_id IS NOT NULL`),

@@ -123,11 +123,17 @@ export async function ownAccount(brandId: string): Promise<OwnAccount | null> {
 export const awsFor = async (brandId: string): Promise<AwsConfig> =>
 	(await ownAccount(brandId))?.aws ?? aws();
 
+/** A sending account and the emails a second it takes. */
+export interface Pace {
+	key: string;
+	perSecond: number;
+}
+
 /**
  * The send rate a brand's emails keep: its organization's own account's (as SES last said, 1 a
  * second until read), or the deployment's MAX_SEND_RATE. Each account is paced apart.
  */
-export async function paceFor(brandId: string): Promise<{ key: string; perSecond: number }> {
+export async function paceFor(brandId: string): Promise<Pace> {
 	const own = await ownAccount(brandId);
 	if (!own) return { key: "default", perSecond: maxSendRate() };
 	return {

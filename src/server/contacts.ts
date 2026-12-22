@@ -976,8 +976,12 @@ export async function unsubscribeSync(brand: string, group: string, address: str
 }
 
 /** The values a contact fills in a template: FIRST_NAME, LAST_NAME, EMAIL and contact.<key>. */
-export async function contactValues(brand: string, c: Contact) {
-	const props = await listProperties(brand);
+export async function contactValues(
+	brand: string,
+	c: Contact,
+	known?: Awaited<ReturnType<typeof listProperties>>,
+) {
+	const props = known ?? (await listProperties(brand));
 	const values: Record<string, string | number> = {
 		FIRST_NAME: c.first_name ?? "",
 		LAST_NAME: c.last_name ?? "",

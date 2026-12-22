@@ -4,6 +4,7 @@ import { eq } from "drizzle-orm";
 import { SQLiteSyncDialect } from "drizzle-orm/sqlite-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+	broadcastProgress,
 	cancelBroadcast,
 	createBroadcast,
 	runBroadcasts,
@@ -12,13 +13,13 @@ import {
 import { createSegment } from "@/server/contacts";
 import { dueQuery, settleQuery } from "@/server/cron";
 import { db, schema } from "@/server/db";
-import { claimDue, claimQuery, type Dispatcher } from "@/server/dispatcher";
+import { claimDue, claimQuery, type Dispatcher, dueBrandsQuery } from "@/server/dispatcher";
 import { listEmails, listQuery } from "@/server/queries";
 import { createEmails, parseSend } from "@/server/send";
 import { addSuppression } from "@/server/suppressions";
 import { iso } from "@/server/time";
 import { addUnsubscribe } from "@/server/unsubscribes";
-import { fakeOutside, seedOrg, uid } from "./helpers";
+import { emptyQueue, fakeOutside, seedOrg, uid } from "./helpers";
 
 const DB = (env as unknown as { DB: D1Database }).DB;
 const NOW = Date.parse("2026-12-10T12:00:00.000Z");
@@ -71,9 +72,7 @@ async function put(organization_id: string, rows: Partial<Row>[]) {
 	return ids;
 }
 
-beforeEach(async () => {
-	await db.delete(schema.emails);
-});
+beforeEach(emptyQueue);
 
 describe("the queue's statements read indexes, never the whole table", () => {
 	it("claims through the lanes' index and the claims' index", async () => {
@@ -83,6 +82,17 @@ describe("the queue's statements read indexes, never the whole table", () => {
 		expect(plan.filter((l) => /USING.*INDEX emails_sending_idx/.test(l))).toHaveLength(1);
 		// The one sort left is of the few emails those reads kept, not of the queue.
 		expect(plan.filter((l) => /TEMP B-TREE/.test(l))).toHaveLength(1);
+	});
+
+	it("claims one account's brands, and finds who has mail due, through the brands' index", async () => {
+		const claim = await planOf(
+			claimQuery(NOW, 50, { brands: ["org_a", "org_b"], ranOutBefore: NOW }).toSQL(),
+		);
+		expect(claim.filter((l) => /SCAN (emails|x)\b/.test(l))).toEqual([]);
+		expect(claim.filter((l) => /USING.*INDEX emails_brand_lane_idx/.test(l))).toHaveLength(3);
+		const due = await planOf(new SQLiteSyncDialect().sqlToQuery(dueBrandsQuery(NOW)));
+		expect(due.filter((l) => /SCAN emails/.test(l))).toEqual([]);
+		expect(due.filter((l) => /USING.*INDEX emails_brand_lane_idx/.test(l)).length).toBe(4);
 	});
 
 	it("looks for due and interrupted emails the same way every minute", async () => {
@@ -150,6 +160,26 @@ describe("the queue's order", () => {
 		// Nothing is due twice until its claim runs out; then a dead run's emails come back.
 		expect(await claimDue(NOW, 100)).toHaveLength(0);
 		expect(await claimDue(NOW + 6 * 60_000, 100)).toHaveLength(24);
+	});
+
+	it("claims for some brands only, in the same order, and claims that ran out only when told", async () => {
+		const a = await seedOrg();
+		const b = await seedOrg();
+		const c = await seedOrg();
+		const news = { broadcast_id: "bc-3" };
+		const [first] = await put(a.id, [{ ...news, send_at: iso(NOW - 9000) }]);
+		const [code] = await put(b.id, [{ send_at: iso(NOW - 1000) }]);
+		await put(c.id, [{ send_at: iso(NOW - 99_000) }]);
+		const [lost] = await put(b.id, [{ status: "sending", locked_until: iso(NOW - 5000) }]);
+		const brands = [a.id, b.id];
+		expect((await db.all<{ id: string }>(dueBrandsQuery(NOW))).map((r) => r.id).sort()).toEqual(
+			[...brands, c.id].sort(),
+		);
+		const claimed = await claimDue(NOW, 10, { brands, ranOutBefore: null });
+		expect(claimed.map((r) => r.id)).toEqual([code, first]);
+		expect(await claimDue(NOW, 10, { brands, ranOutBefore: NOW - 6000 })).toEqual([]);
+		const again = await claimDue(NOW, 10, { brands, ranOutBefore: NOW });
+		expect(again).toMatchObject([{ id: lost, attempts: 1 }]);
 	});
 
 	it("leaves alone what isn't due and single sends under way", async () => {
@@ -348,6 +378,42 @@ describe("queueing a broadcast", () => {
 		await runBroadcasts(NOW, undefined, 0);
 		expect(await queuedFor(one.b.id)).toHaveLength(1000);
 		expect(await queuedFor(two.b.id)).toHaveLength(3);
+	});
+});
+
+describe("a broadcast on its way", () => {
+	it("says what's left, how fast it's really going and what waits for later", async () => {
+		const org = await seedOrg();
+		const mail = { broadcast_id: "bc-4" };
+		expect(await broadcastProgress("bc-4", NOW)).toEqual({
+			left: 0,
+			later: 0,
+			next: null,
+			per_second: null,
+			seconds_left: null,
+		});
+		await put(org.id, [
+			...Array.from({ length: 30 }, () => mail),
+			{ ...mail, status: "sending", locked_until: iso(NOW + 60_000) },
+			{ ...mail, send_at: iso(NOW + 3_600_000) },
+			{ ...mail, send_at: iso(NOW + 7_200_000) },
+			{ ...mail, status: "canceled", send_at: null },
+			// 20 in the last 10 seconds; one long before doesn't make it look slow.
+			...Array.from({ length: 20 }, (_, i) => ({
+				...mail,
+				status: "delivered" as const,
+				send_at: null,
+				sent_at: iso(NOW - 10_000 + i * 500),
+			})),
+			{ ...mail, status: "sent", send_at: null, sent_at: iso(NOW - 3_600_000) },
+		]);
+		expect(await broadcastProgress("bc-4", NOW)).toEqual({
+			left: 31,
+			later: 2,
+			next: iso(NOW + 3_600_000),
+			per_second: 2,
+			seconds_left: 16,
+		});
 	});
 });
 
