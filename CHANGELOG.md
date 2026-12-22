@@ -31,7 +31,7 @@ All notable changes to Mailroom are documented here.
 - Conditional blocks, undo by pause and by block, and every block from the keyboard in the email editor.
 
 ### Changed
-- **Broadcasts leave as fast as the account's rate allows**: several emails at once, and more senders when the rate needs them. A broadcast on its way shows what's left, how fast it goes and about how long.
+- **Broadcasts leave as fast as the account's rate allows**: several emails at once, and more senders when the rate needs them. A broadcast on its way shows what's left, how fast it goes and about how long, and can be stopped until its last email leaves.
 - When SES says it's too fast, the account slows down and recovers on its own; it no longer uses up an email's retries.
 - The sign-in page says where your code is when no sender is set up yet.
 - **The menu has five groups** and folds to icons (⌘B). **Today** shows only what needs you, most urgent first. Settings has AI and Integrations sections.

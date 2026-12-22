@@ -358,8 +358,16 @@ function BroadcastPage() {
 
 	const segment = data.segments.find((s) => s.id === saved.segment_id);
 	const topic = data.topics.find((t) => t.id === saved.topic_id);
+	// "sent" says every email is in the queue: until they've left it can still be stopped.
+	const leaving =
+		saved.status === "sent" &&
+		data.progress !== null &&
+		data.progress.left + data.progress.later > 0;
 	const live =
-		saved.status === "sending" || saved.status === "scheduled" || saved.status === "testing";
+		leaving ||
+		saved.status === "sending" ||
+		saved.status === "scheduled" ||
+		saved.status === "testing";
 	const [resending, setResending] = useState(false);
 
 	return (
@@ -441,15 +449,20 @@ function BroadcastPage() {
 									<span className="hidden lg:inline">Comments</span>
 								)}
 							</Button>
-							{canSend && saved.status === "sent" && (data.nonOpeners ?? 0) > 0 && (
-								<Button
-									variant="outline"
-									onClick={() => setResending(true)}
-								>
-									<Repeat2 />
-									<span className="hidden sm:inline">Resend to non-openers</span>
-								</Button>
-							)}
+							{canSend &&
+								saved.status === "sent" &&
+								!leaving &&
+								(data.nonOpeners ?? 0) > 0 && (
+									<Button
+										variant="outline"
+										onClick={() => setResending(true)}
+									>
+										<Repeat2 />
+										<span className="hidden sm:inline">
+											Resend to non-openers
+										</span>
+									</Button>
+								)}
 							{canSend && live && (
 								<Button
 									variant="outline"
@@ -650,7 +663,7 @@ function BroadcastPage() {
 
 			<Facts className="border-b border-border/70 pb-8">
 				<Fact label="Status">
-					<BroadcastStatus status={saved.status} />
+					<BroadcastStatus status={leaving ? "sending" : saved.status} />
 				</Fact>
 				{draft && saved.planned_on && (
 					<Fact label="Planned for">
