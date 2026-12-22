@@ -6,6 +6,7 @@ import { brandIn, viewScope } from "@/server/brands";
 import { broadcastReport } from "@/server/broadcast-report";
 import {
 	audienceSize,
+	broadcastProgress,
 	broadcastStats,
 	broadcastView,
 	cancelBroadcast,
@@ -120,6 +121,8 @@ export const getBroadcastFn = createServerFn({ method: "GET" })
 			]);
 			return {
 				broadcast: broadcastView(x),
+				/** What's left to send and how fast it's going, while there is any. */
+				progress: stats.queued ? await broadcastProgress(x.id) : null,
 				/** Every broadcast here needs approval before it goes. */
 				needs_approval: needsApproval,
 				/** Whether its approval still holds for what it says now. */
