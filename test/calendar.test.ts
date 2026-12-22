@@ -98,7 +98,9 @@ describe("content calendar", () => {
 		const org = await seedOrg();
 		const tz = "UTC";
 		const DAY = 86_400_000;
-		const now = Date.now();
+		// Noon UTC today, so offsets like now + 2 days + 1 minute never cross
+		// midnight into another day when the suite runs just before 00:00 UTC.
+		const now = Math.floor(Date.now() / DAY) * DAY + DAY / 2;
 		const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 		const at = new Date(now).toISOString();
 		const auto = `au-${uid()}`;
