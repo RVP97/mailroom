@@ -22,11 +22,12 @@ import {
 	ALL_BROADCASTS_GROUP,
 	type Contact,
 	contactValues,
+	listProperties,
 	segmentOf,
 	topicGroup,
 	topicOf,
 } from "./contacts";
-import { batch, db, raw, schema } from "./db";
+import { batch, chunk, db, raw, schema } from "./db";
 import { retrying } from "./db/retry";
 import { timezone } from "./env";
 import { ApiError, notFound, validation } from "./errors";
@@ -965,12 +966,42 @@ export async function runBroadcasts(
 /** Broadcasts and their brand's property list, kept for one Dispatcher run. */
 const cache = new Map<string, { at: number; value: Broadcast | null }>();
 
+/** Who a broadcast email goes to and their brand's properties, read before (null: no contact). */
+export interface Reader {
+	contact: Contact | null;
+	properties: Awaited<ReturnType<typeof listProperties>>;
+}
+
+/** The readers of several broadcast emails, by the email's id: two reads a brand. */
+export async function broadcastReaders(
+	emails: { id: string; organization_id: string; to: string[] }[],
+): Promise<Map<string, Reader>> {
+	const out = new Map<string, Reader>();
+	const address = (x: { to: string[] }) => bareAddress(x.to[0] ?? "").toLowerCase();
+	for (const brand of new Set(emails.map((x) => x.organization_id))) {
+		const mine = emails.filter((x) => x.organization_id === brand);
+		const found = new Map<string, Contact>();
+		const properties = await listProperties(brand);
+		for (const part of chunk([...new Set(mine.map(address))]))
+			for (const c of await db
+				.select()
+				.from(ct)
+				.where(and(eq(ct.organization_id, brand), inArray(ct.email, part))))
+				found.set(c.email, c);
+		for (const x of mine) out.set(x.id, { contact: found.get(address(x)) ?? null, properties });
+	}
+	return out;
+}
+
 /** A broadcast email's content, for the contact it goes to (null: not a broadcast email). */
-export async function broadcastContent(email: {
-	broadcast_id: string | null;
-	organization_id: string;
-	to: string[];
-}): Promise<StoredContent | null> {
+export async function broadcastContent(
+	email: {
+		broadcast_id: string | null;
+		organization_id: string;
+		to: string[];
+	},
+	reader?: Reader,
+): Promise<StoredContent | null> {
 	if (!email.broadcast_id) return null;
 	let hit = cache.get(email.broadcast_id);
 	if (!hit || hit.at < Date.now() - 30_000) {
@@ -983,15 +1014,17 @@ export async function broadcastContent(email: {
 	const x = hit.value;
 	if (!x) return null;
 	const address = bareAddress(email.to[0] ?? "").toLowerCase();
-	const contact = await db
-		.select()
-		.from(ct)
-		.where(and(eq(ct.organization_id, email.organization_id), eq(ct.email, address)))
-		.get();
+	const contact = reader
+		? reader.contact
+		: await db
+				.select()
+				.from(ct)
+				.where(and(eq(ct.organization_id, email.organization_id), eq(ct.email, address)))
+				.get();
 	const { broadcastValues } = await import("./newsletters");
 	const values = {
 		...(contact
-			? await contactValues(email.organization_id, contact)
+			? await contactValues(email.organization_id, contact, reader?.properties)
 			: {
 					FIRST_NAME: "",
 					LAST_NAME: "",
@@ -1039,6 +1072,43 @@ const STAT_KEYS = [
 	"suppressed",
 	"canceled",
 ] as const;
+
+/** How far back a broadcast's speed is measured. */
+const SPEED_MS = 60_000;
+
+/**
+ * What a broadcast still has to send and how fast it's going: `left` can go now, `later` waits (a
+ * domain warming up, a pause, another try) until `next` at the earliest, and `per_second` is what
+ * really went in the last minute (null: nothing did). Contacts not queued yet aren't in it.
+ */
+export async function broadcastProgress(id: string, now = Date.now()) {
+	const e = schema.emails;
+	const since = iso(now - SPEED_MS);
+	const waits = sql`${e.status} IN ('queued', 'scheduled') AND ${e.send_at} > ${iso(now)}`;
+	const r = await db
+		.select({
+			left: sql<number>`COALESCE(SUM(${e.status} IN ('queued', 'scheduled', 'sending') AND NOT (${waits})), 0)`,
+			later: sql<number>`COALESCE(SUM(${waits}), 0)`,
+			next: sql<string | null>`MIN(CASE WHEN ${waits} THEN ${e.send_at} END)`,
+			went: sql<number>`COALESCE(SUM(${e.sent_at} > ${since}), 0)`,
+			first: sql<string | null>`MIN(CASE WHEN ${e.sent_at} > ${since} THEN ${e.sent_at} END)`,
+		})
+		.from(e)
+		.where(eq(e.broadcast_id, id))
+		.get();
+	const went = Number(r?.went ?? 0);
+	// Over at least a second, so the first few don't look like thousands a second.
+	const span = r?.first ? Math.max(1000, now - Date.parse(r.first)) / 1000 : 0;
+	const perSecond = went > 1 ? went / span : null;
+	const left = Number(r?.left ?? 0);
+	return {
+		left,
+		later: Number(r?.later ?? 0),
+		next: r?.next ?? null,
+		per_second: perSecond && Math.round(perSecond * 10) / 10,
+		seconds_left: perSecond && left ? Math.ceil(left / perSecond) : null,
+	};
+}
 
 /** What happened to a broadcast's emails, counted. */
 export async function broadcastStats(id: string) {

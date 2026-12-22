@@ -1,7 +1,10 @@
+import { listDurableObjectIds, runInDurableObject } from "cloudflare:test";
+import { env } from "cloudflare:workers";
 import { vi } from "vitest";
 import type { SnsMessage } from "@/server/aws/sns";
 import { snsStringToSign } from "@/server/aws/sns";
 import { db, schema } from "@/server/db";
+import type { Dispatcher } from "@/server/dispatcher";
 import { forgetOrg } from "@/server/org";
 import { clearSettingsCache, setSetting } from "@/server/settings";
 import { iso } from "@/server/time";
@@ -43,6 +46,25 @@ export async function seedOrg(o: { domain?: string; ready?: boolean } = {}) {
 	});
 	forgetOrg(id);
 	return { id, slug, domain, domainId, configurationSet: `mailroom-${slug}` };
+}
+
+/**
+ * Empties the queue and waits for the Dispatcher and its helpers to finish what they had: a
+ * broadcast one test queued would otherwise still be going out in the next.
+ */
+export async function emptyQueue() {
+	await db.delete(schema.emailBodies);
+	await db.delete(schema.emails);
+	const ns = (env as unknown as { DISPATCHER: DurableObjectNamespace<Dispatcher> }).DISPATCHER;
+	for (let idle = false; !idle; ) {
+		idle = true;
+		for (const id of await listDurableObjectIds(ns))
+			await runInDurableObject(ns.get(id), async (o: Dispatcher, state) => {
+				await state.storage.deleteAlarm();
+				if (!(await o.settle())) idle = false;
+			});
+		if (!idle) await new Promise((r) => setTimeout(r, 5));
+	}
 }
 
 export interface FakeAws {

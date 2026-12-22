@@ -32,6 +32,7 @@ import {
 import { broadcastReport } from "../broadcast-report";
 import {
 	audienceSize,
+	broadcastProgress,
 	broadcastStats,
 	broadcastView,
 	cancelBroadcast,
@@ -1726,7 +1727,7 @@ export const TOOLS: Tool[] = [
 		name: "get_broadcast",
 		title: "Get a broadcast",
 		description:
-			"One broadcast with its content (html, text and its block design when made in the editor) and what happened to its emails (sent, delivered, opened, clicked, bounced, unsubscribed; human_opened and human_clicked are the ones people made; opened and clicked also hold automatic ones (Apple Mail loading images, security scanners)); before it goes, its audience size (and held_out: about how many quiet mode and the frequency cap leave out); once sent, its report (clicks per link, by provider), A/B variants, poll results, how many didn't open (a resend's audience), the replies it got (each a conversation tagged \"broadcast reply\"), the revenue credited to it and its web version; and whether it needs and has approval.",
+			"One broadcast with its content (html, text and its block design when made in the editor) and what happened to its emails (sent, delivered, opened, clicked, bounced, unsubscribed; human_opened and human_clicked are the ones people made; opened and clicked also hold automatic ones (Apple Mail loading images, security scanners)); while it's going, how many are left, how fast and about how long (progress); before it goes, its audience size (and held_out: about how many quiet mode and the frequency cap leave out); once sent, its report (clicks per link, by provider), A/B variants, poll results, how many didn't open (a resend's audience), the replies it got (each a conversation tagged \"broadcast reply\"), the revenue credited to it and its web version; and whether it needs and has approval.",
 		input: { organization, broadcast: z.string().describe("Its id") },
 		readOnly: true,
 		run: async (a, ctx) => {
@@ -1750,6 +1751,7 @@ export const TOOLS: Tool[] = [
 			return {
 				...broadcastView(x),
 				stats,
+				progress: stats.queued ? await broadcastProgress(x.id) : undefined,
 				audience,
 				held_out:
 					!went && x.segment_id

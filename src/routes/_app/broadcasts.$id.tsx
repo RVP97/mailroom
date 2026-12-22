@@ -187,6 +187,7 @@ function BroadcastSketch() {
 						created_at: ago(60 * 24),
 						updated_at: ago(60),
 					},
+					progress: null,
 					needs_approval: false,
 					approved: false,
 					people: {},
@@ -767,6 +768,12 @@ function BroadcastPage() {
 					/>
 				</div>
 			)}
+			{data.progress && (
+				<Progress
+					progress={data.progress}
+					adding={saved.status === "sending"}
+				/>
+			)}
 			{saved.ab_test && saved.status !== "draft" && saved.status !== "scheduled" && (
 				<AbResults
 					broadcast={saved}
@@ -1032,6 +1039,50 @@ function ResendDialog({
 				</form>
 			</DialogContent>
 		</Dialog>
+	);
+}
+
+/** "about 4 minutes": never more exact than it can be. */
+function about(seconds: number) {
+	if (seconds < 60) return "less than a minute";
+	const minutes = Math.ceil(seconds / 60);
+	if (minutes < 90) return `about ${minutes} ${minutes === 1 ? "minute" : "minutes"}`;
+	const hours = Math.round(minutes / 60);
+	return `about ${hours} hours`;
+}
+
+/** What's left to send, how fast it's really going and how long that takes; it keeps itself fresh. */
+function Progress({
+	progress,
+	adding,
+}: {
+	progress: NonNullable<Data["progress"]>;
+	/** Contacts are still being queued: what's left will grow. */
+	adding: boolean;
+}) {
+	const router = useRouter();
+	const { left, later, next, per_second, seconds_left } = progress;
+	const going = left > 0;
+	useEffect(() => {
+		if (!going) return;
+		const timer = setInterval(() => {
+			if (document.visibilityState === "visible") void router.invalidate();
+		}, 10_000);
+		return () => clearInterval(timer);
+	}, [going, router]);
+	return (
+		<p className="-mt-2 text-sm text-muted-foreground tabular-nums">
+			{going && `${left.toLocaleString()} left to send`}
+			{going &&
+				seconds_left !== null &&
+				per_second !== null &&
+				`, ${about(seconds_left)} at ${per_second < 10 ? per_second : Math.round(per_second)} a second`}
+			{going && "."}
+			{going && adding && " More contacts are still being added."}
+			{going && later > 0 && " "}
+			{later > 0 &&
+				`${later.toLocaleString()} ${later === 1 ? "waits" : "wait"} to go later${next ? `, from ${formatDateTime(next)}` : ""}.`}
+		</p>
 	);
 }
 

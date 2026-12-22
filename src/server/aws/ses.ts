@@ -36,6 +36,19 @@ export class SesError extends Error {
 		);
 	}
 
+	/** The account's own limit, not the message: its rate per second or its day's quota. */
+	get throttled() {
+		return this.status === 429 || /TooManyRequests|Throttl/.test(this.type) || this.quota;
+	}
+
+	/** The day's quota is spent: nothing goes on this account until some of it frees up. */
+	get quota() {
+		return (
+			(this.status === 429 || /TooManyRequests|Throttl|LimitExceeded/.test(this.type)) &&
+			/daily|24 hour/i.test(this.message)
+		);
+	}
+
 	/**
 	 * A refusal of the account or a passing one (throttling, a pause, the day's quota, AWS
 	 * itself): the message may go later. Anything else is about this message.
@@ -70,6 +83,8 @@ export async function sesCall<T = Record<string, unknown>>(
 	path: string,
 	body?: unknown,
 	timeoutMs = 30_000,
+	/** Waits before a throttled call goes again, instead of the waits above. */
+	throttled?: () => Promise<void>,
 ): Promise<T> {
 	const url = new URL(`https://email.${aws.region}.amazonaws.com${path}`);
 	const payload = body === undefined ? "" : JSON.stringify(body);
@@ -114,7 +129,8 @@ export async function sesCall<T = Record<string, unknown>>(
 			!/daily|24 hour/i.test(message) &&
 			wait !== undefined
 		) {
-			await sleep(wait + Math.random() * 200);
+			if (throttled) await throttled();
+			else await sleep(wait + Math.random() * 200);
 			continue;
 		}
 		throw new SesError(res.status, type, message);
@@ -142,8 +158,12 @@ export interface RawSend {
 	tags?: { name: string; value: string }[];
 }
 
-/** Sends one raw message; SES's message id. Fails fast at 20s so callers get a queued retry before typical 30s client timeouts. */
-export async function sendRaw(aws: AwsConfig, m: RawSend): Promise<string> {
+/** Sends one raw message; SES's message id. Fails fast at 20s so callers get a queued retry before typical 30s client timeouts. `throttled`: how it waits when SES says it's too fast. */
+export async function sendRaw(
+	aws: AwsConfig,
+	m: RawSend,
+	throttled?: () => Promise<void>,
+): Promise<string> {
 	const res = await sesCall<{ MessageId?: string }>(
 		aws,
 		"POST",
@@ -163,6 +183,7 @@ export async function sendRaw(aws: AwsConfig, m: RawSend): Promise<string> {
 				: {}),
 		},
 		20_000,
+		throttled,
 	);
 	if (!res.MessageId) throw new SesError(500, "NoMessageId", "SES returned no message id");
 	return res.MessageId;

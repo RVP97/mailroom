@@ -25,6 +25,7 @@ import { advanceStatus } from "./status";
 import { dayOf, iso } from "./time";
 import { ownTracking, trackHtml, trackingBase } from "./tracking";
 import {
+	type ActiveTransport,
 	externalTransport,
 	isExternalId,
 	recordExternalSend,
@@ -155,7 +156,12 @@ export interface StoredContent {
 	attachments?: { filename: string; content: string; contentType?: string; contentId?: string }[];
 }
 
-export type Gate = (brandId: string, pace?: { key: string; perSecond: number }) => Promise<void>;
+/** Waits for a send's turn at its account's rate; `throttled`: SES just said it's too fast. */
+export type Gate = (
+	brandId: string,
+	pace?: { key: string; perSecond: number },
+	throttled?: boolean,
+) => Promise<void>;
 
 export interface SendOptions {
 	source?: "api" | "dashboard" | "system" | "mcp" | "automation" | "agent";
@@ -676,12 +682,13 @@ const tagValue = (v: string) => v.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 256) 
 /**
  * Sends one recorded email now, through SES or the brand's other transport: its message id.
  * `attempts` says whether an earlier try may have gone (the claim counts one a dead run left).
+ * `transport`: the brand's, when the caller has read it (null: SES).
  */
 export async function deliver(
 	ctx: OrgContext,
 	row: typeof schema.emails.$inferSelect,
 	content: StoredContent,
-	o: { gate?: Gate } = {},
+	o: { gate?: Gate; transport?: ActiveTransport | null } = {},
 ): Promise<string> {
 	const { to, cc, bcc } = recipientsOf(row);
 	// The one-click link is the first recipient's: send one email per address with a group.
@@ -710,7 +717,7 @@ export async function deliver(
 			}),
 		};
 	// Optional pluggable transport (Resend / Postmark starter fallback) when enabled for this brand.
-	const transport = await externalTransport(ctx.id);
+	const transport = o.transport === undefined ? await externalTransport(ctx.id) : o.transport;
 	if (transport) {
 		await o.gate?.(ctx.id, transport.pace);
 		return sendThrough(transport, {
@@ -745,8 +752,7 @@ export async function deliver(
 			contentId: a.contentId,
 		})),
 	});
-	await o.gate?.(ctx.id);
-	const messageId = await sendRaw(await awsFor(ctx.id), {
+	const message = {
 		raw: utf8Base64(raw),
 		from: encodeAddress(row.from),
 		to: to.map(bareAddress),
@@ -760,12 +766,38 @@ export async function deliver(
 			{ name: "mailroom_org", value: tagValue(ctx.id) },
 			...(row.tags ?? []).filter((t) => !t.name.startsWith("mailroom_")),
 		],
-	});
+	};
+	const account = await awsFor(ctx.id);
+	const gate = o.gate;
+	await gate?.(ctx.id);
+	// Too fast for SES: another turn at the rate, which everyone's sends now go slower at.
+	const messageId = await sendRaw(
+		account,
+		message,
+		gate && (() => gate(ctx.id, undefined, true)),
+	);
 	await credentialsWorked(ctx.id).catch((error) =>
 		console.error("send: credentials error not cleared", error),
 	);
 	return messageId;
 }
+
+/** What a sent email's row gets. Setting it twice changes nothing. */
+const sentSet = (now: number) => {
+	const e = schema.emails;
+	return {
+		status: advanceStatus("sent") as unknown as EmailStatus,
+		sent_at: sql`COALESCE(${e.sent_at}, ${iso(now)})`,
+		last_event: sql`COALESCE(${e.last_event}, 'sent')`,
+		last_event_at: sql`COALESCE(${e.last_event_at}, ${iso(now)})`,
+		locked_until: null,
+	};
+};
+
+const countExternal = (emailId: string, messageId: string, now: number) =>
+	recordExternalSend(emailId, messageId, now).catch((error) =>
+		console.error("send: sent through another transport but not counted", emailId, error),
+	);
 
 /** After SES took an email. Setting it twice changes nothing, so a dropped connection retries. */
 export async function markSent(emailId: string, messageId: string | null, now = Date.now()) {
@@ -773,20 +805,34 @@ export async function markSent(emailId: string, messageId: string | null, now = 
 	await retrying(() =>
 		db
 			.update(e)
-			.set({
-				...(messageId ? { message_id: messageId } : {}),
-				status: advanceStatus("sent") as unknown as EmailStatus,
-				sent_at: sql`COALESCE(${e.sent_at}, ${iso(now)})`,
-				last_event: sql`COALESCE(${e.last_event}, 'sent')`,
-				last_event_at: sql`COALESCE(${e.last_event_at}, ${iso(now)})`,
-				locked_until: null,
-			})
+			.set({ ...(messageId ? { message_id: messageId } : {}), ...sentSet(now) })
 			.where(eq(e.id, emailId)),
 	);
-	if (messageId && isExternalId(messageId))
-		await recordExternalSend(emailId, messageId, now).catch((error) =>
-			console.error("send: sent through another transport but not counted", emailId, error),
-		);
+	if (messageId && isExternalId(messageId)) await countExternal(emailId, messageId, now);
+}
+
+/** The same for several emails, in one statement: all of them are recorded, or none. */
+export async function markSentMany(
+	sent: { id: string; messageId: string; at: number }[],
+): Promise<void> {
+	if (!sent.length) return;
+	const e = schema.emails;
+	const ids = JSON.stringify(Object.fromEntries(sent.map((s) => [s.id, s.messageId])));
+	await retrying(() =>
+		db
+			.update(e)
+			.set({
+				// emails.id written out: json_each has an id of its own.
+				message_id: sql`(SELECT value FROM json_each(${ids}) WHERE key = emails.id)`,
+				...sentSet(Math.max(...sent.map((s) => s.at))),
+			})
+			.where(sql`${e.id} IN (SELECT key FROM json_each(${ids}))`),
+	);
+	for (const part of chunk(
+		sent.filter((s) => isExternalId(s.messageId)),
+		5,
+	))
+		await Promise.all(part.map((s) => countExternal(s.id, s.messageId, s.at)));
 }
 
 /** Transient SES failures are retried by the Dispatcher this many times (backing off). */
@@ -796,6 +842,8 @@ export const retryDelayMs = (attempt: number) => Math.min(60 * 60_000, 30_000 * 
 /** How long emails wait for an account's keys to work again, and how often they try. */
 export const CREDENTIALS_WAIT_MS = 3 * 86_400_000;
 export const CREDENTIALS_RETRY_MS = 10 * 60_000;
+/** How long an email waits after SES said its account is over its rate, turn after turn. */
+const THROTTLED_RETRY_MS = 60_000;
 
 /** After SES refused an email: retry later (transient) or failed for good. */
 export async function markRefused(
@@ -812,6 +860,8 @@ export async function markRefused(
 			: !(error instanceof TransportError) || error.kind !== "refused";
 	const message = error instanceof Error ? error.message : String(error);
 	const credentials = error instanceof SesError && error.credentials;
+	// The account's rate or its day's quota, never the email's fault: it waits, however often.
+	const throttled = error instanceof SesError && error.throttled ? error : null;
 	// Resend's or Postmark's account (its key, quota or rate). Only when no earlier try may have
 	// gone: Resend forgets those after a day, so an email that has some gives up within the hour.
 	const account =
@@ -820,7 +870,7 @@ export async function markRefused(
 	// until they do, up to CREDENTIALS_WAIT_MS. Admins hear of SES's once (aws-health.ts); the
 	// transport's settings card shows the others'.
 	if (
-		(credentials || account) &&
+		(credentials || account || throttled) &&
 		now - Date.parse(row.created_at ?? iso(now)) < CREDENTIALS_WAIT_MS
 	) {
 		if (credentials)
@@ -832,7 +882,12 @@ export async function markRefused(
 			.set({
 				status: "queued",
 				error: message.slice(0, 500),
-				send_at: iso(now + (account?.retryAfterMs ?? CREDENTIALS_RETRY_MS)),
+				send_at: iso(
+					now +
+						(throttled && !throttled.quota
+							? THROTTLED_RETRY_MS
+							: (account?.retryAfterMs ?? CREDENTIALS_RETRY_MS)),
+				),
 				locked_until: null,
 			})
 			// Only from sending: a run that took it over meanwhile (and sent it) keeps its word.

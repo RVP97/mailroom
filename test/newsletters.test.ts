@@ -144,7 +144,10 @@ describe("newsletters", () => {
 		expect(row?.slug).toBe("summer-at-the-hotel");
 		const issueUrl = `https://mailroom.test/n/${n.slug}/summer-at-the-hotel`;
 		// Each email links to its web version.
-		const raw = readable(rawOf(aws.sends[0] as never));
+		// Both issues go at once: either may reach SES first.
+		const raw = aws.sends
+			.map((x) => readable(rawOf(x as never)))
+			.find((r) => r.includes("Subject: Summer at the hotel"));
 		expect(raw).toContain(`/n/${n.slug}/summer-at-the-hotel`);
 
 		const archive = await handleNewsletterPage(
