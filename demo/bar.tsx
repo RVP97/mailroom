@@ -7,7 +7,7 @@ export function DemoBar() {
 	if (!open) return null;
 	const site = import.meta.env.BASE_URL.replace(/demo\/?$/, "");
 	return (
-		<div className="fixed inset-x-0 bottom-3 z-[60] flex justify-center px-3 pointer-events-none">
+		<div className="demo-bar fixed inset-x-0 bottom-3 z-[60] flex justify-center px-3 pointer-events-none">
 			<div className="pointer-events-auto flex items-center gap-3 rounded-full bg-[oklch(0.2_0.006_265)] py-1.5 pr-1.5 pl-4 text-xs text-white/80 shadow-[0_0_0_1px_oklch(1_0_0/0.1),0_8px_24px_-6px_oklch(0_0_0/0.5)]">
 				<span className="size-1.5 rounded-full bg-[oklch(0.67_0.18_263)]" />
 				<span>

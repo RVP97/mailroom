@@ -11,6 +11,7 @@ import { at, realNow } from "../clock";
 import { flushSes } from "../ses";
 import { settle } from "../shims/cloudflare-workers";
 import { extras } from "./extras";
+import { help } from "./help";
 import { inbox } from "./inbox";
 import { setup } from "./setup";
 import { timeline } from "./timeline";
@@ -58,6 +59,7 @@ export async function seed() {
 	await timeline(ctx);
 	await inbox(ctx);
 	await extras(ctx);
+	await help(ctx);
 	await flushSes();
 	await settle();
 	await splitSince(now - 60 * DAY);

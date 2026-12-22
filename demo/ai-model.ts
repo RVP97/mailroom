@@ -1,6 +1,9 @@
+import { searchWords, wordsIn } from "@/server/ai-search";
+
 /**
  * A stand-in for the AI provider, in the browser: it looks something up once, then answers with
- * the first words of what it was given, or hands over when that was nothing. No real model is asked.
+ * the part of what it was given that says most of the question's words, or hands over when none
+ * says at least two. No real model is asked.
  */
 
 type Body = {
@@ -11,6 +14,27 @@ type Body = {
 
 const plain = (s: string) =>
 	s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&").trim();
+
+/** The sentences under the heading that best matches what was asked. */
+function best(docs: { id: string; text: string }[], asked: string) {
+	const words = searchWords(asked);
+	let found = { score: 1, id: "", reply: "" };
+	for (const { id, text } of docs) {
+		const parts: { heading: string; said: string[] }[] = [{ heading: "", said: [] }];
+		for (const line of text.split(/(?<=[.!?])\s+|\n+/).map((x) => x.trim())) {
+			if (!line) continue;
+			if (/[.!?]$/.test(line)) parts.at(-1)?.said.push(line);
+			else parts.push({ heading: line, said: [] });
+		}
+		for (const { heading, said } of parts) {
+			const has = new Set(wordsIn(`${heading} ${said.join(" ")}`));
+			const score = words.filter((w) => has.has(w)).length;
+			if (said.length && score > found.score)
+				found = { score, id, reply: said.slice(0, 3).join(" ") };
+		}
+	}
+	return found.id ? found : null;
+}
 
 export async function demoModel(request: Request): Promise<Response> {
 	const body = (await request.json()) as Body;
@@ -26,11 +50,12 @@ export async function demoModel(request: Request): Promise<Response> {
 			-1,
 		)?.[1] ?? "",
 	);
-	const read = [
+	const docs = [
 		...said.matchAll(
 			/<(help_article|guide|saved_reply) id="(A\d+)"[^>]*>\n([\s\S]*?)\n<\/\1>/g,
 		),
-	][0];
+	].map((m) => ({ id: m[2] ?? "", text: plain(m[3] ?? "") }));
+	const read = best(docs, asked.split("\n")[0] ?? "");
 	const answer = (content: unknown[], stop_reason: string) =>
 		Response.json({
 			content,
@@ -57,11 +82,8 @@ export async function demoModel(request: Request): Promise<Response> {
 				read
 					? {
 							confident: true,
-							reply: plain(read[3] ?? "")
-								.split(/(?<=[.!?])\s+/)
-								.slice(0, 2)
-								.join(" "),
-							sources: [read[2]],
+							reply: read.reply,
+							sources: [read.id],
 							reason: "The article covers it.",
 							question: asked.split("\n")[0]?.slice(0, 160),
 						}

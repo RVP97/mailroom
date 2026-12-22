@@ -1,3 +1,8 @@
 @import "../src/styles.css";
 @source "../src";
 @source "./";
+
+/* On a phone the bar would lie over a sheet's buttons. */
+body:has([role="dialog"], [role="alertdialog"]) .demo-bar {
+	display: none;
+}
