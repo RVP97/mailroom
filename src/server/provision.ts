@@ -1,6 +1,6 @@
-import { and, eq, gt, inArray, isNull, lt, lte, or, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, lt, not, or, sql } from "drizzle-orm";
 import { ENFORCING_DMARC, prepareBimiSvg } from "../lib/bimi";
-import type { AwsConfig } from "./aws/ses";
+import type { AwsConfig, Identity } from "./aws/ses";
 import {
 	arn,
 	associateWithTenant,
@@ -15,6 +15,7 @@ import {
 	getTenant,
 	getTenantReputation,
 	putMailFrom,
+	restartDkim,
 	SesError,
 	updateSnsDestination,
 } from "./aws/ses";
@@ -983,7 +984,62 @@ async function moveIntoSes(d: DomainRow) {
 	return d;
 }
 
-/** Asks SES how the domain's verification goes. */
+/** Whether public DNS has the domain's records of one kind now, exactly as SES needs them. */
+async function recordsInPlace(d: DomainRow, record: "DKIM" | "MX") {
+	const { lookup } = await import("./deliverability");
+	const names = new Set(d.dkim_tokens.map((t) => `${t}._domainkey.${d.name}`));
+	const wanted = dnsRecords(d).filter(
+		(r) => r.record === record && (record === "MX" || names.has(r.name)),
+	);
+	const found = await Promise.all(
+		wanted.map((r) => lookup(r.name, record === "MX" ? "MX" : "CNAME")),
+	);
+	return (
+		wanted.length > 0 &&
+		// Exactly one: SES refuses a MAIL FROM with more than one MX.
+		wanted.every(
+			(r, i) =>
+				found[i]?.length === 1 && found[i][0]?.split(" ").pop() === r.value.toLowerCase(),
+		)
+	);
+}
+
+/**
+ * SES stops looking for a domain's records after 72 hours, for good. Once they're in DNS it's
+ * asked to look again, for its DKIM and its MAIL FROM apart. Never before (it would only give up
+ * again), and only for identities Mailroom made. Changes `identity` to what SES answered;
+ * returns why it wouldn't restart DKIM, if so.
+ */
+async function lookAgain(a: AwsConfig, d: DomainRow, identity: Identity) {
+	if (!d.ses_owned) return null;
+	const from = identity.MailFromAttributes;
+	if (
+		from?.MailFromDomainStatus === "FAILED" &&
+		from.MailFromDomain === d.mail_from &&
+		(await recordsInPlace(d, "MX"))
+	)
+		try {
+			await putMailFrom(a, d.name, from.MailFromDomain as string);
+			from.MailFromDomainStatus = "PENDING";
+		} catch (error) {
+			console.error("provision: MAIL FROM not restarted", d.name, error);
+		}
+	const dkim = identity.DkimAttributes;
+	if (dkim?.Status !== "FAILED" || !(await recordsInPlace(d, "DKIM"))) return null;
+	try {
+		const again = await restartDkim(a, d.name);
+		dkim.Status = again.DkimStatus ?? "PENDING";
+		if (again.DkimTokens?.length) dkim.Tokens = again.DkimTokens;
+		return null;
+	} catch (error) {
+		return error;
+	}
+}
+
+/**
+ * Asks SES how the domain's verification goes, and to look again when it had given up and the
+ * records are there now.
+ */
 export async function verifyDomain(organizationId: string, id: string): Promise<DomainRow> {
 	const d = await db
 		.select()
@@ -997,7 +1053,9 @@ export async function verifyDomain(organizationId: string, id: string): Promise<
 			? verifyByTxt(d)
 			: verifyDomain(organizationId, (await moveIntoSes(d)).id);
 	}
-	const identity = await getIdentity(await awsFor(organizationId), d.name);
+	const a = await awsFor(organizationId);
+	const identity = await getIdentity(a, d.name);
+	const refused = await lookAgain(a, d, identity);
 	const dkim = identity.DkimAttributes?.Status ?? "PENDING";
 	let status = identity.VerifiedForSendingStatus ? "verified" : (STATUS[dkim] ?? "pending");
 	// SES's word isn't enough for an identity that was there before: the brand's TXT proof is.
@@ -1029,6 +1087,14 @@ export async function verifyDomain(organizationId: string, id: string): Promise<
 	if (d.sending && (status === "verified") !== (d.status === "verified"))
 		await syncSmtpPolicy(d.organization_id).catch((error) =>
 			console.error("provision: SMTP policy not synced", error),
+		);
+	if (refused)
+		throw new ApiError(
+			502,
+			"aws_error",
+			refused instanceof SesError && /AccessDenied/.test(refused.type)
+				? `The records are in place, but Mailroom's AWS key can't ask SES to look for them again. Allow it ses:PutEmailIdentityDkimSigningAttributes, then check again.`
+				: `The records are in place, but SES wouldn't look for them again: ${refused instanceof Error ? refused.message : String(refused)}`,
 		);
 	return { ...d, ...update };
 }
@@ -1074,19 +1140,26 @@ export async function removeDomain(organizationId: string, id: string) {
 }
 
 /**
- * Cron: pending domains are checked again (each run, for their first 3 days), the least recently
- * checked first so older ones never crowd out new ones; and every other domain once a day, so a
- * verification SES withdrew later (DKIM records removed) or a failure fixed since shows.
+ * Cron: pending domains are checked again (each run, for their first 3 days or while SES looks
+ * for their records), the least recently checked first so older ones never crowd out new ones;
+ * one SES gave up on every hour, so it goes on soon after its records are added (lookAgain); and
+ * every other domain once a day, so a verification SES withdrew later (DKIM records removed) shows.
  */
 export async function checkPendingDomains(now = Date.now(), limit = 10, settled = 5) {
 	const d = schema.domains;
 	const cols = { id: d.id, organization_id: d.organization_id };
 	const leastRecent = sql`${d.checked_at} IS NOT NULL, ${d.checked_at}`;
+	// Never NULL: `not(looking)` would then leave the domain out of both lists.
+	const looking = sql`(${d.created_at} > ${iso(now - 3 * 86_400_000)} OR ${d.dkim_status} IS 'PENDING')`;
+	const gaveUp = and(
+		eq(d.ses_owned, true),
+		or(eq(d.status, "failed"), eq(d.mail_from_status, "FAILED")),
+	);
 	const [fresh, others] = await Promise.all([
 		db
 			.select(cols)
 			.from(d)
-			.where(and(eq(d.status, "pending"), gt(d.created_at, iso(now - 3 * 86_400_000))))
+			.where(and(eq(d.status, "pending"), looking))
 			.orderBy(leastRecent)
 			.limit(limit),
 		db
@@ -1094,8 +1167,12 @@ export async function checkPendingDomains(now = Date.now(), limit = 10, settled 
 			.from(d)
 			.where(
 				and(
-					or(sql`${d.status} <> 'pending'`, lte(d.created_at, iso(now - 3 * 86_400_000))),
-					or(isNull(d.checked_at), lt(d.checked_at, iso(now - 86_400_000))),
+					or(sql`${d.status} <> 'pending'`, not(looking)),
+					or(
+						isNull(d.checked_at),
+						lt(d.checked_at, iso(now - 86_400_000)),
+						and(gaveUp, lt(d.checked_at, iso(now - 3_600_000))),
+					),
 				),
 			)
 			.orderBy(leastRecent)

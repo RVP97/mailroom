@@ -13,6 +13,7 @@ All notable changes to Mailroom are documented here.
 - **Automations no longer start** on an automatic open or click.
 - **The Inbox's search index** fills in the background after the update, so old messages show up in results little by little. `wrangler d1 export` can't export a database with full-text tables, which this adds: use D1's Time Travel to go back in time.
 - Six migrations (0075 to 0080) are applied by the deploy, as always.
+- **Mailroom's AWS key** needs one more permission, `ses:PutEmailIdentityDkimSigningAttributes`, to restart the verification of a domain SES gave up on. Without it everything else works as before.
 
 ### Added
 - **An AI agent that shows its sources**: it answers from your help articles, saved replies and guides, looks things up with the actions you allow, and hands over when nothing covers the question. An action that changes something runs alone only if you say so.
@@ -31,6 +32,7 @@ All notable changes to Mailroom are documented here.
 - Conditional blocks, undo by pause and by block, and every block from the keyboard in the email editor.
 
 ### Changed
+- **A failed domain picks up where it left off**: SES stops looking for a domain's records after 72 hours. Mailroom now checks every hour and asks SES to look again once they're in your DNS, so the domain doesn't have to be removed and added again.
 - **Broadcasts leave as fast as the account's rate allows**: several emails at once, and more senders when the rate needs them. A broadcast on its way shows what's left, how fast it goes and about how long, and can be stopped until its last email leaves.
 - When SES says it's too fast, the account slows down and recovers on its own; it no longer uses up an email's retries.
 - The sign-in page says where your code is when no sender is set up yet.

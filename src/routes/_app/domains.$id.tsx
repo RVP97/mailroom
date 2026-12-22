@@ -380,7 +380,7 @@ function steps(d: Domain): Step[] {
 					? "Ready to send."
 					: "Ready to receive."
 				: d.status === "failed"
-					? "SES gave up looking for the records. Check them, then check DNS again."
+					? "SES gave up looking for the records. Add them, and Mailroom asks it to look again."
 					: d.sending
 						? "Sending opens once the domain is verified."
 						: "Receiving opens once SES verifies the domain.",
@@ -753,8 +753,9 @@ function DomainPage() {
 					<CircleAlert />
 					<AlertTitle>SES stopped looking for the records</AlertTitle>
 					<AlertDescription>
-						Check them at your DNS provider against the ones below, then check DNS
-						again.
+						Add the ones below at your DNS provider. Mailroom checks every hour and
+						restarts the verification once they're there. For it to be sooner, check DNS
+						yourself.
 					</AlertDescription>
 				</Alert>
 			) : (

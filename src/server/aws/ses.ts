@@ -245,6 +245,19 @@ export const putMailFrom = (aws: AwsConfig, domain: string, mailFrom: string) =>
 		BehaviorOnMxFailure: "USE_DEFAULT_VALUE",
 	});
 
+/**
+ * Easy DKIM set up again: SES looks for the records anew after it gave up on them (72 hours).
+ * AWS doesn't document whether the tokens stay, so what it answers is what the domain has now.
+ * No NextSigningKeyLength: that would make a new key.
+ */
+export const restartDkim = (aws: AwsConfig, domain: string) =>
+	sesCall<{ DkimStatus?: string; DkimTokens?: string[] }>(
+		aws,
+		"PUT",
+		`/v2/email/identities/${enc(domain)}/dkim/signing`,
+		{ SigningAttributesOrigin: "AWS_SES" },
+	);
+
 // ── Configuration sets ─────────────────────────────────────────────────────
 
 /** Every event SES can publish; the platform listens to all of them. */

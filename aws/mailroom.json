@@ -49,6 +49,7 @@
 										"ses:GetEmailIdentity",
 										"ses:DeleteEmailIdentity",
 										"ses:PutEmailIdentityMailFromAttributes",
+										"ses:PutEmailIdentityDkimSigningAttributes",
 										"ses:CreateConfigurationSet",
 										"ses:CreateConfigurationSetEventDestination",
 										"ses:UpdateConfigurationSetEventDestination",

@@ -94,6 +94,9 @@ export function fakeOutside(
 		deadDomains?: string[];
 		/** TXT records DNS answers, by name. */
 		txt?: Record<string, string[]>;
+		/** CNAME and MX records DNS answers, by name (a name with neither has an MX of its own). */
+		cname?: Record<string, string>;
+		mx?: Record<string, string[]>;
 		extra?: (
 			url: URL,
 			init?: RequestInit,
@@ -131,7 +134,17 @@ export function fakeOutside(
 					Status: 0,
 					Answer: (o.txt?.[name] ?? []).map((data) => ({ type: 16, data: `"${data}"` })),
 				});
-			return Response.json({ Status: 0, Answer: [{ type: 15, data: `10 mx.${name}.` }] });
+			const cname = o.cname?.[name];
+			if (url.searchParams.get("type") === "CNAME")
+				return Response.json({
+					Status: 0,
+					Answer: cname ? [{ type: 5, data: `${cname}.` }] : [],
+				});
+			const mx = o.mx?.[name] ?? [`mx.${name}`];
+			return Response.json({
+				Status: 0,
+				Answer: mx.map((host) => ({ type: 15, data: `10 ${host}.` })),
+			});
 		}
 		const extra = await o.extra?.(url, init);
 		if (extra) return extra;

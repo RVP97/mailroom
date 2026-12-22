@@ -390,7 +390,7 @@ The template gives the user this inline policy and nothing more. It's kept in
       "Action": [
         "ses:SendEmail", "ses:SendRawEmail", "ses:GetAccount",
         "ses:CreateEmailIdentity", "ses:GetEmailIdentity", "ses:DeleteEmailIdentity",
-        "ses:PutEmailIdentityMailFromAttributes",
+        "ses:PutEmailIdentityMailFromAttributes", "ses:PutEmailIdentityDkimSigningAttributes",
         "ses:CreateConfigurationSet", "ses:CreateConfigurationSetEventDestination",
         "ses:UpdateConfigurationSetEventDestination", "ses:TagResource",
         "ses:CreateTenant", "ses:GetTenant", "ses:CreateTenantResourceAssociation",

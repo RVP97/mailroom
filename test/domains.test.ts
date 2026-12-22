@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { db, schema } from "@/server/db";
 import {
 	addDomain,
+	checkPendingDomains,
 	dnsRecords,
 	ownershipHost,
 	ownershipValue,
@@ -132,5 +133,181 @@ describe("domains", () => {
 		fakeSes();
 		const d = await addDomain(org.id, `fresh-${uid()}.test`);
 		expect(dnsRecords(d).some((r) => r.record === "Ownership")).toBe(false);
+	});
+});
+
+describe("a domain SES gave up on", () => {
+	const TOKENS = ["t1", "t2", "t3"];
+	const HOUR = 3_600_000;
+	const NOW = Date.UTC(2026, 10, 20, 12);
+	const at = (ms: number) => new Date(NOW + ms).toISOString();
+
+	/** SES's side of one domain: what it says, and what it was asked to do. */
+	function gaveUp(
+		name: string,
+		o: {
+			dkim?: string;
+			mailFrom?: string;
+			dns?: "dkim" | "mx" | "both";
+			denied?: boolean;
+		} = {},
+	) {
+		const state = { dkim: o.dkim ?? "FAILED", mailFrom: o.mailFrom ?? "FAILED" };
+		const asked: string[] = [];
+		const has = (what: string) => o.dns === "both" || o.dns === what;
+		fakeOutside({
+			cname: has("dkim")
+				? Object.fromEntries(
+						TOKENS.map((t) => [`${t}._domainkey.${name}`, `${t}.dkim.amazonses.com`]),
+					)
+				: {},
+			mx: {
+				[`bounce.${name}`]: has("mx") ? ["feedback-smtp.us-east-1.amazonses.com"] : [],
+			},
+			extra: async (url, init) => {
+				if (url.host !== "email.us-east-1.amazonaws.com") return undefined;
+				if (init?.method === "PUT") {
+					const what = url.pathname.split(`${name}/`)[1] ?? url.pathname;
+					asked.push(what);
+					if (what === "mail-from") {
+						state.mailFrom = "PENDING";
+						return Response.json({});
+					}
+					if (o.denied)
+						return Response.json(
+							{ message: "not authorized" },
+							{
+								status: 403,
+								headers: { "x-amzn-ErrorType": "AccessDeniedException" },
+							},
+						);
+					expect(JSON.parse(String(init.body))).toEqual({
+						SigningAttributesOrigin: "AWS_SES",
+					});
+					state.dkim = "PENDING";
+					return Response.json({ DkimStatus: "PENDING", DkimTokens: TOKENS });
+				}
+				return Response.json({
+					VerifiedForSendingStatus: state.dkim === "SUCCESS",
+					DkimAttributes: { Status: state.dkim, Tokens: TOKENS },
+					MailFromAttributes: {
+						MailFromDomain: `bounce.${name}`,
+						MailFromDomainStatus: state.mailFrom,
+					},
+				});
+			},
+		});
+		return { asked, state };
+	}
+
+	async function domain(over: Partial<typeof schema.domains.$inferInsert> = {}) {
+		const org = await seedOrg();
+		const name = `late-${uid()}.test`;
+		const row = {
+			id: uid(),
+			organization_id: org.id,
+			name,
+			status: "failed",
+			dkim_tokens: TOKENS,
+			dkim_status: "FAILED",
+			mail_from: `bounce.${name}`,
+			mail_from_status: "FAILED",
+			region: "us-east-1",
+			ses_owned: true,
+			created_at: at(-10 * 24 * HOUR),
+			checked_at: at(-2 * HOUR),
+			...over,
+		};
+		await db.insert(schema.domains).values(row);
+		return { org, name, id: row.id };
+	}
+
+	beforeEach(async () => {
+		await db.delete(schema.domains);
+	});
+
+	it("isn't asked about again while its records are missing", async () => {
+		const { org, name, id } = await domain();
+		const { asked } = gaveUp(name);
+		expect((await verifyDomain(org.id, id)).status).toBe("failed");
+		expect(asked).toEqual([]);
+	});
+
+	it("goes back to pending, with the same records, once they're in DNS", async () => {
+		const { org, name, id } = await domain();
+		const { asked } = gaveUp(name, { dns: "both" });
+		expect(await verifyDomain(org.id, id)).toMatchObject({
+			status: "pending",
+			dkim_status: "PENDING",
+			mail_from_status: "PENDING",
+			dkim_tokens: TOKENS,
+		});
+		expect(asked).toEqual(["mail-from", "dkim/signing"]);
+	});
+
+	it("restarts only the part whose records are there", async () => {
+		const { org, name, id } = await domain();
+		const { asked } = gaveUp(name, { dns: "mx" });
+		expect(await verifyDomain(org.id, id)).toMatchObject({
+			status: "failed",
+			mail_from_status: "PENDING",
+		});
+		expect(asked).toEqual(["mail-from"]);
+	});
+
+	it("a verified domain whose MAIL FROM failed gets it back and stays verified", async () => {
+		const { org, name, id } = await domain({ status: "verified", dkim_status: "SUCCESS" });
+		const { asked } = gaveUp(name, { dkim: "SUCCESS", dns: "both" });
+		expect(await verifyDomain(org.id, id)).toMatchObject({
+			status: "verified",
+			mail_from_status: "PENDING",
+		});
+		expect(asked).toEqual(["mail-from"]);
+	});
+
+	it("leaves an identity Mailroom didn't make as it is", async () => {
+		const { org, name, id } = await domain({ ses_owned: false, owner_proven: true });
+		const { asked } = gaveUp(name, { dns: "both" });
+		expect((await verifyDomain(org.id, id)).status).toBe("failed");
+		expect(asked).toEqual([]);
+	});
+
+	it("says which permission the AWS key is missing, and keeps what it learned", async () => {
+		const { org, name, id } = await domain();
+		gaveUp(name, { dns: "both", denied: true });
+		await expect(verifyDomain(org.id, id)).rejects.toThrow(
+			/ses:PutEmailIdentityDkimSigningAttributes/,
+		);
+		expect(await domainRow(id)).toMatchObject({
+			status: "failed",
+			mail_from_status: "PENDING",
+		});
+	});
+
+	it("is looked at every hour, then on each run until SES verifies it", async () => {
+		const { name, id } = await domain({ checked_at: at(-0.5 * HOUR) });
+		const { asked, state } = gaveUp(name, { dns: "both" });
+		await checkPendingDomains(NOW);
+		expect(asked).toEqual([]);
+		await checkPendingDomains(NOW + HOUR);
+		expect(asked).toEqual(["mail-from", "dkim/signing"]);
+		expect(await domainRow(id)).toMatchObject({ status: "pending" });
+		// Added ten days ago, but SES looks for its records again: no waiting for the daily check.
+		state.dkim = "SUCCESS";
+		await checkPendingDomains(NOW + HOUR);
+		expect(await domainRow(id)).toMatchObject({ status: "verified" });
+	});
+
+	it("one that's settled still waits for its daily check", async () => {
+		const { name, id } = await domain({
+			status: "verified",
+			dkim_status: "SUCCESS",
+			mail_from_status: "SUCCESS",
+		});
+		gaveUp(name, { dkim: "FAILED", mailFrom: "SUCCESS" });
+		await checkPendingDomains(NOW);
+		expect((await domainRow(id))?.status).toBe("verified");
+		await checkPendingDomains(NOW + 23 * HOUR);
+		expect((await domainRow(id))?.status).toBe("failed");
 	});
 });
