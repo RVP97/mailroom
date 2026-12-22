@@ -1,37 +1,60 @@
 import { createFileRoute, Link, useRouter } from "@tanstack/react-router";
-import { FlaskConical, MoreHorizontal, Pause, Play, Trash2, Workflow, X } from "lucide-react";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import {
+	ArrowLeft,
+	FlaskConical,
+	ListChecks,
+	MoreHorizontal,
+	Pause,
+	Play,
+	Redo2,
+	RotateCcw,
+	Settings2,
+	Trash2,
+	Undo2,
+	Upload,
+	X,
+} from "lucide-react";
+import { type ReactNode, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import { ApiDrawer } from "@/components/api-drawer";
 import {
 	AutomationCanvas,
+	AutomationList,
+	type CanvasHandle,
+	type CanvasProps,
+	PATH_LABELS,
 	STEP_KINDS,
 	stepIcon,
 	stepTone,
 	TRIGGER_ICON,
 } from "@/components/automation-canvas";
-import { AutomationStatus, triggerLabel } from "@/components/automation-status";
-import { Confirm } from "@/components/confirm";
-import { ListSelect } from "@/components/list-dialogs";
-import { Page } from "@/components/page";
-import { Fact, Facts, IdChip, RecordHeader } from "@/components/record";
-import { StatusBadge } from "@/components/status-badge";
-import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
-import { Checkbox } from "@/components/ui/checkbox";
+import { DryRunDialog } from "@/components/automation-dry-run";
+import { EventInput, StepFields, TriggerFields } from "@/components/automation-fields";
 import {
-	Dialog,
-	DialogBody,
-	DialogContent,
-	DialogDescription,
-	DialogFooter,
-	DialogHeader,
-	DialogTitle,
-} from "@/components/ui/dialog";
+	type Ask,
+	hasNumbers,
+	numbersOf,
+	RANGES,
+	StepNumbersList,
+	Strip,
+} from "@/components/automation-numbers";
+import { AutomationPeople, RunBadge, type Showing } from "@/components/automation-people";
+import { type Check, ReadyDialog } from "@/components/automation-ready";
+import { AutomationStatus, triggerLabel } from "@/components/automation-status";
+import {
+	type AutomationData as Data,
+	describeStep,
+	describeTrigger,
+} from "@/components/automation-words";
+import { isTyping } from "@/components/command-menu";
+import { Confirm } from "@/components/confirm";
+import { DraftGuard, DraftStatus } from "@/components/draft-status";
+import { Button } from "@/components/ui/button";
 import {
 	DropdownMenu,
 	DropdownMenuContent,
 	DropdownMenuItem,
+	DropdownMenuSeparator,
 	DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
@@ -43,22 +66,20 @@ import {
 	SelectTrigger,
 	SelectValue,
 } from "@/components/ui/select";
+import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { Spinner } from "@/components/ui/spinner";
-import { Switch } from "@/components/ui/switch";
-import { Textarea } from "@/components/ui/textarea";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { TagField } from "@/components/variables";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
-	cancelRunFn,
+	automationStatsFn,
 	deleteAutomationFn,
+	discardAutomationDraftFn,
 	getAutomationFn,
-	saveAutomationFn,
-	simulateAutomationFn,
+	pauseAutomationFn,
+	publishAutomationFn,
+	saveAutomationDraftFn,
 } from "@/functions/automations";
 import {
 	blank,
-	type Check,
-	type ConversationAction,
 	type Form,
 	findStep,
 	formOf,
@@ -68,16 +89,34 @@ import {
 	type SavedTrigger,
 	type Step,
 	stepAtPath,
-	type TriggerType,
 	toFields,
-	type Unit,
 	updateStep,
 } from "@/lib/automation-form";
+import { STATS_DAYS } from "@/lib/automation-steps";
+import {
+	changeKey,
+	type EditHistory,
+	newHistory,
+	record,
+	redo as redoStep,
+	undo as undoStep,
+} from "@/lib/edit-history";
 import { errorMessage } from "@/lib/errors";
-import { formatAgo, formatDateTime, formatMoney } from "@/lib/format";
+import { formatAgo, formatStamp } from "@/lib/format";
 import { useMe } from "@/lib/me";
 import { allows } from "@/lib/permissions";
-import { ago, listedRow, Ph, Sketch, usePage } from "@/lib/sketch";
+import {
+	ago,
+	listedRow,
+	Ph,
+	pick,
+	rememberedRows,
+	Sketch,
+	sample,
+	usePage,
+	useRememberRows,
+} from "@/lib/sketch";
+import { useDraft } from "@/lib/use-draft";
 import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/_app/automations/$id")({
@@ -89,33 +128,84 @@ export const Route = createFileRoute("/_app/automations/$id")({
 	pendingComponent: AutomationSketch,
 });
 
-type Data = Awaited<ReturnType<typeof getAutomationFn>>;
+const NO_ONE = {
+	goal: 0,
+	unsubscribed: 0,
+	failed: 0,
+	exited: 0,
+	canceled: 0,
+	deleted: 0,
+	total: 0,
+};
+
+/** Whether the last automation opened had numbers to show. */
+const COUNTED = "automation:numbers";
 
 function AutomationSketch() {
 	const { params } = usePage(Route);
-	const row = listedRow<{ name: string; status: string }>("automations", params.id);
+	const row = listedRow<
+		Data["automation"] & { counts?: { active: number; done: number; exited: number } }
+	>("automations", params.id);
+	const id = params.id ?? "";
+	const { active = 0, done = 0, exited = 0 } = row?.counts ?? {};
+	/** Whether contacts went through it. Not known, as the last one opened: often the same, reloaded. */
+	const ran = row ? active + done + exited > 0 : rememberedRows(COUNTED, 1) > 0;
 	return (
 		<Sketch
 			data={
 				{
 					automation: {
 						object: "automation",
-						id: params.id ?? "",
-						brand_id: "",
+						id,
+						brand_id: row?.brand_id ?? "",
 						name: row?.name ?? "Automation",
-						status: (row?.status ?? "draft") as "draft",
-						trigger: { type: "contact.created" },
-						steps: [],
+						status: row?.status ?? (ran ? "active" : "draft"),
+						trigger: row?.trigger ?? { type: "contact.created" },
+						steps: row?.steps ?? [],
 						reentry: false,
-						goal_event: null,
+						goal_event: row?.goal_event ?? null,
+						draft: row?.draft ?? null,
 						created_at: ago(60 * 24),
 						updated_at: ago(60),
 					},
 					brand: null,
-					counts: { active: 0, done: 0, exited: 0, failed: 0, canceled: 0, converted: 0 },
+					counts: {
+						active,
+						done,
+						exited,
+						failed: 0,
+						canceled: 0,
+						converted: 0,
+					},
+					stats: {
+						object: "automation_stats",
+						id,
+						from: null,
+						to: null,
+						counted_since: null,
+						emails_kept_days: 90,
+						runs: { started: 120, active: 12, finished: 90, left: NO_ONE, goal: 0 },
+						steps: [],
+					},
 					revenue: [],
-					runs: [],
-					here: [],
+					runs: ran
+						? sample(6, (i) => ({
+								id: String(i),
+								contact_id: "",
+								email: pick(i, [
+									"ana@example.com",
+									"li.wei@example.com",
+									"joao@mail.example.com",
+								]),
+								status: "done" as const,
+								step: 0,
+								path: null,
+								next_at: null,
+								error: null,
+								created_at: ago(60),
+								updated_at: ago(60),
+							}))
+						: [],
 					segments: [],
 					topics: [],
 					properties: [],
@@ -134,595 +224,607 @@ function AutomationSketch() {
 	);
 }
 
-const NONE = "none";
-const ANY = "any";
+type Saved = Parameters<typeof formOf>[0];
+/** The steps in order, with those of every "no" side. */
+const flat = (steps: Step[]): Step[] => steps.flatMap((s) => [s, ...flat(s.no)]);
 
-const TRIGGERS: { type: TriggerType; label: string; hint: string; group: string }[] = [
-	{
-		type: "contact.created",
-		label: "A contact is added",
-		hint: "By a form, the API or by hand",
-		group: "Audience",
-	},
-	{
-		type: "segment.joined",
-		label: "A contact joins a segment",
-		hint: "Like a tag being added",
-		group: "Audience",
-	},
-	{
-		type: "form.submitted",
-		label: "Someone signs up on a form",
-		hint: "Any form, or one",
-		group: "Audience",
-	},
-	{
-		type: "property.changed",
-		label: "A property changes",
-		hint: "Like plan becoming pro",
-		group: "Audience",
-	},
-	{
-		type: "topic.changed",
-		label: "A topic choice changes",
-		hint: "Opted in or out",
-		group: "Audience",
-	},
-	{
-		type: "unsubscribed",
-		label: "A contact unsubscribes",
-		hint: "From all broadcasts",
-		group: "Audience",
-	},
-	{
-		type: "date",
-		label: "A date comes round",
-		hint: "Birthdays, anniversaries, trials",
-		group: "Time",
-	},
-	{
-		type: "inactive",
-		label: "A contact stops engaging",
-		hint: "No opens or clicks for a while",
-		group: "Time",
-	},
-	{
-		type: "email.opened",
-		label: "A contact opens a broadcast",
-		hint: "Any, or one of them",
-		group: "Email",
-	},
-	{
-		type: "email.clicked",
-		label: "A contact clicks a link",
-		hint: "In any broadcast, or one",
-		group: "Email",
-	},
-	{
-		type: "event",
-		label: "Something happens",
-		hint: "An event from your app, a poll, a referral",
-		group: "Events",
-	},
-	{
-		type: "conversation.opened",
-		label: "A conversation starts",
-		hint: "An email to an inbox, or a chat",
-		group: "Support",
-	},
-	{
-		type: "conversation.resolved",
-		label: "A conversation is resolved",
-		hint: "Follow up after support",
-		group: "Support",
-	},
-	{
-		type: "conversation.rated",
-		label: "A conversation is rated",
-		hint: "Happy or unhappy guests",
-		group: "Support",
-	},
-];
-
-/** Events Mailroom sends itself, offered beside the brand's own. */
-const OWN_EVENTS = [
-	{ name: "poll.answered", hint: "Someone answered a poll in a broadcast" },
-	{ name: "referral.milestone", hint: "Someone reached a referral reward" },
-	{ name: "billing.subscription_started", hint: "A customer started a paid subscription" },
-	{ name: "billing.payment_succeeded", hint: "An invoice or order payment succeeded" },
-	{ name: "billing.payment_failed", hint: "An invoice payment failed (dunning)" },
-	{ name: "billing.trial_ending", hint: "A customer's trial is about to end" },
-	{ name: "billing.subscription_canceled", hint: "A subscription was canceled (win-back)" },
-	{ name: "billing.checkout_completed", hint: "A billing checkout session completed" },
-];
-
-/** The triggers that may start again for the same contact (as the server allows). */
-const REENTERS = new Set<TriggerType>([
-	"event",
-	"email.opened",
-	"email.clicked",
-	"form.submitted",
-	"topic.changed",
-	"property.changed",
-	"date",
-	"inactive",
-	"conversation.opened",
-	"conversation.resolved",
-	"conversation.rated",
-]);
-
-const PRIORITIES = ["urgent", "high", "normal", "low"];
-
-const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+/** Whether the side panel has no column of its own: it opens over the page. */
+const WIDE = "(min-width: 1024px)";
+const watchWide = (done: () => void) => {
+	const m = matchMedia(WIDE);
+	m.addEventListener("change", done);
+	return () => m.removeEventListener("change", done);
+};
+const useWide = () =>
+	useSyncExternalStore(
+		watchWide,
+		() => matchMedia(WIDE).matches,
+		() => true,
+	);
 
 function AutomationPage() {
 	const { data } = usePage(Route);
 	const saved = data.automation;
 	const router = useRouter();
 	const me = useMe();
-	const canManage = allows(me.active?.access, "automations:edit");
-	const savedForm = () =>
-		formOf(
-			saved as {
-				name: string;
-				trigger: SavedTrigger;
-				reentry: boolean;
-				goal_event: string | null;
-				steps: SavedStep[];
-			},
-		);
-	const [form, setForm] = useState<Form>(savedForm);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: only when the saved automation changes
-	useEffect(() => setForm(savedForm()), [saved.updated_at, saved.id]);
-	const dirty = JSON.stringify(toFields(form)) !== JSON.stringify(toFields(savedForm()));
-	const [busy, setBusy] = useState<"save" | "status" | null>(null);
-	const inspectorRef = useRef<HTMLElement>(null);
-	const pickNode = (key: string | null) => {
-		setSelected(key);
-		if (key && typeof window !== "undefined" && window.innerWidth < 1024) {
-			requestAnimationFrame(() => {
-				inspectorRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-			});
+	const canEdit = allows(me.active?.access, "automations:edit");
+	const canActivate = allows(me.active?.access, "automations:activate");
+	const on = saved.status === "active";
+
+	// ── The draft: it saves itself. What's on isn't touched until it's published. ──
+	const turnOn = useRef(false);
+	const editing = useDraft({
+		id: saved.id,
+		at: saved.updated_at,
+		form: () => formOf(((canEdit && saved.draft) || saved) as Saved),
+		toFields,
+		editable: canEdit,
+		automatic: canEdit,
+		send: ({ id, fields, seen, publish }) => {
+			const data = { id, fields: fields as unknown as SentFields, seen };
+			return publish
+				? publishAutomationFn({ data: { ...data, turnOn: turnOn.current } })
+				: saveAutomationDraftFn({ data });
+		},
+		reload: false,
+	});
+	const { form, setForm, settle } = editing;
+	const live = useMemo(() => formOf(saved as Saved), [saved]);
+	const words = useMemo(() => JSON.stringify(toFields(form)), [form]);
+	/** Changes contacts don't get yet. */
+	const changed = saved.status !== "draft" && words !== JSON.stringify(toFields(live));
+
+	// ── Undo and redo ──
+	const history = useRef<EditHistory<Form>>(newHistory());
+	const formRef = useRef(form);
+	const wordsRef = useRef(words);
+	const [, bump] = useState(0);
+	useEffect(() => {
+		// Another version was loaded over this one: there's no going back past it.
+		if (form !== formRef.current && words !== wordsRef.current) {
+			history.current = newHistory();
+			bump((n) => n + 1);
 		}
+		formRef.current = form;
+		wordsRef.current = words;
+	}, [form, words]);
+	const show = (next: Form) => {
+		formRef.current = next;
+		bump((n) => n + 1);
+		setForm(next);
 	};
-	const [deleting, setDeleting] = useState(false);
-	const [dryOpen, setDryOpen] = useState(false);
-	const [dryEmail, setDryEmail] = useState("");
-	const [dryBusy, setDryBusy] = useState(false);
-	const [dryResult, setDryResult] = useState<Awaited<
-		ReturnType<typeof simulateAutomationFn>
-	> | null>(null);
-	const runDry = async () => {
-		if (!dryEmail.trim()) return;
-		setDryBusy(true);
-		try {
-			setDryResult(
-				await simulateAutomationFn({
-					data: { automation: saved.id, email: dryEmail.trim() },
-				}),
-			);
-		} catch (error) {
-			toast.error(await errorMessage(error));
-		} finally {
-			setDryBusy(false);
-		}
+	/** A change to keep a step for; ones with the same key close together are one (typing). */
+	const change = (fn: (f: Form) => Form, key: string | null = null) => {
+		const next = fn(formRef.current);
+		if (next === formRef.current) return;
+		history.current = record(history.current, formRef.current, key);
+		show(next);
 	};
+	const step = (go: typeof undoStep) => {
+		const to = canEdit && go(history.current, formRef.current);
+		if (!to) return;
+		history.current = to.history;
+		show(to.doc);
+	};
+	const set = <K extends keyof Form>(k: K, v: Form[K]) =>
+		change((f) => (f[k] === v ? f : { ...f, [k]: v }), `form:${String(k)}`);
+	const setStep = (key: string, patch: Partial<Step>) =>
+		change((f) => ({ ...f, steps: updateStep(f.steps, key, patch) }), changeKey(key, patch));
+
+	// ── What's open ──
+	const wide = useWide();
+	const canvas = useRef<CanvasHandle>(null);
+	const panel = useRef<HTMLElement>(null);
 	const [selected, setSelected] = useState<string | null>(null);
-	const set = <K extends keyof Form>(k: K, v: Form[K]) => setForm((f) => ({ ...f, [k]: v }));
-	const setStep = (key: string, change: Partial<Step>) =>
-		setForm((f) => ({ ...f, steps: updateStep(f.steps, key, change) }));
-
-	const segmentName = (id: string) => data.segments.find((s) => s.id === id)?.name;
-	const broadcastName = (id: string) => data.broadcasts.find((b) => b.id === id)?.name;
-	const templateOf = (id: string) => data.templates.find((t) => t.id === id);
-
-	const here = useMemo(() => new Map(data.here.map((h) => [h.path.join("."), h.n])), [data.here]);
-
-	const topicName = (id: string) => data.topics.find((t) => t.id === id)?.name;
-	const describe = (s: Step): { title: string; detail: string } => {
-		switch (s.type) {
-			case "email":
-				return { title: s.subject || "A quick email", detail: s.from };
-			case "wait_event": {
-				const n = Number(s.amount) || 0;
-				return {
-					title: `Until they do ${s.event || "something"}`,
-					detail: `Or ${plural(n, s.unit.replace(/s$/, ""))} pass`,
-				};
-			}
-			case "split":
-				return {
-					title: `${Number(s.percent) || 0}% A, ${100 - (Number(s.percent) || 0)}% B`,
-					detail: "Each contact takes one path",
-				};
-			case "score":
-				return {
-					title: `${Number(s.add) >= 0 ? "Add" : "Take"} ${Math.abs(Number(s.add) || 0)} ${Number(s.add) >= 0 ? "to" : "from"} ${s.property || "a score"}`,
-					detail: "A number property",
-				};
-			case "topic":
-				return {
-					title: `${s.topic_value === "opt_in" ? "Opt in to" : "Opt out of"} ${topicName(s.topic_id) ?? "a topic"}`,
-					detail: "",
-				};
-			case "newsletter":
-				return {
-					title: `${s.newsletter_action === "subscribe" ? "Subscribe to" : "Take off"} ${data.newsletters.find((n) => n.id === s.newsletter_id)?.name ?? "a newsletter"}`,
-					detail: "",
-				};
-			case "notify":
-				return {
-					title: s.to.length
-						? `Tell ${s.to
-								.map((e) => data.team.find((m) => m.email === e)?.name || e)
-								.join(", ")}`
-						: "Tell the team",
-					detail: s.message,
-				};
-			case "conversation":
-				return {
-					title:
-						s.conversation_action === "tag"
-							? `Tag it “${s.value || "…"}”`
-							: s.conversation_action === "priority"
-								? `Make it ${s.value || "…"}`
-								: s.conversation_action === "assign"
-									? `Assign to ${data.team.find((m) => m.id === s.value)?.name || "someone"}`
-									: "Resolve it",
-					detail: "Their latest open conversation",
-				};
-			case "webhook":
-				return { title: "Call a webhook", detail: s.url.replace(/^https:\/\//, "") };
-			case "send": {
-				const t = templateOf(s.template_id);
-				return {
-					title: t?.name ?? "Choose a template",
-					detail: s.subject || t?.subject || "",
-				};
-			}
-			case "wait": {
-				const n = Number(s.amount) || 0;
-				return {
-					title: `Wait ${plural(n, s.unit.replace(/s$/, ""))}`,
-					detail: "Then go on",
-				};
-			}
-			case "segment":
-				return {
-					title: `${s.action === "add" ? "Add to" : "Remove from"} ${segmentName(s.segment_id) ?? "a segment"}`,
-					detail: s.action === "add" ? "Can start other automations" : "",
-				};
-			case "property":
-				return {
-					title: `Set ${s.property || "a property"}`,
-					detail: s.value ? `to “${s.value}”` : "to nothing",
-				};
-			case "condition": {
-				const title =
-					s.check === "opened"
-						? "Opened the last email?"
-						: s.check === "clicked"
-							? "Clicked in the last email?"
-							: s.check === "segment"
-								? `In ${segmentName(s.segment_id) ?? "a segment"}?`
-								: s.equals
-									? `${s.property || "property"} is “${s.equals}”?`
-									: `${s.property || "property"} has a value?`;
-				return {
-					title,
-					detail: s.no.length ? "Yes and no paths" : "No: the run ends",
-				};
-			}
-		}
+	/** Its own settings, over the page where the panel has no column. */
+	const [settings, setSettings] = useState(false);
+	/** Which side of a step its panel shows, kept from one step to the next. */
+	const [tab, setTab] = useState("settings");
+	const [full, setFull] = useState(false);
+	const [ready, setReady] = useState<"on" | "publish" | "check" | null>(null);
+	const [showing, setShowing] = useState<Showing | null>(null);
+	const [dry, setDry] = useState(false);
+	const [deleting, setDeleting] = useState(false);
+	const [discarding, setDiscarding] = useState(false);
+	const [pausing, setPausing] = useState(false);
+	const current = selected && selected !== "trigger" ? findStep(form.steps, selected) : null;
+	const select = (key: string | null, keyboard = false) => {
+		setSelected(key);
+		if (key && keyboard && wide) requestAnimationFrame(() => panel.current?.focus());
+	};
+	const closePanel = () => {
+		const was = selected;
+		setSelected(null);
+		setSettings(false);
+		if (was) canvas.current?.focus(was);
 	};
 
-	const otherDetail = (): string | null => {
-		switch (form.trigger) {
-			case "form.submitted":
-				return form.form_id
-					? (data.forms.find((f) => f.id === form.form_id)?.name ?? "One form")
-					: "Any form";
-			case "topic.changed":
-				return `${form.topic_value === "opt_in" ? "Opts in to" : "Opts out of"} ${topicName(form.topic_id) ?? "a topic"}`;
-			case "property.changed":
-				return form.key
-					? `${form.key}${form.equals ? ` becomes “${form.equals}”` : ""}`
-					: "";
-			case "date": {
-				const n = Number(form.offset) || 0;
-				const when = n === 0 ? "On" : `${Math.abs(n)} days ${n < 0 ? "before" : "after"}`;
-				return form.key ? `${when} ${form.key}${form.yearly ? ", every year" : ""}` : "";
-			}
-			case "inactive":
-				return `${form.days || "?"} days without opening or clicking`;
-			case "conversation.opened":
-			case "conversation.resolved":
-				return form.inbox_id
-					? (data.inboxes.find((i) => i.id === form.inbox_id)?.name ?? "One inbox")
-					: form.channel === "chat"
-						? "Chats"
-						: "Any inbox";
-			case "conversation.rated":
-				return `${form.op === "at_most" ? "At most" : "At least"} ${form.rating} stars`;
-			case "unsubscribed":
-				return "From all broadcasts";
-			default:
-				return null;
-		}
+	const keys = useRef({ undo: () => {}, redo: () => {}, idle: true });
+	keys.current = {
+		undo: () => step(undoStep),
+		redo: () => step(redoStep),
+		idle: !ready && !showing && !dry,
 	};
-	const triggerInfo = {
-		title: TRIGGERS.find((t) => t.type === form.trigger)?.label ?? "",
-		detail:
-			otherDetail() ??
-			(form.trigger === "event"
-				? form.event || ""
-				: form.trigger === "email.opened" || form.trigger === "email.clicked"
-					? [
-							form.broadcast_id
-								? (broadcastName(form.broadcast_id) ?? "One broadcast")
-								: "Any broadcast",
-							form.trigger === "email.clicked" && form.link
-								? form.link.replace(/^https?:\/\//, "")
-								: null,
-						]
-							.filter(Boolean)
-							.join(" · ")
-					: form.segment_id
-						? `In ${segmentName(form.segment_id) ?? "a segment"}`
-						: form.trigger === "contact.created"
-							? "Anyone"
-							: ""),
+	useEffect(() => {
+		const onKey = (e: KeyboardEvent) => {
+			if (!(e.metaKey || e.ctrlKey) || e.altKey || e.defaultPrevented) return;
+			// While typing, the field's own.
+			if (isTyping(e.target) || !keys.current.idle) return;
+			const key = e.key.toLowerCase();
+			if (key === "z") keys.current[e.shiftKey ? "redo" : "undo"]();
+			else if (key === "y" && e.ctrlKey) keys.current.redo();
+			else return;
+			e.preventDefault();
+		};
+		window.addEventListener("keydown", onKey);
+		return () => window.removeEventListener("keydown", onKey);
+	}, []);
+
+	// ── Numbers ──
+	const counted = hasNumbers(data);
+	useRememberRows(COUNTED, counted ? 1 : 0);
+	const [days, setDays] = useState<number | null>(STATS_DAYS);
+	const [other, setOther] = useState<{ days: number | null; stats: Data["stats"] } | null>(null);
+	const [counting, setCounting] = useState(false);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: again when the page loads again
+	useEffect(() => {
+		if (days === STATS_DAYS) return setOther(null);
+		let gone = false;
+		setCounting(true);
+		automationStatsFn({ data: { id: saved.id, days } })
+			.then((stats) => !gone && setOther({ days, stats }))
+			.catch(async (error) => {
+				const why = await errorMessage(error);
+				if (gone) return;
+				toast.error(why);
+				setDays(other?.days ?? STATS_DAYS);
+			})
+			.finally(() => !gone && setCounting(false));
+		return () => {
+			gone = true;
+			setCounting(false);
+		};
+	}, [days, saved.id, data.stats]);
+	const stats = days === STATS_DAYS ? data.stats : (other?.stats ?? data.stats);
+	const numbers = useMemo(
+		() => (counted ? numbersOf(stats, flat(form.steps)) : null),
+		[counted, stats, form.steps],
+	);
+	const range = RANGES.find((r) => r.days === days)?.label ?? "";
+	const ask = (a: Ask) => setShowing({ ask: a.step === null ? { ...a, title: form.name } : a });
+
+	// ── What the last check found, until something changes ──
+	const [checked, setChecked] = useState<{ words: string; check: Check } | null>(null);
+	const problems: CanvasProps["problems"] = useMemo(() => {
+		const out: CanvasProps["problems"] = new Map();
+		if (checked?.words === words)
+			for (const p of checked.check.problems) {
+				const at = p.step_id ?? (p.code.startsWith("trigger") ? "trigger" : null);
+				if (at && !out.has(at)) out.set(at, p);
+			}
+		return out;
+	}, [checked, words]);
+
+	const describe = (s: Step) => describeStep(s, data);
+	const titleOf = (id: string) => {
+		const s = findStep(form.steps, id) ?? findStep(live.steps, id);
+		return s && describe(s).title;
 	};
 
-	const save = async (status?: "active" | "paused") => {
-		setBusy(status ? "status" : "save");
-		try {
-			await saveAutomationFn({
-				data: {
-					id: saved.id,
-					fields: {
-						...(toFields(form) as unknown as Record<string, never>),
-						...(status ? { status } : {}),
-					},
-				},
-			});
+	const go = async (action: "on" | "publish") => {
+		turnOn.current = action === "on";
+		const ok = await editing.save(true);
+		turnOn.current = false;
+		if (ok)
 			toast.success(
-				status === "active"
-					? "On: it starts for contacts from now"
-					: status
-						? "Paused"
-						: "Saved",
+				action === "on" ? "On: it starts for contacts from now" : "Changes published",
 			);
+		return ok;
+	};
+	const pause = async () => {
+		setPausing(true);
+		try {
+			await editing.flush();
+			await pauseAutomationFn({ data: { id: saved.id } });
+			toast.success("Paused: nobody goes on until you turn it on again");
 			await router.invalidate();
 		} catch (error) {
 			toast.error(await errorMessage(error));
 		} finally {
-			setBusy(null);
+			setPausing(false);
 		}
 	};
-	const on = saved.status === "active";
-	const current = selected && selected !== "trigger" ? findStep(form.steps, selected) : null;
-	const savedSteps = useMemo(
-		() =>
-			formOf(
-				saved as {
-					name: string;
-					trigger: SavedTrigger;
-					reentry: boolean;
-					steps: SavedStep[];
-				},
-			).steps,
-		[saved],
-	);
+
+	const remove = (key: string) => {
+		change((f) => ({ ...f, steps: removeStep(f.steps, key) }));
+		if (selected === key) setSelected(null);
+	};
+	const flow: CanvasProps = {
+		form,
+		selected,
+		onSelect: select,
+		onInsert: (at, index, kind) => {
+			const added = { ...blank(kind.type), action: kind.action ?? "add" };
+			change((f) => ({ ...f, steps: insertStep(f.steps, at, index, added) }));
+			select(added.key);
+		},
+		onRemove: remove,
+		describe,
+		trigger: describeTrigger(form, data),
+		editable: canEdit,
+		numbers,
+		onPeople: ask,
+		problems,
+	};
+
+	const inPanel =
+		selected === "trigger" ? (
+			<Panel
+				icon={TRIGGER_ICON[form.trigger]}
+				tone={stepTone("trigger").tile}
+				eyebrow="Trigger"
+				title="What starts it"
+				onClose={closePanel}
+			>
+				<TriggerFields
+					form={form}
+					set={set}
+					data={data}
+					disabled={!canEdit}
+				/>
+			</Panel>
+		) : current ? (
+			<StepPanel
+				key={current.key}
+				s={current}
+				data={data}
+				canEdit={canEdit}
+				numbers={numbers}
+				tab={tab}
+				onTab={setTab}
+				live={!!findStep(live.steps, current.key)}
+				title={describe(current).title}
+				setStep={(patch) => setStep(current.key, patch)}
+				onClose={closePanel}
+				onRemove={() => remove(current.key)}
+				onPeople={ask}
+			/>
+		) : (
+			<Overview
+				form={form}
+				set={set}
+				disabled={!canEdit}
+				data={data}
+				changed={changed && canEdit}
+				live={live}
+				onDiscard={() => setDiscarding(true)}
+				onRun={(run) => setShowing({ run })}
+				onClose={wide ? undefined : closePanel}
+			/>
+		);
 
 	return (
-		<Page className="gap-8">
-			<div className="flex flex-col gap-5">
-				<nav
-					aria-label="Breadcrumb"
-					className="text-sm text-muted-foreground"
-				>
-					<Link
-						to="/automations"
-						className="rounded-sm transition-colors hover:text-foreground"
+		<div
+			className={cn(
+				"flex flex-col bg-background",
+				full
+					? "fixed inset-0 z-40"
+					: "min-h-[calc(100dvh-3rem)] sm:h-[calc(100dvh-3rem)] lg:h-[calc(100svh-1rem)]",
+			)}
+			onKeyDown={(e) => {
+				if (e.key === "Escape" && full && !selected && !e.defaultPrevented) setFull(false);
+			}}
+		>
+			<header className="flex flex-wrap items-center gap-x-2 gap-y-2 border-b border-border/70 px-3 py-2.5 sm:flex-nowrap lg:rounded-t-xl">
+				<div className="flex min-w-0 flex-1 items-center gap-2 max-sm:basis-full">
+					<Button
+						asChild
+						size="icon"
+						variant="ghost"
+						className="shrink-0"
 					>
-						Automations
-					</Link>
-				</nav>
-				<RecordHeader
-					icon={Workflow}
-					tone={on ? "blue" : "gray"}
-					kind={data.brand ? `Automation of ${data.brand.name}` : "Automation"}
-					title={saved.name}
-					actions={
-						<>
+						<Link
+							to="/automations"
+							aria-label="All automations"
+							title="All automations"
+						>
+							<ArrowLeft />
+						</Link>
+					</Button>
+					<h1
+						className="truncate text-base font-semibold"
+						title={form.name}
+					>
+						<Ph>{form.name.trim() || "Untitled"}</Ph>
+					</h1>
+					<Ph className="shrink-0">
+						<AutomationStatus status={saved.status} />
+					</Ph>
+					{canEdit && (
+						<span className="ml-1 flex items-center gap-1.5 text-xs whitespace-nowrap text-muted-foreground">
+							<Ph>
+								<DraftStatus draft={editing} />
+							</Ph>
+							{changed && editing.view.state === "saved" && (
+								<span title="Contacts get the version published before, until you publish this one.">
+									· not live yet
+								</span>
+							)}
+						</span>
+					)}
+				</div>
+				<div className="flex items-center gap-1.5 max-sm:w-full">
+					{canEdit && (
+						<div className="mr-1 flex">
 							<Button
-								variant="outline"
-								onClick={() => setDryOpen(true)}
+								size="icon"
+								variant="ghost"
+								aria-label="Undo"
+								title="Undo"
+								disabled={!history.current.past.length}
+								onClick={() => step(undoStep)}
 							>
-								<FlaskConical />
-								Dry run
+								<Undo2 />
 							</Button>
-							{canManage && (
-								<>
-									<Button
-										variant="outline"
-										disabled={!dirty || !!busy}
-										onClick={() => save()}
-									>
-										{busy === "save" && <Spinner />}
-										{dirty ? "Save changes" : "Saved"}
-									</Button>
-									<Button
-										variant={on ? "outline" : "default"}
-										disabled={!!busy}
-										onClick={() => save(on ? "paused" : "active")}
-									>
-										{busy === "status" ? (
-											<Spinner />
-										) : on ? (
-											<Pause />
-										) : (
-											<Play />
-										)}
-										{on ? "Pause" : "Turn on"}
-									</Button>
-								</>
-							)}
-							<ApiDrawer
-								title="This automation in the API"
-								description="Needs a full-access key."
-								calls={[
-									...(saved.trigger.type === "event"
-										? [
-												{
-													title: "Start it",
-													method: "POST" as const,
-													path: "/events",
-													body: {
-														event: saved.trigger.event,
-														email: "ana@example.com",
-														data: { room: "204" },
-													},
-												},
-											]
-										: []),
-									{
-										title: "Its runs",
-										method: "GET",
-										path: `/automations/${saved.id}/runs`,
-									},
-								]}
-							/>
-							{canManage && (
-								<DropdownMenu>
-									<DropdownMenuTrigger asChild>
-										<Button
-											variant="outline"
-											size="icon"
-											aria-label="More"
-										>
-											<MoreHorizontal />
-										</Button>
-									</DropdownMenuTrigger>
-									<DropdownMenuContent align="end">
-										<DropdownMenuItem
-											variant="destructive"
-											onSelect={() => setDeleting(true)}
-										>
-											<Trash2 /> Delete automation
-										</DropdownMenuItem>
-									</DropdownMenuContent>
-								</DropdownMenu>
-							)}
-						</>
-					}
-				/>
-			</div>
-			<Dialog
-				open={dryOpen}
-				onOpenChange={setDryOpen}
-			>
-				<DialogContent className="sm:max-w-lg">
-					<DialogHeader>
-						<DialogTitle>Dry-run this automation</DialogTitle>
-						<DialogDescription>
-							Trace which branches and steps a contact would take right now. No emails
-							are sent and no contact data changes.
-						</DialogDescription>
-					</DialogHeader>
-					<form
-						className="contents"
-						onSubmit={(e) => {
-							e.preventDefault();
-							void runDry();
+							<Button
+								size="icon"
+								variant="ghost"
+								aria-label="Redo"
+								title="Redo"
+								disabled={!history.current.future.length}
+								onClick={() => step(redoStep)}
+							>
+								<Redo2 />
+							</Button>
+						</div>
+					)}
+					<Button
+						size="icon"
+						variant="outline"
+						className="lg:hidden"
+						aria-label="Settings and latest contacts"
+						title="Settings and latest contacts"
+						onClick={() => {
+							setSelected(null);
+							setSettings(true);
 						}}
 					>
-						<DialogBody className="flex flex-col gap-4">
-							<Field>
-								<FieldLabel htmlFor="dry-email">Contact email</FieldLabel>
-								<div className="flex gap-2">
-									<Input
-										id="dry-email"
-										type="email"
-										required
-										placeholder="customer@example.com"
-										value={dryEmail}
-										onChange={(e) => setDryEmail(e.target.value)}
-									/>
-									<Button
-										type="submit"
-										disabled={dryBusy || !dryEmail.trim()}
-									>
-										{dryBusy ? <Spinner /> : <FlaskConical />}
-										Trace
-									</Button>
-								</div>
-								<FieldDescription>
-									Uses the saved steps. Save any edits first to trace them.
-								</FieldDescription>
-							</Field>
-							{dryResult && (
-								<div className="flex flex-col gap-3 rounded-lg border bg-muted/20 p-3 text-sm">
-									<div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-										<span className="font-medium text-foreground">
-											{dryResult.contact.email}
-										</span>
-										<span>
-											·{" "}
-											{dryResult.contact.exists
-												? "Existing contact"
-												: "Simulated (not in contacts)"}
-										</span>
-										{dryResult.contact.unsubscribed && (
-											<span className="text-destructive">· Unsubscribed</span>
-										)}
-										{dryResult.contact.quiet && (
-											<span className="text-warning">· Quiet / paused</span>
-										)}
-									</div>
-									{dryResult.steps.length === 0 ? (
-										<p className="text-xs text-muted-foreground">
-											No steps yet.
-										</p>
-									) : (
-										<ol className="flex flex-col gap-1.5">
-											{dryResult.steps.map((s) => (
-												<li
-													key={s.step}
-													className="flex items-start gap-2 text-xs"
-												>
-													<span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-muted font-mono text-[11px]">
-														{s.step}
-													</span>
-													<span className="min-w-0 flex-1 pt-0.5">
-														{s.detail}
-													</span>
-												</li>
-											))}
-										</ol>
-									)}
-									<p className="border-t pt-2 text-xs font-medium">
-										Result:{" "}
-										{dryResult.outcome === "complete"
-											? "Reaches end of flow"
-											: "Exits early"}
-									</p>
-								</div>
-							)}
-						</DialogBody>
-						<DialogFooter>
+						<Settings2 />
+					</Button>
+					<Button
+						variant="outline"
+						className="max-xl:hidden"
+						onClick={() => setDry(true)}
+					>
+						<FlaskConical />
+						Dry run
+					</Button>
+					<span className="max-md:hidden">
+						<ApiDrawer
+							title="This automation in the API"
+							description="Needs a full-access key."
+							calls={[
+								...(saved.trigger.type === "event"
+									? [
+											{
+												title: "Start it",
+												method: "POST" as const,
+												path: "/events",
+												body: {
+													event: saved.trigger.event,
+													email: "ana@example.com",
+													data: { room: "204" },
+												},
+											},
+										]
+									: []),
+								{
+									title: "Its runs",
+									method: "GET",
+									path: `/automations/${saved.id}/runs`,
+								},
+							]}
+						/>
+					</span>
+					<DropdownMenu>
+						<DropdownMenuTrigger asChild>
 							<Button
-								type="button"
-								variant="ghost"
-								onClick={() => setDryOpen(false)}
+								variant="outline"
+								size="icon"
+								aria-label="More"
 							>
-								Close
+								<MoreHorizontal />
 							</Button>
-						</DialogFooter>
-					</form>
-				</DialogContent>
-			</Dialog>
+						</DropdownMenuTrigger>
+						<DropdownMenuContent align="end">
+							<DropdownMenuItem onSelect={() => setReady("check")}>
+								<ListChecks /> Check for problems
+							</DropdownMenuItem>
+							<DropdownMenuItem
+								className="xl:hidden"
+								onSelect={() => setDry(true)}
+							>
+								<FlaskConical /> Dry run
+							</DropdownMenuItem>
+							{canEdit && (
+								<>
+									<DropdownMenuItem
+										disabled={!changed}
+										onSelect={() => setDiscarding(true)}
+									>
+										<RotateCcw /> Discard changes
+									</DropdownMenuItem>
+									<DropdownMenuSeparator />
+									<DropdownMenuItem
+										variant="destructive"
+										onSelect={() => setDeleting(true)}
+									>
+										<Trash2 /> Delete automation
+									</DropdownMenuItem>
+								</>
+							)}
+						</DropdownMenuContent>
+					</DropdownMenu>
+					<span className="flex-1 sm:hidden" />
+					{on && canActivate && (
+						<Ph className="flex">
+							<Button
+								variant="outline"
+								disabled={pausing}
+								onClick={pause}
+							>
+								{pausing ? <Spinner /> : <Pause />}
+								Pause
+							</Button>
+						</Ph>
+					)}
+					{changed && canEdit && (
+						<Button
+							variant={on ? "default" : "outline"}
+							onClick={() => setReady("publish")}
+						>
+							<Upload />
+							Publish
+						</Button>
+					)}
+					{!on && canActivate && (
+						<Ph className="flex">
+							<Button onClick={() => setReady("on")}>
+								<Play />
+								Turn on
+							</Button>
+						</Ph>
+					)}
+				</div>
+			</header>
+
+			{counted && (
+				<div className="flex flex-col border-b border-border/70 sm:flex-row sm:items-center">
+					<Strip
+						stats={stats}
+						goal={!!live.goal_event}
+						loading={counting}
+						onPeople={ask}
+					/>
+					<div className="shrink-0 px-3 max-sm:pb-3">
+						<Select
+							value={String(days)}
+							onValueChange={(v) => setDays(v === "null" ? null : Number(v))}
+						>
+							<SelectTrigger
+								aria-label="Days counted"
+								className="sm:w-36"
+							>
+								<SelectValue>
+									{RANGES.find((r) => r.days === days)?.label}
+								</SelectValue>
+							</SelectTrigger>
+							<SelectContent>
+								{RANGES.map((r) => (
+									<SelectItem
+										key={r.label}
+										value={String(r.days)}
+									>
+										{r.label}
+									</SelectItem>
+								))}
+							</SelectContent>
+						</Select>
+					</div>
+				</div>
+			)}
+
+			<div className="flex min-h-0 flex-1">
+				<AutomationCanvas
+					ref={canvas}
+					{...flow}
+					full={full}
+					onFull={() => setFull(!full)}
+					className="flex-1 max-sm:hidden"
+				/>
+				<AutomationList
+					{...flow}
+					className="flex-1 sm:hidden"
+				/>
+				<aside
+					ref={panel}
+					tabIndex={-1}
+					aria-label={selected ? "Step" : "Automation"}
+					className="flex w-[360px] shrink-0 flex-col border-l border-border/70 outline-none max-lg:hidden xl:w-[380px]"
+					onKeyDown={(e) => {
+						if (e.key !== "Escape" || !selected || e.defaultPrevented) return;
+						e.stopPropagation();
+						closePanel();
+					}}
+				>
+					{wide && inPanel}
+				</aside>
+			</div>
+
+			<Sheet
+				open={!wide && (!!selected || settings)}
+				onOpenChange={(v) => !v && closePanel()}
+			>
+				<SheetContent
+					showCloseButton={false}
+					onOpenAutoFocus={(e) => e.preventDefault()}
+				>
+					<SheetTitle className="sr-only">
+						{selected ? "Step" : "This automation"}
+					</SheetTitle>
+					<SheetDescription className="sr-only">
+						{selected ? "Its settings and numbers" : "Its settings and latest contacts"}
+					</SheetDescription>
+					{!wide && inPanel}
+				</SheetContent>
+			</Sheet>
+			<AutomationPeople
+				automation={saved.id}
+				days={days}
+				range={range}
+				showing={showing}
+				onClose={() => setShowing(null)}
+				titleOf={titleOf}
+				canStop={canActivate}
+			/>
+			<ReadyDialog
+				automation={saved.id}
+				action={ready}
+				changes={changed}
+				underWay={stats.runs.active}
+				settle={settle}
+				onChecked={(check) => setChecked({ words: wordsRef.current, check })}
+				onGo={go}
+				onPick={(key) => {
+					setReady(null);
+					select(key);
+					if (!key) setSettings(true);
+				}}
+				onClose={() => setReady(null)}
+				titleOf={titleOf}
+			/>
+			<DryRunDialog
+				automation={saved.id}
+				open={dry}
+				onOpenChange={setDry}
+				settle={settle}
+			/>
+			<Confirm
+				open={discarding}
+				onOpenChange={setDiscarding}
+				title="Discard the changes?"
+				description="It goes back to the version contacts get now."
+				action="Discard changes"
+				onConfirm={async () => {
+					try {
+						await editing.flush();
+						await discardAutomationDraftFn({ data: { id: saved.id } });
+						await editing.takeTheirs();
+					} catch (error) {
+						toast.error(await errorMessage(error));
+					}
+				}}
+			/>
 			<Confirm
 				open={deleting}
 				onOpenChange={setDeleting}
@@ -732,6 +834,7 @@ function AutomationPage() {
 				onConfirm={async () => {
 					try {
 						await deleteAutomationFn({ data: { id: saved.id } });
+						editing.drop();
 						toast.success("Automation deleted");
 						await router.navigate({ to: "/automations" });
 					} catch (error) {
@@ -739,151 +842,12 @@ function AutomationPage() {
 					}
 				}}
 			/>
-
-			<Facts className="border-b border-border/70 pb-8">
-				<Fact label="Status">
-					<AutomationStatus status={saved.status} />
-				</Fact>
-				<Fact label="Under way">
-					<span className="tabular-nums">{data.counts.active ?? 0}</span>
-				</Fact>
-				<Fact label="Finished">
-					<span className="tabular-nums">
-						{(data.counts.done ?? 0) + (data.counts.exited ?? 0)}
-					</span>
-				</Fact>
-				{saved.goal_event && (
-					<Fact label="Reached the goal">
-						<span className="tabular-nums">
-							{data.counts.converted ?? 0}
-							{(() => {
-								const all =
-									(data.counts.active ?? 0) +
-									(data.counts.done ?? 0) +
-									(data.counts.exited ?? 0) +
-									(data.counts.failed ?? 0) +
-									(data.counts.canceled ?? 0);
-								return all ? (
-									<span className="ml-1.5 text-muted-foreground">
-										{Math.round(((data.counts.converted ?? 0) / all) * 100)}%
-									</span>
-								) : null;
-							})()}
-						</span>
-					</Fact>
-				)}
-				{data.revenue[0] && (
-					<Fact label="Earned">
-						<Link
-							to="/insights/revenue"
-							className="tabular-nums hover:underline"
-						>
-							{formatMoney(data.revenue[0].total, data.revenue[0].currency)}
-							<span className="ml-1.5 text-muted-foreground">
-								{data.revenue[0].purchases}{" "}
-								{data.revenue[0].purchases === 1 ? "purchase" : "purchases"}
-							</span>
-						</Link>
-					</Fact>
-				)}
-				<Fact label="Id">
-					<IdChip value={saved.id} />
-				</Fact>
-			</Facts>
-
-			<Card className="grid min-w-0 gap-0 overflow-hidden p-0 lg:grid-cols-[minmax(0,1fr)_380px]">
-				<AutomationCanvas
-					form={form}
-					selected={selected}
-					onSelect={pickNode}
-					here={here}
-					describe={describe}
-					trigger={triggerInfo}
-					editable={canManage}
-					onInsert={(at, index, kind) => {
-						const step = { ...blank(kind.type), action: kind.action ?? "add" };
-						setForm((f) => ({ ...f, steps: insertStep(f.steps, at, index, step) }));
-						pickNode(step.key);
-					}}
-				/>
-				<aside
-					ref={inspectorRef}
-					className="flex min-w-0 flex-col border-t border-border/70 lg:max-h-[calc(100vh-8rem)] lg:min-h-[560px] lg:border-t-0 lg:border-l"
-				>
-					{selected === "trigger" ? (
-						<Panel
-							icon={TRIGGER_ICON[form.trigger]}
-							tone={stepTone("trigger").tile}
-							eyebrow="Trigger"
-							title="What starts it"
-							onClose={() => setSelected(null)}
-						>
-							<TriggerFields
-								form={form}
-								set={set}
-								data={data}
-								disabled={!canManage}
-							/>
-						</Panel>
-					) : current ? (
-						<Panel
-							icon={stepIcon(current)}
-							tone={stepTone(current.type).tile}
-							eyebrow={
-								STEP_KINDS.find(
-									(k) =>
-										k.type === current.type &&
-										(k.type !== "segment" || k.action === current.action),
-								)?.label ?? ""
-							}
-							title={describe(current).title}
-							onClose={() => setSelected(null)}
-							onRemove={
-								canManage
-									? () => {
-											setForm((f) => ({
-												...f,
-												steps: removeStep(f.steps, current.key),
-											}));
-											setSelected(null);
-										}
-									: undefined
-							}
-						>
-							<StepFields
-								s={current}
-								setStep={(c) => setStep(current.key, c)}
-								data={data}
-								disabled={!canManage}
-							/>
-						</Panel>
-					) : (
-						<Overview
-							form={form}
-							set={set}
-							disabled={!canManage}
-							data={data}
-							on={on}
-							savedSteps={savedSteps}
-							describe={describe}
-							segmentName={segmentName}
-							broadcastName={broadcastName}
-							onCancel={async (run) => {
-								try {
-									await cancelRunFn({ data: { automation: saved.id, run } });
-									await router.invalidate();
-								} catch (error) {
-									toast.error(await errorMessage(error));
-								}
-							}}
-							canManage={canManage}
-						/>
-					)}
-				</aside>
-			</Card>
-		</Page>
+			<DraftGuard draft={editing} />
+		</div>
 	);
 }
+
+type SentFields = Parameters<typeof saveAutomationDraftFn>[0]["data"]["fields"];
 
 function Panel({
 	icon: Icon,
@@ -943,1378 +907,161 @@ function Panel({
 					</Button>
 				</div>
 			</div>
-			<div className="flex flex-col gap-5 overflow-y-auto px-5 py-5">{children}</div>
-		</>
-	);
-}
-
-function TriggerFields({
-	form,
-	set,
-	data,
-	disabled,
-}: {
-	form: Form;
-	set: <K extends keyof Form>(k: K, v: Form[K]) => void;
-	data: Data;
-	disabled: boolean;
-}) {
-	const email = form.trigger === "email.opened" || form.trigger === "email.clicked";
-	return (
-		<>
-			<div
-				className="flex flex-col gap-1.5"
-				role="radiogroup"
-				aria-label="Starts when"
-			>
-				{TRIGGERS.map((t, i) => {
-					const Icon = TRIGGER_ICON[t.type];
-					const on = form.trigger === t.type;
-					return [
-						TRIGGERS[i - 1]?.group !== t.group && (
-							<p
-								key={`g-${t.group}`}
-								className={cn(
-									"text-[11px] font-medium tracking-wide text-muted-foreground uppercase",
-									i > 0 && "pt-2",
-								)}
-							>
-								{t.group}
-							</p>
-						),
-						// biome-ignore lint/a11y/useSemanticElements: a card that acts as a radio
-						<button
-							key={t.type}
-							type="button"
-							role="radio"
-							aria-checked={on}
-							disabled={disabled}
-							onClick={() => set("trigger", t.type)}
-							className={cn(
-								"flex items-center gap-3 rounded-lg px-3 py-2.5 text-left shadow-[0_0_0_1px_var(--border)] transition-shadow outline-none hover:shadow-[0_0_0_1px_var(--border-strong)] focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60",
-								on && "bg-amber-500/5 shadow-[0_0_0_1.5px_var(--color-amber-500)]",
-							)}
-						>
-							<Icon
-								className={cn(
-									"size-4 shrink-0",
-									on
-										? "text-amber-600 dark:text-amber-400"
-										: "text-muted-foreground",
-								)}
-							/>
-							<span className="flex min-w-0 flex-col">
-								<span className="text-sm font-medium">{t.label}</span>
-								<span className="text-xs text-muted-foreground">{t.hint}</span>
-							</span>
-						</button>,
-					];
-				})}
+			<div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-5 py-5">
+				{children}
 			</div>
-			{(form.trigger === "contact.created" || form.trigger === "segment.joined") && (
-				<Field>
-					<FieldLabel htmlFor="a-seg">
-						{form.trigger === "segment.joined" ? "Segment" : "Only when added to"}
-					</FieldLabel>
-					<ListSelect
-						kind="segment"
-						id="a-seg"
-						brand={data.automation.brand_id || null}
-						disabled={disabled}
-						canCreate={!disabled}
-						value={form.segment_id}
-						onChange={(v) => set("segment_id", v)}
-						items={data.segments}
-						none={form.trigger === "segment.joined" ? "Pick a segment" : "Any segment"}
-						noneDisabled={form.trigger === "segment.joined"}
-					/>
-				</Field>
-			)}
-			{form.trigger === "event" && (
-				<Field>
-					<FieldLabel htmlFor="a-event">Event name</FieldLabel>
-					<EventInput
-						id="a-event"
-						disabled={disabled}
-						value={form.event}
-						onChange={(v) => set("event", v)}
-						events={data.events}
-					/>
-					<FieldDescription>
-						From your app (POST /api/events), or Mailroom's own: poll.answered,
-						referral.milestone. Its data goes in emails as {"{{{event.<key>}}}"}.
-					</FieldDescription>
-				</Field>
-			)}
-			{form.trigger === "form.submitted" && (
-				<Field>
-					<FieldLabel htmlFor="a-form">Form</FieldLabel>
-					<Select
-						disabled={disabled}
-						value={form.form_id || ANY}
-						onValueChange={(v) => set("form_id", v === ANY ? "" : v)}
-					>
-						<SelectTrigger id="a-form">
-							<SelectValue />
-						</SelectTrigger>
-						<SelectContent>
-							<SelectItem value={ANY}>Any form</SelectItem>
-							{data.forms.map((f) => (
-								<SelectItem
-									key={f.id}
-									value={f.id}
-								>
-									{f.name}
-								</SelectItem>
-							))}
-						</SelectContent>
-					</Select>
-					<FieldDescription>When they confirm their address.</FieldDescription>
-				</Field>
-			)}
-			{form.trigger === "topic.changed" && (
-				<>
-					<Field>
-						<FieldLabel htmlFor="a-topic">Topic</FieldLabel>
-						<Select
-							disabled={disabled}
-							value={form.topic_id || NONE}
-							onValueChange={(v) => set("topic_id", v === NONE ? "" : v)}
-						>
-							<SelectTrigger id="a-topic">
-								<SelectValue />
-							</SelectTrigger>
-							<SelectContent>
-								<SelectItem
-									value={NONE}
-									disabled
-								>
-									Pick a topic
-								</SelectItem>
-								{data.topics.map((t) => (
-									<SelectItem
-										key={t.id}
-										value={t.id}
-									>
-										{t.name}
-									</SelectItem>
-								))}
-							</SelectContent>
-						</Select>
-					</Field>
-					<ToggleGroup
-						type="single"
-						variant="outline"
-						disabled={disabled}
-						value={form.topic_value}
-						onValueChange={(v) => v && set("topic_value", v as Form["topic_value"])}
-						className="w-full *:flex-1"
-					>
-						<ToggleGroupItem value="opt_in">Opts in</ToggleGroupItem>
-						<ToggleGroupItem value="opt_out">Opts out</ToggleGroupItem>
-					</ToggleGroup>
-				</>
-			)}
-			{(form.trigger === "property.changed" || form.trigger === "date") && (
-				<Field>
-					<FieldLabel htmlFor="a-key">Property</FieldLabel>
-					<PropertySelect
-						id="a-key"
-						disabled={disabled}
-						value={form.key}
-						onChange={(v) => set("key", v)}
-						properties={data.properties}
-					/>
-					{form.trigger === "date" && (
-						<FieldDescription>
-							Holding a date like 1990-11-08 (the year doesn't matter every year).
-						</FieldDescription>
-					)}
-				</Field>
-			)}
-			{form.trigger === "property.changed" && (
-				<Field>
-					<FieldLabel htmlFor="a-equals">Becomes</FieldLabel>
-					<Input
-						id="a-equals"
-						disabled={disabled}
-						placeholder="Any new value"
-						value={form.equals}
-						onChange={(e) => set("equals", e.target.value)}
-					/>
-				</Field>
-			)}
-			{form.trigger === "date" && (
-				<>
-					<Field>
-						<FieldLabel htmlFor="a-offset">When</FieldLabel>
-						<div className="grid grid-cols-[5rem_minmax(0,1fr)] gap-2">
-							<Input
-								id="a-offset"
-								inputMode="numeric"
-								disabled={disabled}
-								value={String(Math.abs(Number(form.offset) || 0))}
-								onChange={(e) => {
-									const n = Number(e.target.value.replace(/\D/g, "")) || 0;
-									set("offset", String(Number(form.offset) < 0 ? -n : n));
-								}}
-							/>
-							<Select
-								disabled={disabled}
-								value={Number(form.offset) < 0 ? "before" : "after"}
-								onValueChange={(v) => {
-									const n = Math.abs(Number(form.offset) || 0);
-									set("offset", String(v === "before" ? -n : n));
-								}}
-							>
-								<SelectTrigger aria-label="Before or after">
-									<SelectValue />
-								</SelectTrigger>
-								<SelectContent>
-									<SelectItem value="before">days before the date</SelectItem>
-									<SelectItem value="after">days after the date</SelectItem>
-								</SelectContent>
-							</Select>
-						</div>
-						<FieldDescription>
-							0 is the day itself. It starts in the morning.
-						</FieldDescription>
-					</Field>
-					<div className="flex items-center justify-between gap-4 rounded-lg bg-muted/60 px-3.5 py-3 text-sm">
-						<label htmlFor="a-yearly">
-							<span className="font-medium">Every year</span>
-							<span className="block text-xs text-muted-foreground">
-								A birthday or anniversary. Off: once, like a trial's end.
-							</span>
-						</label>
-						<Switch
-							id="a-yearly"
-							disabled={disabled}
-							checked={form.yearly}
-							onCheckedChange={(v) => set("yearly", v)}
-						/>
-					</div>
-				</>
-			)}
-			{form.trigger === "inactive" && (
-				<Field>
-					<FieldLabel htmlFor="a-days">Days without opening or clicking</FieldLabel>
-					<Input
-						id="a-days"
-						inputMode="numeric"
-						disabled={disabled}
-						value={form.days}
-						onChange={(e) => set("days", e.target.value.replace(/\D/g, ""))}
-					/>
-					<FieldDescription>
-						For contacts who engaged before. Checked once a day.
-					</FieldDescription>
-				</Field>
-			)}
-			{(form.trigger === "conversation.opened" ||
-				form.trigger === "conversation.resolved") && (
-				<Field>
-					<FieldLabel htmlFor="a-inbox">Inbox</FieldLabel>
-					<Select
-						disabled={disabled}
-						value={form.inbox_id || ANY}
-						onValueChange={(v) => set("inbox_id", v === ANY ? "" : v)}
-					>
-						<SelectTrigger id="a-inbox">
-							<SelectValue />
-						</SelectTrigger>
-						<SelectContent>
-							<SelectItem value={ANY}>Any inbox</SelectItem>
-							{data.inboxes.map((i) => (
-								<SelectItem
-									key={i.id}
-									value={i.id}
-								>
-									{i.name}
-								</SelectItem>
-							))}
-						</SelectContent>
-					</Select>
-					<FieldDescription>
-						Only for people who are already contacts of this brand.
-					</FieldDescription>
-				</Field>
-			)}
-			{form.trigger === "conversation.opened" && (
-				<ToggleGroup
-					type="single"
-					variant="outline"
-					disabled={disabled}
-					value={form.channel || "any"}
-					onValueChange={(v) =>
-						v && set("channel", (v === "any" ? "" : v) as Form["channel"])
-					}
-					className="w-full *:flex-1"
-				>
-					<ToggleGroupItem value="any">Email or chat</ToggleGroupItem>
-					<ToggleGroupItem value="email">Email</ToggleGroupItem>
-					<ToggleGroupItem value="chat">Chat</ToggleGroupItem>
-				</ToggleGroup>
-			)}
-			{form.trigger === "conversation.rated" && (
-				<Field>
-					<FieldLabel>Rating</FieldLabel>
-					<div className="grid grid-cols-2 gap-2">
-						<Select
-							disabled={disabled}
-							value={form.op}
-							onValueChange={(v) => set("op", v as Form["op"])}
-						>
-							<SelectTrigger aria-label="At most or at least">
-								<SelectValue />
-							</SelectTrigger>
-							<SelectContent>
-								<SelectItem value="at_most">At most</SelectItem>
-								<SelectItem value="at_least">At least</SelectItem>
-							</SelectContent>
-						</Select>
-						<Select
-							disabled={disabled}
-							value={form.rating}
-							onValueChange={(v) => set("rating", v)}
-						>
-							<SelectTrigger aria-label="Stars">
-								<SelectValue />
-							</SelectTrigger>
-							<SelectContent>
-								{["1", "2", "3", "4", "5"].map((n) => (
-									<SelectItem
-										key={n}
-										value={n}
-									>
-										{n} {n === "1" ? "star" : "stars"}
-									</SelectItem>
-								))}
-							</SelectContent>
-						</Select>
-					</div>
-				</Field>
-			)}
-			{email && (
-				<Field>
-					<FieldLabel htmlFor="a-broadcast">Broadcast</FieldLabel>
-					<Select
-						disabled={disabled}
-						value={form.broadcast_id || ANY}
-						onValueChange={(v) => set("broadcast_id", v === ANY ? "" : v)}
-					>
-						<SelectTrigger id="a-broadcast">
-							<SelectValue />
-						</SelectTrigger>
-						<SelectContent>
-							<SelectItem value={ANY}>Any broadcast</SelectItem>
-							{data.broadcasts.map((b) => (
-								<SelectItem
-									key={b.id}
-									value={b.id}
-								>
-									{b.name}
-								</SelectItem>
-							))}
-						</SelectContent>
-					</Select>
-				</Field>
-			)}
-			{form.trigger === "email.clicked" && (
-				<Field>
-					<FieldLabel htmlFor="a-link">Link</FieldLabel>
-					<Input
-						id="a-link"
-						spellCheck={false}
-						disabled={disabled}
-						placeholder="Any link"
-						value={form.link}
-						onChange={(e) => set("link", e.target.value)}
-					/>
-					<FieldDescription>
-						A URL in the email, like https://example.com/pricing. Empty: any link.
-					</FieldDescription>
-				</Field>
-			)}
-			{REENTERS.has(form.trigger) && (
-				<div className="flex items-center justify-between gap-4 rounded-lg bg-muted/60 px-3.5 py-3 text-sm">
-					<label htmlFor="a-reentry">
-						<span className="font-medium">Start again each time</span>
-						<span className="block text-xs text-muted-foreground">
-							Off: a contact goes through it once.
-						</span>
-					</label>
-					<Switch
-						id="a-reentry"
-						disabled={disabled}
-						checked={form.reentry}
-						onCheckedChange={(v) => set("reentry", v)}
-					/>
-				</div>
-			)}
 		</>
 	);
 }
 
-/** An event name, with the brand's recent ones and Mailroom's own to pick from. */
-function EventInput({
-	id,
-	value,
-	onChange,
-	events,
-	disabled,
-	placeholder = "booking.created",
-}: {
-	id: string;
-	value: string;
-	onChange: (v: string) => void;
-	events: string[];
-	disabled: boolean;
-	placeholder?: string;
-}) {
-	const names = [...new Set([...events, ...OWN_EVENTS.map((e) => e.name)])];
-	return (
-		<>
-			<Input
-				id={id}
-				list={`${id}-list`}
-				className="font-mono"
-				spellCheck={false}
-				autoComplete="off"
-				disabled={disabled}
-				placeholder={placeholder}
-				value={value}
-				onChange={(e) => onChange(e.target.value.trim())}
-			/>
-			<datalist id={`${id}-list`}>
-				{names.map((n) => (
-					<option
-						key={n}
-						value={n}
-					/>
-				))}
-			</datalist>
-		</>
-	);
-}
-
-function PropertySelect({
-	id,
-	value,
-	onChange,
-	properties,
-	disabled,
+/** A step: what it does, and its numbers once it has run. */
+function StepPanel({
+	s,
+	data,
+	canEdit,
 	numbers,
-}: {
-	id: string;
-	value: string;
-	onChange: (v: string) => void;
-	properties: { key: string; type: string }[];
-	disabled: boolean;
-	numbers?: boolean;
-}) {
-	const list = numbers ? properties.filter((p) => p.type === "number") : properties;
-	return (
-		<>
-			<Select
-				disabled={disabled}
-				value={value || NONE}
-				onValueChange={(v) => onChange(v === NONE ? "" : v)}
-			>
-				<SelectTrigger
-					id={id}
-					className="font-mono"
-				>
-					<SelectValue />
-				</SelectTrigger>
-				<SelectContent>
-					<SelectItem
-						value={NONE}
-						disabled
-					>
-						{numbers ? "Pick a number property" : "Pick a property"}
-					</SelectItem>
-					{list.map((p) => (
-						<SelectItem
-							key={p.key}
-							value={p.key}
-							className="font-mono"
-						>
-							{p.key}
-						</SelectItem>
-					))}
-				</SelectContent>
-			</Select>
-			{list.length === 0 && (
-				<FieldDescription>
-					Add {numbers ? "a number property" : "properties"} in{" "}
-					<Link
-						to="/contacts"
-						search={{ tab: "properties" }}
-						className="underline underline-offset-2"
-					>
-						Contacts
-					</Link>{" "}
-					first.
-				</FieldDescription>
-			)}
-		</>
-	);
-}
-
-function WaitFor({
-	s,
+	tab,
+	onTab,
+	live,
+	title,
 	setStep,
-	disabled,
-	label,
-	hint,
+	onClose,
+	onRemove,
+	onPeople,
 }: {
 	s: Step;
-	setStep: (c: Partial<Step>) => void;
-	disabled: boolean;
-	label: string;
-	hint: string;
-}) {
-	return (
-		<Field>
-			<FieldLabel htmlFor={`${s.key}-amount`}>{label}</FieldLabel>
-			<div className="grid grid-cols-[6rem_minmax(0,1fr)] gap-2">
-				<Input
-					id={`${s.key}-amount`}
-					inputMode="numeric"
-					disabled={disabled}
-					value={s.amount}
-					onChange={(e) => setStep({ amount: e.target.value.replace(/[^\d.]/g, "") })}
-				/>
-				<ToggleGroup
-					type="single"
-					variant="outline"
-					disabled={disabled}
-					value={s.unit}
-					onValueChange={(v) => v && setStep({ unit: v as Unit })}
-					className="w-full *:flex-1"
-				>
-					<ToggleGroupItem value="minutes">Minutes</ToggleGroupItem>
-					<ToggleGroupItem value="hours">Hours</ToggleGroupItem>
-					<ToggleGroupItem value="days">Days</ToggleGroupItem>
-				</ToggleGroup>
-			</div>
-			<FieldDescription>{hint}</FieldDescription>
-		</Field>
-	);
-}
-
-function PathsNote({ yes, no, hasNo }: { yes: string; no: string; hasNo: boolean }) {
-	return (
-		<div className="grid gap-2 rounded-lg bg-muted/60 p-3.5 text-xs text-muted-foreground">
-			<p>
-				<span className="font-semibold text-emerald-700 dark:text-emerald-300">{yes}</span>{" "}
-				goes on with the steps under it on the left.
-			</p>
-			<p>
-				<span className="font-semibold text-rose-700 dark:text-rose-300">{no}</span>{" "}
-				{hasNo
-					? "takes the steps on the right."
-					: "ends the run, until you add steps on the right."}
-			</p>
-		</div>
-	);
-}
-
-function StepFields({
-	s,
-	setStep,
-	data,
-	disabled,
-}: {
-	s: Step;
-	setStep: (c: Partial<Step>) => void;
 	data: Data;
-	disabled: boolean;
+	canEdit: boolean;
+	numbers: CanvasProps["numbers"];
+	tab: string;
+	onTab: (tab: string) => void;
+	/** It's in the version contacts get. */
+	live: boolean;
+	title: string;
+	setStep: (patch: Partial<Step>) => void;
+	onClose: () => void;
+	onRemove: () => void;
+	onPeople: (ask: Ask) => void;
 }) {
-	const brand = data.automation.brand_id || null;
-	if (s.type === "wait_event")
-		return (
-			<>
-				<Field>
-					<FieldLabel htmlFor={`${s.key}-event`}>Until they do</FieldLabel>
-					<EventInput
-						id={`${s.key}-event`}
-						disabled={disabled}
-						value={s.event}
-						onChange={(v) => setStep({ event: v })}
-						events={data.events}
-						placeholder="booking.created"
-					/>
-				</Field>
-				<WaitFor
-					s={s}
-					setStep={setStep}
-					disabled={disabled}
-					label="Or at most"
-					hint="Up to 90 days. When it comes sooner, the run goes on right away."
-				/>
-				<PathsNote
-					yes="Did it"
-					no="Time ran out"
-					hasNo={s.no.length > 0}
-				/>
-			</>
-		);
-	if (s.type === "split")
-		return (
-			<>
-				<Field>
-					<FieldLabel htmlFor={`${s.key}-pct`}>Path A gets</FieldLabel>
-					<div className="flex items-center gap-2">
-						<Input
-							id={`${s.key}-pct`}
-							inputMode="numeric"
-							className="w-24"
-							disabled={disabled}
-							value={s.percent}
-							onChange={(e) =>
-								setStep({ percent: e.target.value.replace(/\D/g, "") })
-							}
-						/>
-						<span className="text-sm text-muted-foreground">
-							% of contacts; B gets the other{" "}
-							{Math.max(0, 100 - (Number(s.percent) || 0))}%.
-						</span>
-					</div>
-					<FieldDescription>
-						Each contact is picked at random and always takes the same path.
-					</FieldDescription>
-				</Field>
-				<PathsNote
-					yes="A"
-					no="B"
-					hasNo={s.no.length > 0}
-				/>
-			</>
-		);
-	if (s.type === "email")
-		return (
-			<>
-				<Field>
-					<FieldLabel htmlFor={`${s.key}-from`}>From</FieldLabel>
-					<Input
-						id={`${s.key}-from`}
-						spellCheck={false}
-						disabled={disabled}
-						placeholder="Ana at Harbor Inn <ana@harborinn.com>"
-						value={s.from}
-						onChange={(e) => setStep({ from: e.target.value })}
-					/>
-				</Field>
-				<Field>
-					<FieldLabel htmlFor={`${s.key}-subject`}>Subject</FieldLabel>
-					<TagField
-						id={`${s.key}-subject`}
-						disabled={disabled}
-						placeholder="Quick question, {{{FIRST_NAME|there}}}"
-						value={s.subject}
-						onChange={(v) => setStep({ subject: v })}
-					/>
-				</Field>
-				<Field>
-					<FieldLabel htmlFor={`${s.key}-body`}>Email</FieldLabel>
-					<Textarea
-						id={`${s.key}-body`}
-						rows={8}
-						disabled={disabled}
-						placeholder={"Hi {{{FIRST_NAME|there}}},\n\nJust checking in…"}
-						value={s.body}
-						onChange={(e) => setStep({ body: e.target.value })}
-					/>
-					<FieldDescription>
-						Plain words, like a personal note. A blank line starts a paragraph; the
-						unsubscribe link is added for you.
-					</FieldDescription>
-				</Field>
-			</>
-		);
-	if (s.type === "score")
-		return (
-			<>
-				<Field>
-					<FieldLabel htmlFor={`${s.key}-score`}>Score</FieldLabel>
-					<PropertySelect
-						id={`${s.key}-score`}
-						disabled={disabled}
-						value={s.property}
-						onChange={(v) => setStep({ property: v })}
-						properties={data.properties}
-						numbers
-					/>
-				</Field>
-				<Field>
-					<FieldLabel htmlFor={`${s.key}-add`}>Add</FieldLabel>
-					<Input
-						id={`${s.key}-add`}
-						inputMode="numeric"
-						className="w-28"
-						disabled={disabled}
-						value={s.add}
-						onChange={(e) => setStep({ add: e.target.value.replace(/[^\d.-]/g, "") })}
-					/>
-					<FieldDescription>A negative number takes points away.</FieldDescription>
-				</Field>
-			</>
-		);
-	if (s.type === "topic")
-		return (
-			<>
-				<Field>
-					<FieldLabel htmlFor={`${s.key}-topic`}>Topic</FieldLabel>
-					<Select
-						disabled={disabled}
-						value={s.topic_id || NONE}
-						onValueChange={(v) => setStep({ topic_id: v === NONE ? "" : v })}
-					>
-						<SelectTrigger id={`${s.key}-topic`}>
-							<SelectValue />
-						</SelectTrigger>
-						<SelectContent>
-							<SelectItem
-								value={NONE}
-								disabled
-							>
-								Pick a topic
-							</SelectItem>
-							{data.topics.map((t) => (
-								<SelectItem
-									key={t.id}
-									value={t.id}
-								>
-									{t.name}
-								</SelectItem>
-							))}
-						</SelectContent>
-					</Select>
-				</Field>
-				<ToggleGroup
-					type="single"
-					variant="outline"
-					disabled={disabled}
-					value={s.topic_value}
-					onValueChange={(v) => v && setStep({ topic_value: v as Step["topic_value"] })}
-					className="w-full *:flex-1"
-				>
-					<ToggleGroupItem value="opt_in">Opt in</ToggleGroupItem>
-					<ToggleGroupItem value="opt_out">Opt out</ToggleGroupItem>
-				</ToggleGroup>
-			</>
-		);
-	if (s.type === "newsletter")
-		return (
-			<>
-				<ToggleGroup
-					type="single"
-					variant="outline"
-					disabled={disabled}
-					value={s.newsletter_action}
-					onValueChange={(v) =>
-						v && setStep({ newsletter_action: v as Step["newsletter_action"] })
-					}
-					className="w-full *:flex-1"
-				>
-					<ToggleGroupItem value="subscribe">Subscribe</ToggleGroupItem>
-					<ToggleGroupItem value="remove">Take off</ToggleGroupItem>
-				</ToggleGroup>
-				<Field>
-					<FieldLabel htmlFor={`${s.key}-nl`}>Newsletter</FieldLabel>
-					<Select
-						disabled={disabled}
-						value={s.newsletter_id || NONE}
-						onValueChange={(v) => setStep({ newsletter_id: v === NONE ? "" : v })}
-					>
-						<SelectTrigger id={`${s.key}-nl`}>
-							<SelectValue />
-						</SelectTrigger>
-						<SelectContent>
-							<SelectItem
-								value={NONE}
-								disabled
-							>
-								Pick a newsletter
-							</SelectItem>
-							{data.newsletters.map((n) => (
-								<SelectItem
-									key={n.id}
-									value={n.id}
-								>
-									{n.name}
-								</SelectItem>
-							))}
-						</SelectContent>
-					</Select>
-					<FieldDescription>Its segment and topic follow.</FieldDescription>
-				</Field>
-			</>
-		);
-	if (s.type === "notify")
-		return (
-			<>
-				<Field>
-					<FieldLabel>Tell</FieldLabel>
-					<div className="flex flex-col gap-2">
-						{data.team.map((m) => (
-							<label
-								key={m.id}
-								htmlFor={`${s.key}-to-${m.id}`}
-								className="flex items-center gap-2.5 text-sm"
-							>
-								<Checkbox
-									id={`${s.key}-to-${m.id}`}
-									disabled={disabled}
-									checked={s.to.includes(m.email)}
-									onCheckedChange={(v) =>
-										setStep({
-											to:
-												v === true
-													? [...s.to, m.email]
-													: s.to.filter((e) => e !== m.email),
-										})
-									}
-								/>
-								<span className="min-w-0 truncate">
-									{m.name || m.email}
-									{m.name && (
-										<span className="ml-1.5 text-muted-foreground">
-											{m.email}
-										</span>
-									)}
-								</span>
-							</label>
-						))}
-					</div>
-				</Field>
-				<Field>
-					<FieldLabel htmlFor={`${s.key}-msg`}>Message</FieldLabel>
-					<Textarea
-						id={`${s.key}-msg`}
-						rows={4}
-						disabled={disabled}
-						placeholder="{{{FIRST_NAME|Someone}}} booked a suite: say hi before they arrive."
-						value={s.message}
-						onChange={(e) => setStep({ message: e.target.value })}
-					/>
-					<FieldDescription>
-						The email links to the contact. Only people on your team get it.
-					</FieldDescription>
-				</Field>
-			</>
-		);
-	if (s.type === "conversation")
-		return (
-			<>
-				<Field>
-					<FieldLabel htmlFor={`${s.key}-conv`}>Do</FieldLabel>
-					<Select
-						disabled={disabled}
-						value={s.conversation_action}
-						onValueChange={(v) =>
-							setStep({
-								conversation_action: v as ConversationAction,
-								value: v === "priority" ? "high" : "",
-							})
-						}
-					>
-						<SelectTrigger id={`${s.key}-conv`}>
-							<SelectValue />
-						</SelectTrigger>
-						<SelectContent>
-							<SelectItem value="tag">Add a tag</SelectItem>
-							<SelectItem value="priority">Set its priority</SelectItem>
-							<SelectItem value="assign">Assign it</SelectItem>
-							<SelectItem value="resolve">Resolve it</SelectItem>
-						</SelectContent>
-					</Select>
-					<FieldDescription>
-						On the contact's latest open conversation; nothing when they have none.
-					</FieldDescription>
-				</Field>
-				{s.conversation_action === "tag" && (
-					<Field>
-						<FieldLabel htmlFor={`${s.key}-tag`}>Tag</FieldLabel>
-						<Input
-							id={`${s.key}-tag`}
-							disabled={disabled}
-							placeholder="vip"
-							value={s.value}
-							onChange={(e) => setStep({ value: e.target.value })}
-						/>
-					</Field>
-				)}
-				{s.conversation_action === "priority" && (
-					<ToggleGroup
-						type="single"
-						variant="outline"
-						disabled={disabled}
-						value={s.value}
-						onValueChange={(v) => v && setStep({ value: v })}
-						className="w-full *:flex-1"
-					>
-						{PRIORITIES.map((p) => (
-							<ToggleGroupItem
-								key={p}
-								value={p}
-								className="capitalize"
-							>
-								{p}
-							</ToggleGroupItem>
-						))}
-					</ToggleGroup>
-				)}
-				{s.conversation_action === "assign" && (
-					<Field>
-						<FieldLabel htmlFor={`${s.key}-who`}>To</FieldLabel>
-						<Select
-							disabled={disabled}
-							value={s.value || NONE}
-							onValueChange={(v) => setStep({ value: v === NONE ? "" : v })}
-						>
-							<SelectTrigger id={`${s.key}-who`}>
-								<SelectValue />
-							</SelectTrigger>
-							<SelectContent>
-								<SelectItem
-									value={NONE}
-									disabled
-								>
-									Pick someone
-								</SelectItem>
-								{data.team.map((m) => (
-									<SelectItem
-										key={m.id}
-										value={m.id}
-									>
-										{m.name || m.email}
-									</SelectItem>
-								))}
-							</SelectContent>
-						</Select>
-					</Field>
-				)}
-			</>
-		);
-	if (s.type === "webhook") {
-		const headersText = Object.entries(s.webhook_headers ?? {})
-			.map(([k, v]) => `${k}: ${v}`)
-			.join("\n");
-		return (
-			<>
-				<Field>
-					<FieldLabel htmlFor={`${s.key}-url`}>Endpoint</FieldLabel>
-					<div className="grid grid-cols-[6rem_minmax(0,1fr)] gap-2">
-						<Select
-							disabled={disabled}
-							value={s.webhook_method ?? "POST"}
-							onValueChange={(v) => setStep({ webhook_method: v as "POST" | "PUT" })}
-						>
-							<SelectTrigger aria-label="HTTP method">
-								<SelectValue />
-							</SelectTrigger>
-							<SelectContent>
-								<SelectItem value="POST">POST</SelectItem>
-								<SelectItem value="PUT">PUT</SelectItem>
-							</SelectContent>
-						</Select>
-						<Input
-							id={`${s.key}-url`}
-							spellCheck={false}
-							disabled={disabled}
-							placeholder="https://example.com/hooks/mailroom"
-							value={s.url}
-							onChange={(e) => setStep({ url: e.target.value })}
-						/>
-					</div>
-					<FieldDescription>
-						HTTPS only (private/localhost hosts blocked). A non-2xx response fails the
-						run.
-					</FieldDescription>
-				</Field>
-				<Field>
-					<FieldLabel htmlFor={`${s.key}-headers`}>Custom headers (optional)</FieldLabel>
-					<Textarea
-						id={`${s.key}-headers`}
-						rows={2}
-						spellCheck={false}
-						disabled={disabled}
-						placeholder={
-							"Authorization: Bearer your_token\nX-Customer: {{{contact.email}}}"
-						}
-						value={headersText}
-						onChange={(e) => {
-							const parsed: Record<string, string> = {};
-							for (const line of e.target.value.split("\n")) {
-								const idx = line.indexOf(":");
-								if (idx > 0) {
-									const k = line.slice(0, idx).trim();
-									const v = line.slice(idx + 1).trim();
-									if (k) parsed[k] = v;
-								}
-							}
-							setStep({
-								webhook_headers: Object.keys(parsed).length ? parsed : undefined,
-							});
-						}}
-						className="font-mono text-xs"
-					/>
-					<FieldDescription>
-						One <code className="text-[11px]">Header: Value</code> per line. Supports{" "}
-						<code className="text-[11px]">{"{{{contact.*}}}"}</code> and{" "}
-						<code className="text-[11px]">{"{{{event.*}}}"}</code> tags.
-					</FieldDescription>
-				</Field>
-				<Field>
-					<FieldLabel htmlFor={`${s.key}-body`}>Custom JSON body (optional)</FieldLabel>
-					<Textarea
-						id={`${s.key}-body`}
-						rows={3}
-						spellCheck={false}
-						disabled={disabled}
-						placeholder={
-							'{"text": "New signup: {{{FIRST_NAME}}} ({{{contact.email}}})"}'
-						}
-						value={s.webhook_body ?? ""}
-						onChange={(e) => setStep({ webhook_body: e.target.value || null })}
-						className="font-mono text-xs"
-					/>
-					<FieldDescription>
-						Leave blank to send Mailroom's default JSON envelope with contact and event
-						data.
-					</FieldDescription>
-				</Field>
-			</>
-		);
-	}
-	if (s.type === "wait")
-		return (
-			<Field>
-				<FieldLabel htmlFor={`${s.key}-amount`}>Wait for</FieldLabel>
-				<div className="grid grid-cols-[6rem_minmax(0,1fr)] gap-2">
-					<Input
-						id={`${s.key}-amount`}
-						inputMode="numeric"
-						disabled={disabled}
-						value={s.amount}
-						onChange={(e) => setStep({ amount: e.target.value.replace(/[^\d.]/g, "") })}
-					/>
-					<ToggleGroup
-						type="single"
-						variant="outline"
-						disabled={disabled}
-						value={s.unit}
-						onValueChange={(v) => v && setStep({ unit: v as Unit })}
-						className="w-full *:flex-1"
-					>
-						<ToggleGroupItem value="minutes">Minutes</ToggleGroupItem>
-						<ToggleGroupItem value="hours">Hours</ToggleGroupItem>
-						<ToggleGroupItem value="days">Days</ToggleGroupItem>
-					</ToggleGroup>
-				</div>
-				<FieldDescription>Up to 90 days. The next step goes after it.</FieldDescription>
-			</Field>
-		);
-	if (s.type === "send") {
-		const tpl = data.templates.find((t) => t.id === s.template_id);
-		return (
-			<>
-				<Field>
-					<FieldLabel htmlFor={`${s.key}-tpl`}>Template</FieldLabel>
-					<Select
-						disabled={disabled}
-						value={s.template_id || NONE}
-						onValueChange={(v) => setStep({ template_id: v === NONE ? "" : v })}
-					>
-						<SelectTrigger id={`${s.key}-tpl`}>
-							<SelectValue />
-						</SelectTrigger>
-						<SelectContent>
-							<SelectItem
-								value={NONE}
-								disabled
-							>
-								Pick a template
-							</SelectItem>
-							{data.templates.map((t) => (
-								<SelectItem
-									key={t.id}
-									value={t.id}
-									disabled={!t.published}
-								>
-									{t.name}
-									{!t.published && " (draft)"}
-								</SelectItem>
-							))}
-						</SelectContent>
-					</Select>
-					<FieldDescription>
-						{data.templates.length === 0 ? (
-							<>
-								Make one first in{" "}
-								<Link
-									to="/templates"
-									className="underline underline-offset-2"
-								>
-									Templates
-								</Link>
-								.
-							</>
-						) : tpl ? (
-							<Link
-								to="/templates/$id"
-								params={{ id: tpl.id }}
-								className="underline underline-offset-2"
-							>
-								Open the template
-							</Link>
-						) : (
-							"Published templates, filled in with the contact's values."
-						)}
-					</FieldDescription>
-				</Field>
-				<Field>
-					<FieldLabel htmlFor={`${s.key}-subject`}>Subject</FieldLabel>
-					<TagField
-						id={`${s.key}-subject`}
-						disabled={disabled}
-						placeholder={tpl?.subject ?? "The template's"}
-						value={s.subject}
-						onChange={(v) => setStep({ subject: v })}
-					/>
-				</Field>
-				<Field>
-					<FieldLabel htmlFor={`${s.key}-from`}>From</FieldLabel>
-					<Input
-						id={`${s.key}-from`}
-						spellCheck={false}
-						disabled={disabled}
-						placeholder={tpl?.from ?? "The template's"}
-						value={s.from}
-						onChange={(e) => setStep({ from: e.target.value })}
-					/>
-				</Field>
-			</>
-		);
-	}
-	if (s.type === "segment")
-		return (
-			<>
-				<Field>
-					<FieldLabel>Action</FieldLabel>
-					<ToggleGroup
-						type="single"
-						variant="outline"
-						disabled={disabled}
-						value={s.action}
-						onValueChange={(v) => v && setStep({ action: v as Step["action"] })}
-						className="w-full *:flex-1"
-					>
-						<ToggleGroupItem value="add">Add to</ToggleGroupItem>
-						<ToggleGroupItem value="remove">Remove from</ToggleGroupItem>
-					</ToggleGroup>
-				</Field>
-				<Field>
-					<FieldLabel htmlFor={`${s.key}-seg`}>Segment</FieldLabel>
-					<ListSelect
-						kind="segment"
-						id={`${s.key}-seg`}
-						brand={brand}
-						disabled={disabled}
-						canCreate={!disabled}
-						value={s.segment_id}
-						onChange={(v) => setStep({ segment_id: v })}
-						items={data.segments.filter((x) => !x.live || x.id === s.segment_id)}
-						none="Pick a segment"
-						noneDisabled
-					/>
-					{s.action === "add" && (
-						<FieldDescription>
-							Automations that start when someone joins it start too.
-						</FieldDescription>
-					)}
-				</Field>
-			</>
-		);
-	if (s.type === "property")
-		return (
-			<>
-				<Field>
-					<FieldLabel htmlFor={`${s.key}-prop`}>Property</FieldLabel>
-					<Select
-						disabled={disabled}
-						value={s.property || NONE}
-						onValueChange={(v) => setStep({ property: v === NONE ? "" : v })}
-					>
-						<SelectTrigger
-							id={`${s.key}-prop`}
-							className="font-mono"
-						>
-							<SelectValue />
-						</SelectTrigger>
-						<SelectContent>
-							<SelectItem
-								value={NONE}
-								disabled
-							>
-								Pick a property
-							</SelectItem>
-							{data.properties.map((p) => (
-								<SelectItem
-									key={p.key}
-									value={p.key}
-									className="font-mono"
-								>
-									{p.key}
-								</SelectItem>
-							))}
-						</SelectContent>
-					</Select>
-					{data.properties.length === 0 && (
-						<FieldDescription>
-							Add properties in{" "}
-							<Link
-								to="/contacts"
-								className="underline underline-offset-2"
-							>
-								Contacts
-							</Link>{" "}
-							first.
-						</FieldDescription>
-					)}
-				</Field>
-				<Field>
-					<FieldLabel htmlFor={`${s.key}-value`}>Value</FieldLabel>
-					<Input
-						id={`${s.key}-value`}
-						disabled={disabled}
-						placeholder="customer"
-						value={s.value}
-						onChange={(e) => setStep({ value: e.target.value })}
-					/>
-				</Field>
-			</>
-		);
-	// A condition.
+	const n = numbers?.by.get(s.key);
+	const fields = (
+		<StepFields
+			s={s}
+			setStep={setStep}
+			data={data}
+			disabled={!canEdit}
+		/>
+	);
 	return (
-		<>
-			<Field>
-				<FieldLabel htmlFor={`${s.key}-check`}>Check whether</FieldLabel>
-				<Select
-					disabled={disabled}
-					value={s.check}
-					onValueChange={(v) => setStep({ check: v as Check })}
+		<Panel
+			icon={stepIcon(s)}
+			tone={stepTone(s.type).tile}
+			eyebrow={
+				STEP_KINDS.find(
+					(k) => k.type === s.type && (k.type !== "segment" || k.action === s.action),
+				)?.label ?? ""
+			}
+			title={title}
+			onClose={onClose}
+			onRemove={canEdit ? onRemove : undefined}
+		>
+			{numbers && n ? (
+				<Tabs
+					value={tab}
+					onValueChange={onTab}
+					className="gap-5"
 				>
-					<SelectTrigger id={`${s.key}-check`}>
-						<SelectValue />
-					</SelectTrigger>
-					<SelectContent>
-						<SelectItem value="opened">They opened the last email</SelectItem>
-						<SelectItem value="clicked">They clicked in the last email</SelectItem>
-						<SelectItem value="segment">They're in a segment</SelectItem>
-						<SelectItem value="property">A property has a value</SelectItem>
-					</SelectContent>
-				</Select>
-			</Field>
-			{s.check === "segment" && (
-				<Field>
-					<FieldLabel htmlFor={`${s.key}-seg`}>Segment</FieldLabel>
-					<ListSelect
-						kind="segment"
-						id={`${s.key}-seg`}
-						brand={brand}
-						disabled={disabled}
-						canCreate={!disabled}
-						value={s.segment_id}
-						onChange={(v) => setStep({ segment_id: v })}
-						items={data.segments}
-						none="Pick a segment"
-						noneDisabled
-					/>
-				</Field>
-			)}
-			{s.check === "property" && (
-				<div className="grid grid-cols-2 gap-3">
-					<Field>
-						<FieldLabel htmlFor={`${s.key}-cprop`}>Property</FieldLabel>
-						<Input
-							id={`${s.key}-cprop`}
-							className="font-mono"
-							disabled={disabled}
-							placeholder="plan"
-							value={s.property}
-							onChange={(e) => setStep({ property: e.target.value })}
+					<TabsList className="w-full *:flex-1">
+						<TabsTrigger value="settings">Settings</TabsTrigger>
+						<TabsTrigger value="numbers">Numbers</TabsTrigger>
+					</TabsList>
+					<TabsContent
+						value="settings"
+						className="flex flex-col gap-5"
+					>
+						{fields}
+					</TabsContent>
+					<TabsContent value="numbers">
+						<StepNumbersList
+							n={n}
+							title={title}
+							sides={PATH_LABELS[s.type]}
+							stats={numbers.stats}
+							draft={!live}
+							onPeople={onPeople}
 						/>
-					</Field>
-					<Field>
-						<FieldLabel htmlFor={`${s.key}-equals`}>Equals</FieldLabel>
-						<Input
-							id={`${s.key}-equals`}
-							disabled={disabled}
-							placeholder="Any value"
-							value={s.equals}
-							onChange={(e) => setStep({ equals: e.target.value })}
-						/>
-					</Field>
-				</div>
+					</TabsContent>
+				</Tabs>
+			) : (
+				fields
 			)}
-			<div className="grid gap-2 rounded-lg bg-muted/60 p-3.5 text-xs text-muted-foreground">
-				<p>
-					<span className="font-semibold text-emerald-700 dark:text-emerald-300">
-						Yes
-					</span>{" "}
-					goes on with the steps under it on the left.
-				</p>
-				<p>
-					<span className="font-semibold text-rose-700 dark:text-rose-300">No</span>{" "}
-					{s.no.length
-						? "takes the steps on the right."
-						: "ends the run, until you add steps on the right."}
-				</p>
-			</div>
-		</>
+		</Panel>
 	);
 }
 
-const RUN_BADGE: Record<string, { status: string; label: string }> = {
-	active: { status: "sending", label: "Under way" },
-	done: { status: "delivered", label: "Done" },
-	exited: { status: "canceled", label: "Left" },
-	failed: { status: "failed", label: "Failed" },
-	canceled: { status: "canceled", label: "Stopped" },
-};
-
+/** The automation itself: its name and goal, and who went through it last. */
 function Overview({
 	form,
 	set,
 	disabled,
 	data,
-	on,
-	savedSteps,
-	describe,
-	segmentName,
-	broadcastName,
-	onCancel,
-	canManage,
+	changed,
+	live,
+	onDiscard,
+	onRun,
+	onClose,
 }: {
 	form: Form;
 	set: <K extends keyof Form>(k: K, v: Form[K]) => void;
 	disabled: boolean;
 	data: Data;
-	on: boolean;
-	savedSteps: Step[];
-	describe: (s: Step) => { title: string };
-	segmentName: (id: string) => string | undefined;
-	broadcastName: (id: string) => string | undefined;
-	onCancel: (run: string) => void;
-	canManage: boolean;
+	/** It has changes contacts don't get yet. */
+	changed: boolean;
+	/** The version contacts get. */
+	live: Form;
+	onDiscard: () => void;
+	onRun: (run: string) => void;
+	onClose?: () => void;
 }) {
+	const { automation } = data;
+	const starts = triggerLabel(
+		automation.trigger as SavedTrigger,
+		(id) => data.segments.find((s) => s.id === id)?.name,
+		(id) => data.broadcasts.find((b) => b.id === id)?.name,
+	);
+	const steps = live.steps as Step[] & SavedStep[];
 	return (
-		<>
+		<div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
 			<div className="flex flex-col gap-4 border-b border-border/70 px-5 py-5">
+				{onClose && (
+					<div className="-mt-1 -mr-2 flex items-center justify-between">
+						<h2 className="text-sm font-semibold">Settings</h2>
+						<Button
+							size="icon"
+							variant="ghost"
+							className="size-8"
+							aria-label="Close"
+							onClick={onClose}
+						>
+							<X />
+						</Button>
+					</div>
+				)}
+				{changed && (
+					<div className="flex flex-col items-start gap-2 rounded-lg bg-muted/60 p-3.5 text-xs text-muted-foreground">
+						<p>
+							Your changes are saved, but contacts still get the version published
+							before. Publish them when they're ready.
+						</p>
+						<button
+							type="button"
+							onClick={onDiscard}
+							className="cursor-pointer rounded-sm font-medium text-foreground underline underline-offset-2 outline-none focus-visible:ring-2 focus-visible:ring-ring"
+						>
+							Discard changes
+						</button>
+					</div>
+				)}
 				<Field>
 					<FieldLabel htmlFor="a-name">Name</FieldLabel>
 					<Input
@@ -2340,87 +1087,69 @@ function Overview({
 					</FieldDescription>
 				</Field>
 				<p className="text-xs text-muted-foreground">
-					{triggerLabel(data.automation.trigger, segmentName, broadcastName)}. Select a
-					step on the canvas to change it, or + on a line to add one.
+					<Ph>{starts}</Ph>. Select a step to change it, or + on a line to add one.
 				</p>
 			</div>
 			<div className="flex h-11 shrink-0 items-center justify-between border-b border-border/70 px-5">
-				<h2 className="text-sm font-semibold">Contacts going through it</h2>
-				<span className="text-xs text-muted-foreground tabular-nums">
-					{data.runs.length ? `Latest ${data.runs.length}` : ""}
-				</span>
+				<h2 className="text-sm font-semibold">Latest contacts</h2>
 			</div>
 			{data.runs.length === 0 ? (
 				<div className="flex flex-1 flex-col items-center justify-center gap-1 px-8 py-12 text-center">
 					<p className="text-sm font-medium">No one yet</p>
 					<p className="text-xs text-muted-foreground">
-						{on
+						{automation.status === "active"
 							? "It starts for contacts from when it was turned on."
 							: "Turn it on and contacts start going through it."}
 					</p>
 				</div>
 			) : (
-				<ul className="flex flex-col overflow-y-auto">
+				<ul className="flex flex-col p-2">
 					{data.runs.map((run) => {
 						const at =
 							run.status === "active"
-								? stepAtPath(savedSteps, run.path?.length ? run.path : [run.step])
+								? stepAtPath(steps, run.path?.length ? run.path : [run.step])
 								: null;
-						const badge = RUN_BADGE[run.status] ?? {
-							status: run.status,
-							label: run.status,
-						};
 						return (
-							<li
-								key={run.id}
-								className="flex items-center gap-3 border-b border-border/50 px-5 py-2.5 text-sm last:border-0"
-							>
-								<div className="flex min-w-0 flex-1 flex-col">
-									<Link
-										to="/contacts/$id"
-										params={{ id: run.contact_id }}
-										className="truncate hover:underline"
-									>
-										<Ph>{run.email ?? "Deleted contact"}</Ph>
-									</Link>
-									<span
-										className={cn(
-											"truncate text-xs text-muted-foreground",
-											run.error && "text-destructive",
-										)}
-										title={run.error ?? undefined}
-									>
-										{run.status === "active"
-											? `${at ? `Next: ${describe(at).title}` : "Next step"}${
-													run.next_at &&
-													new Date(run.next_at).getTime() > Date.now()
-														? ` · ${formatDateTime(run.next_at)}`
-														: ""
-												}`
-											: (run.error ?? formatAgo(run.updated_at))}
+							<li key={run.id}>
+								<button
+									type="button"
+									onClick={() => onRun(run.id)}
+									className="flex w-full cursor-pointer items-center gap-3 rounded-lg px-3 py-2 text-left text-sm outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
+								>
+									<span className="flex min-w-0 flex-1 flex-col">
+										<span className="truncate">
+											<Ph>{run.email ?? "Deleted contact"}</Ph>
+										</span>
+										<span
+											className="truncate text-xs text-muted-foreground"
+											title={run.error ?? undefined}
+										>
+											<Ph>
+												{run.status === "active"
+													? [
+															at
+																? `Next: ${describeStep(at, data).title}`
+																: "About to finish",
+															run.next_at &&
+																Date.parse(run.next_at) >
+																	Date.now() &&
+																formatStamp(run.next_at),
+														]
+															.filter(Boolean)
+															.join(" · ")
+													: (run.error ?? formatAgo(run.updated_at))}
+											</Ph>
+										</span>
 									</span>
-								</div>
-								<StatusBadge
-									status={badge.status}
-									label={badge.label}
-								/>
-								{canManage && run.status === "active" && (
-									<Button
-										size="icon"
-										variant="ghost"
-										className="-mr-2 size-7"
-										aria-label="Stop this run"
-										title="Stop this run"
-										onClick={() => onCancel(run.id)}
-									>
-										<X />
-									</Button>
-								)}
+									<Ph className="shrink-0">
+										<RunBadge status={run.status} />
+									</Ph>
+								</button>
 							</li>
 						);
 					})}
 				</ul>
 			)}
-		</>
+		</div>
 	);
 }

@@ -87,7 +87,8 @@ const middlewares = new Map<Permission, ReturnType<typeof makeCan>>();
 
 /**
  * Changes the activity log records on their own (src/server/activity.ts): the server function's
- * name → the action and what it's about. Broadcasts, templates and the team log themselves.
+ * name → the action and what it's about. Broadcasts, templates, automations' edits and the team log
+ * themselves.
  */
 const LOGGED: Record<string, [action: string, subject: string]> = {
 	addDomainFn: ["domain.added", "domain"],
@@ -118,7 +119,6 @@ const LOGGED: Record<string, [action: string, subject: string]> = {
 	saveTopicFn: ["topic.saved", "topic"],
 	deleteTopicFn: ["topic.deleted", "topic"],
 	createAutomationFn: ["automation.created", "automation"],
-	saveAutomationFn: ["automation.edited", "automation"],
 	deleteAutomationFn: ["automation.deleted", "automation"],
 	createBrandFn: ["brand.created", "brand"],
 	updateBrandFn: ["brand.updated", "brand"],

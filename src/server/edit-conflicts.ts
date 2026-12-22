@@ -24,10 +24,10 @@ export class EditConflict extends ApiError {
 	}
 }
 
-type Subject = { type: "broadcast" | "template"; id: string };
+type Subject = { type: "broadcast" | "template" | "automation"; id: string };
 
 /** What in the activity log changes a draft (comments and reviews don't). */
-const EDITS = ["edited", "restored", "published", "planned", "canceled"];
+const EDITS = ["edited", "restored", "published", "planned", "canceled", "turned_on"];
 
 /**
  * Whose save left it at `updatedAt`. Each save from the dashboard or the MCP is logged right after

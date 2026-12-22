@@ -17,7 +17,7 @@ import {
 	suppressionInput,
 	unsubscribeInput,
 } from "./api-inputs";
-import { automationInput, eventInput } from "./automations";
+import { automationInput, automationUpdate, eventInput } from "./automations";
 import { broadcastInput, sendOptions } from "./broadcasts";
 import { companyInput } from "./companies";
 import {
@@ -322,7 +322,7 @@ const BODIES = {
 			status: "active",
 		},
 	},
-	UpdateAutomationRequest: { schema: automationInput.partial(), example: { status: "paused" } },
+	UpdateAutomationRequest: { schema: automationUpdate, example: { status: "paused" } },
 	CompanyRequest: {
 		schema: companyInput.extend({ brand }),
 		help: {

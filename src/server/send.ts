@@ -174,6 +174,8 @@ export interface SendOptions {
 	gate?: Gate;
 	/** Check only: nothing is recorded or sent (`sandbox: true`). */
 	sandbox?: boolean;
+	/** The automation and the step (its id) it's from. */
+	automation?: { id: string; step: string };
 }
 
 export interface Prepared {
@@ -347,6 +349,8 @@ export async function prepare(ctx: OrgContext, input: Parsed, o: SendOptions): P
 				(topicIn(input) ? `topic:${topicIn(input)}` : null) ??
 				(domain.purpose === "marketing" ? MARKETING_GROUP : null),
 			template_id: input.template_id ?? null,
+			automation_id: o.automation?.id ?? null,
+			automation_step: o.automation?.step ?? null,
 		},
 		content,
 		...(await describeAttachments(files)),

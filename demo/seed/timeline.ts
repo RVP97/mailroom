@@ -120,6 +120,7 @@ export async function timeline(ctx: Ctx) {
 			name: "Trial onboarding",
 			status: "active",
 			trigger: { type: "segment.joined", segment_id: ids.trials },
+			goal_event: "plan.upgraded",
 			steps: [
 				{ type: "wait", days: 1 },
 				{ type: "send", template_id: ids["onboarding-tips"] },

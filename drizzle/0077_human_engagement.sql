@@ -12,5 +12,7 @@ ALTER TABLE `daily_stats` ADD `auto_clicked` integer DEFAULT 0 NOT NULL;--> stat
 ALTER TABLE `domain_stats` ADD `auto_opened` integer DEFAULT 0 NOT NULL;--> statement-breakpoint
 ALTER TABLE `domain_stats` ADD `auto_clicked` integer DEFAULT 0 NOT NULL;--> statement-breakpoint
 ALTER TABLE `provider_stats` ADD `auto_opened` integer DEFAULT 0 NOT NULL;--> statement-breakpoint
+-- An automation's numbers per step, read from the index alone (src/server/automation-stats.ts).
+CREATE INDEX `emails_automation_idx` ON `emails` (`automation_id`, `automation_step`, `created_at`, `status`, `sent_at`, `delivered_at`, `opened_at`, `clicked_at`, `human_opened_at`, `human_clicked_at`, `auto_open_count`, `auto_click_count`) WHERE automation_id IS NOT NULL;--> statement-breakpoint
 -- When the split starts, which the dashboard says next to the numbers.
 INSERT OR IGNORE INTO `app_settings` (`key`, `value`, `updated_at`) VALUES ('human_split_at', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));

@@ -1,6 +1,8 @@
+import { newStepId } from "./automation-steps";
+
 /**
  * An automation as its page edits it: a tree of steps (a branching step's "yes" path is the steps
- * after it, its "no" path its own list), each with a key the canvas selects it by.
+ * after it, its "no" path its own list), each with a key the canvas selects it by: its own id.
  */
 
 export type Unit = "minutes" | "hours" | "days";
@@ -19,7 +21,9 @@ export type StepType =
 	| "notify"
 	| "conversation"
 	| "webhook";
-export type Check = "segment" | "property" | "opened" | "clicked";
+/** "other": a poll's or a survey's answer, or several things at once, set through the API or MCP. */
+export type Check = "segment" | "property" | "opened" | "clicked" | "other";
+type SavedCondition = Extract<SavedStep, { type: "condition" }>;
 export type ConversationAction = "tag" | "priority" | "assign" | "resolve";
 
 export type Step = {
@@ -30,7 +34,11 @@ export type Step = {
 	template_id: string;
 	subject: string;
 	from: string;
+	/** The template's variables, set through the API or MCP: kept as they are. */
+	variables?: Record<string, string | number>;
 	check: Check;
+	/** check "other": the condition as it was saved. */
+	kept?: SavedCondition;
 	segment_id: string;
 	property: string;
 	equals: string;
@@ -105,15 +113,28 @@ export type Form = {
 };
 
 /** A stored step, as the API gives it. */
-export type SavedStep =
+export type SavedStep = { id?: string } & SavedStepDo;
+type SavedStepDo =
 	| { type: "wait"; minutes: number }
-	| { type: "send"; template_id: string; from?: string | null; subject?: string | null }
+	| {
+			type: "send";
+			template_id: string;
+			from?: string | null;
+			subject?: string | null;
+			variables?: Record<string, string | number>;
+	  }
 	| {
 			type: "condition";
 			segment_id?: string | null;
 			property?: string | null;
 			equals?: string | number | null;
 			engaged?: "opened" | "clicked" | null;
+			poll_broadcast_id?: string | null;
+			poll_id?: string | null;
+			poll_answer?: number | null;
+			survey_id?: string | null;
+			survey_answer?: string | null;
+			survey_value?: number | null;
 			no?: SavedStep[] | null;
 	  }
 	| { type: "wait_event"; event: string; minutes: number; no?: SavedStep[] | null }
@@ -150,11 +171,8 @@ export type SavedTrigger =
 	| { type: "conversation.resolved"; inbox_id?: string | null }
 	| { type: "conversation.rated"; op: "at_most" | "at_least"; rating: number };
 
-let seq = 0;
-export const newKey = () => `s${seq++}`;
-
 export const blank = (type: StepType): Step => ({
-	key: newKey(),
+	key: newStepId(),
 	type,
 	amount: type === "wait_event" ? "3" : "1",
 	unit: "days",
@@ -188,8 +206,22 @@ export function waitOf(minutes: number): { amount: string; unit: Unit } {
 	return { amount: String(minutes), unit: "minutes" };
 }
 
+/** What a condition checks, in the form's words. */
+function checkOf(s: SavedCondition): Check {
+	const parts = [
+		s.engaged,
+		s.segment_id,
+		s.property,
+		s.poll_id || s.poll_broadcast_id,
+		s.survey_id,
+	];
+	const n = parts.filter(Boolean).length;
+	if (n > 1 || parts[3] || parts[4]) return "other";
+	return s.engaged ?? (s.segment_id ? "segment" : "property");
+}
+
 function stepOf(s: SavedStep): Step {
-	const b = blank(s.type);
+	const b = { ...blank(s.type), ...(s.id ? { key: s.id } : {}) };
 	switch (s.type) {
 		case "wait":
 			return { ...b, ...waitOf(s.minutes) };
@@ -199,6 +231,7 @@ function stepOf(s: SavedStep): Step {
 				template_id: s.template_id,
 				subject: s.subject ?? "",
 				from: s.from ?? "",
+				...(s.variables ? { variables: s.variables } : {}),
 			};
 		case "email":
 			return { ...b, from: s.from, subject: s.subject, body: s.body };
@@ -228,15 +261,18 @@ function stepOf(s: SavedStep): Step {
 			return { ...b, event: s.event, ...waitOf(s.minutes), no: (s.no ?? []).map(stepOf) };
 		case "split":
 			return { ...b, percent: String(s.percent), no: (s.no ?? []).map(stepOf) };
-		case "condition":
+		case "condition": {
+			const check = checkOf(s);
 			return {
 				...b,
-				check: s.engaged ?? (s.segment_id ? "segment" : "property"),
+				check,
+				...(check === "other" ? { kept: { ...s, no: null } } : {}),
 				segment_id: s.segment_id ?? "",
 				property: s.property ?? "",
 				equals: s.equals === null || s.equals === undefined ? "" : String(s.equals),
 				no: (s.no ?? []).map(stepOf),
 			};
+		}
 	}
 }
 
@@ -282,7 +318,9 @@ const MINUTES: Record<Unit, number> = { minutes: 1, hours: 60, days: 1440 };
 const minutes = (s: Step) => Math.round(Number(s.amount) * MINUTES[s.unit]);
 const no = (s: Step) => (s.no.length ? { no: s.no.map(savedOf) } : {});
 
-function savedOf(s: Step): SavedStep {
+const savedOf = (s: Step): SavedStep => ({ id: s.key, ...savedDo(s) });
+
+function savedDo(s: Step): SavedStep {
 	switch (s.type) {
 		case "wait":
 			return { type: "wait", minutes: minutes(s) };
@@ -292,6 +330,7 @@ function savedOf(s: Step): SavedStep {
 				template_id: s.template_id,
 				subject: s.subject || null,
 				from: s.from || null,
+				...(s.variables ? { variables: s.variables } : {}),
 			};
 		case "email":
 			return { type: "email", from: s.from.trim(), subject: s.subject, body: s.body };
@@ -332,6 +371,7 @@ function savedOf(s: Step): SavedStep {
 		case "split":
 			return { type: "split", percent: Math.round(Number(s.percent)) || 50, ...no(s) };
 		case "condition":
+			if (s.check === "other" && s.kept) return { ...s.kept, ...no(s) };
 			return {
 				type: "condition",
 				segment_id: s.check === "segment" ? s.segment_id || null : null,

@@ -356,6 +356,9 @@ export const emails = sqliteTable(
 		broadcast_id: text("broadcast_id"),
 		/** In a broadcast's A/B test: which version it got (0 is A). */
 		variant: integer("variant"),
+		/** The automation it's from, and the step (its id) that sent it. */
+		automation_id: text("automation_id"),
+		automation_step: text("automation_step"),
 	},
 	(t) => [
 		index("emails_org_created_idx").on(t.organization_id, t.created_at),
@@ -372,6 +375,23 @@ export const emails = sqliteTable(
 		index("emails_broadcast_idx").on(t.broadcast_id).where(sql`broadcast_id IS NOT NULL`),
 		index("emails_recipient_idx").on(t.organization_id, t.recipient, t.created_at),
 		index("emails_org_sent_idx").on(t.organization_id, t.sent_at),
+		// An automation's numbers per step, read from the index alone (automation-stats.ts).
+		index("emails_automation_idx")
+			.on(
+				t.automation_id,
+				t.automation_step,
+				t.created_at,
+				t.status,
+				t.sent_at,
+				t.delivered_at,
+				t.opened_at,
+				t.clicked_at,
+				t.human_opened_at,
+				t.human_clicked_at,
+				t.auto_open_count,
+				t.auto_click_count,
+			)
+			.where(sql`automation_id IS NOT NULL`),
 	],
 );
 
@@ -1920,8 +1940,12 @@ export type AutomationTrigger =
 	/** The contact rated a conversation, at most (or at least) so many stars. */
 	| { type: "conversation.rated"; op: "at_most" | "at_least"; rating: number };
 
-/** One step of an automation, done in order for each contact. */
-export type AutomationStep =
+/**
+ * One step of an automation, done in order for each contact. `id` stays the step's own when others
+ * are added or moved, so its numbers follow it (src/lib/automation-steps.ts).
+ */
+export type AutomationStep = { id?: string } & AutomationStepDo;
+type AutomationStepDo =
 	| { type: "wait"; minutes: number }
 	| {
 			type: "send";
@@ -1993,6 +2017,15 @@ export type AutomationStep =
 	/** Adds to (or takes from) a number property: a score. */
 	| { type: "score"; key: string; add: number };
 
+/** An automation being changed. Its parts have their kind, but may miss what's still to be filled in. */
+export type AutomationDraft = {
+	name: string;
+	trigger: AutomationTrigger;
+	steps: AutomationStep[];
+	reentry: boolean;
+	goal_event: string | null;
+};
+
 /**
  * Automations, like Resend's: a trigger (a contact added, a segment joined, or an event an app
  * sends to POST /events) and steps (wait, send a template, a condition). Each contact it starts for
@@ -2011,6 +2044,14 @@ export const automations = sqliteTable(
 		reentry: integer("reentry", { mode: "boolean" }).notNull().default(false),
 		/** Its goal: when the contact does this event, their run ends as having reached it. */
 		goal_event: text("goal_event"),
+		/**
+		 * Changes nobody published yet, as the page's form sends them (they may be half written):
+		 * what runs is `trigger` and `steps` until someone publishes these.
+		 */
+		draft: text("draft", { mode: "json" }).$type<AutomationDraft>(),
+		draft_at: text("draft_at"),
+		/** Since when its steps are counted, for one that ran before they were; null: always. */
+		counted_since: text("counted_since"),
 		created_at: text("created_at").notNull(),
 		updated_at: text("updated_at").notNull(),
 	},
@@ -2060,7 +2101,95 @@ export const automationRuns = sqliteTable(
 		index("automation_runs_waiting_idx")
 			.on(t.contact_id, t.waiting_for)
 			.where(sql`waiting_for IS NOT NULL`),
+		index("automation_runs_status_idx").on(t.automation_id, t.status, t.created_at),
+		index("automation_runs_started_idx").on(t.automation_id, t.created_at),
+		index("automation_runs_goal_idx")
+			.on(t.automation_id, t.created_at)
+			.where(sql`converted_at IS NOT NULL`),
 	],
+);
+
+/** How a contact left a step. */
+export const VISIT_OUTCOMES = [
+	/** Went on to the next step (a branching one's "yes" side). */
+	"on",
+	/** Took a branching step's "no" steps. */
+	"no",
+	/** Reached the automation's goal while there. */
+	"goal",
+	"unsubscribed",
+	"failed",
+	/** A branching step without "no" steps didn't hold: the run ended. */
+	"exited",
+	/** Stopped by hand. */
+	"canceled",
+	/** The contact was deleted. */
+	"deleted",
+] as const;
+export type VisitOutcome = (typeof VISIT_OUTCOMES)[number];
+
+/**
+ * Each step a run reached, in order (src/server/automation-visits.ts). A run under way has one row
+ * without left_at: the step it's at. WITHOUT ROWID, so a run's rows sit together.
+ */
+export const automationVisits = sqliteTable(
+	"automation_visits",
+	{
+		run_id: text("run_id")
+			.notNull()
+			.references(() => automationRuns.id, { onDelete: "cascade" }),
+		seq: integer("seq").notNull(),
+		automation_id: text("automation_id").notNull(),
+		step_id: text("step_id").notNull(),
+		/** Kept for a step that's since been removed. */
+		step_type: text("step_type").$type<AutomationStep["type"]>().notNull(),
+		/** The day (in TIMEZONE) of entered_at: where it's counted. */
+		day: text("day").notNull(),
+		entered_at: text("entered_at").notNull(),
+		left_at: text("left_at"),
+		outcome: text("outcome").$type<VisitOutcome>(),
+		/** The email it sent; none when quiet mode or a pause skipped it. */
+		email_id: text("email_id"),
+	},
+	(t) => [
+		primaryKey({ columns: [t.run_id, t.seq] }),
+		index("automation_visits_step_idx").on(
+			t.automation_id,
+			t.step_id,
+			t.entered_at,
+			t.run_id,
+			t.outcome,
+		),
+		index("automation_visits_email_idx").on(t.email_id).where(sql`email_id IS NOT NULL`),
+	],
+);
+
+/**
+ * automation_visits counted, by the day each contact reached the step: what the canvas shows, so it
+ * reads a row a day however many runs there are. step_id "" is the automation itself: who started
+ * that day (`entered`) and how their run ended. Written in the same batch as the visits.
+ */
+export const automationStepDays = sqliteTable(
+	"automation_step_days",
+	{
+		automation_id: text("automation_id")
+			.notNull()
+			.references(() => automations.id, { onDelete: "cascade" }),
+		step_id: text("step_id").notNull(),
+		day: text("day").notNull(),
+		entered: integer("entered").notNull().default(0),
+		went_on: integer("went_on").notNull().default(0),
+		went_no: integer("went_no").notNull().default(0),
+		/** Of those who went on: no email was sent (quiet mode, or they paused email). */
+		skipped: integer("skipped").notNull().default(0),
+		goal: integer("goal").notNull().default(0),
+		unsubscribed: integer("unsubscribed").notNull().default(0),
+		failed: integer("failed").notNull().default(0),
+		exited: integer("exited").notNull().default(0),
+		canceled: integer("canceled").notNull().default(0),
+		deleted: integer("deleted").notNull().default(0),
+	},
+	(t) => [primaryKey({ columns: [t.automation_id, t.step_id, t.day] })],
 );
 
 /**
