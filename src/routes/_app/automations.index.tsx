@@ -86,10 +86,11 @@ function AutomationsSketch() {
 						steps: [],
 						reentry: false,
 						goal_event: null,
+						draft: null,
 						created_at: ago(60 * 24 * (i + 2)),
 						updated_at: ago(60 * 24 * (i + 1)),
 						brand: null,
-						counts: { active: 12, done: 140 },
+						counts: { active: 12, done: 140, exited: 20 },
 					})),
 				} satisfies Data
 			}

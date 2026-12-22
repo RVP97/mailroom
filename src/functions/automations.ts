@@ -1,6 +1,18 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { RECIPES } from "@/lib/automation-recipes";
+import { STATS_DAYS } from "@/lib/automation-steps";
+import { AccessError } from "@/server/access";
+import { logActivity } from "@/server/activity";
+import { checkAutomation } from "@/server/automation-check";
+import {
+	automationPeople,
+	automationStats,
+	PEOPLE,
+	runCounts,
+	runPath,
+	today,
+} from "@/server/automation-stats";
 import {
 	automationOptions,
 	automationRuns,
@@ -8,9 +20,12 @@ import {
 	cancelRun,
 	createAutomation,
 	deleteAutomation,
+	discardDraft,
 	duplicateAutomation,
 	getAutomation,
 	listAutomations,
+	saveDraft,
+	setAutomationStatus,
 	simulateAutomation,
 	updateAutomation,
 } from "@/server/automations";
@@ -20,7 +35,8 @@ import { listProperties, listSegments, listTopics } from "@/server/contacts";
 import { can, orgMiddleware } from "@/server/middleware";
 import { revenueOf } from "@/server/revenue";
 import { listTemplates, templateView } from "@/server/templates";
-import { call } from "./call";
+import { lastDays } from "@/server/time";
+import { call, saving } from "./call";
 
 /** The Automations pages. */
 
@@ -53,17 +69,20 @@ export const listAutomationsFn = createServerFn({ method: "GET" })
 			? [await call(() => brandIn(context.organizationId, data.brand as string))]
 			: ids;
 		const rows = await listAutomations(scope);
-		const stats = await Promise.all(rows.map((x) => automationRuns(x.id, 0)));
+		const counts = await runCounts(rows.map((x) => x.id));
 		const brandName = new Map(brands.map((b) => [b.id, b.name]));
 		return {
 			brands,
-			automations: rows.map((x, i) => ({
+			automations: rows.map((x) => ({
 				...automationView(x),
 				brand: brandName.get(x.organization_id) ?? null,
-				counts: stats[i]?.counts ?? {},
+				counts: counts.get(x.id) ?? { active: 0, done: 0, exited: 0 },
 			})),
 		};
 	});
+
+/** The last so many days; null: since it was made. */
+const daysInput = z.number().int().min(1).max(3660).nullish();
 
 export const getAutomationFn = createServerFn({ method: "GET" })
 	.middleware([orgMiddleware])
@@ -72,17 +91,27 @@ export const getAutomationFn = createServerFn({ method: "GET" })
 		call(async () => {
 			const { brands, ids } = await brandsOf(context.organizationId);
 			const x = await getAutomation(ids, data.id);
-			const [runs, segments, topics, templates, properties, broadcasts, more, revenue] =
-				await Promise.all([
-					automationRuns(x.id, 50),
-					listSegments(x.organization_id),
-					listTopics(x.organization_id),
-					listTemplates(context.organizationId),
-					listProperties(x.organization_id),
-					listBroadcasts([x.organization_id], { limit: 100 }),
-					automationOptions(x.organization_id),
-					revenueOf("automation", x.id),
-				]);
+			const [
+				stats,
+				runs,
+				segments,
+				topics,
+				templates,
+				properties,
+				broadcasts,
+				more,
+				revenue,
+			] = await Promise.all([
+				automationStats(x, lastDaysOf(STATS_DAYS)),
+				automationRuns(x.id, 20),
+				listSegments(x.organization_id),
+				listTopics(x.organization_id),
+				listTemplates(context.organizationId),
+				listProperties(x.organization_id),
+				listBroadcasts([x.organization_id], { limit: 100 }),
+				automationOptions(x.organization_id),
+				revenueOf("automation", x.id),
+			]);
 			return {
 				...more,
 				/** Purchases credited to its emails, each currency apart. */
@@ -90,6 +119,7 @@ export const getAutomationFn = createServerFn({ method: "GET" })
 				events: more.events.map((e) => e.name),
 				automation: automationView(x),
 				brand: brands.find((b) => b.id === x.organization_id) ?? null,
+				stats,
 				...runs,
 				segments: segments.map((s) => ({ id: s.id, name: s.name, live: !!s.rules })),
 				topics: topics.map((t) => ({ id: t.id, name: t.name })),
@@ -132,28 +162,167 @@ export const createAutomationFn = createServerFn({ method: "POST" })
 		}),
 	);
 
-export const saveAutomationFn = createServerFn({ method: "POST" })
+/** The page's form. Checked in full by the automation's own input when it's published. */
+const formFields = z.object({
+	name: z.string().max(200),
+	trigger: z.record(z.string(), z.unknown()),
+	steps: z.array(z.record(z.string(), z.unknown())),
+	reentry: z.boolean(),
+	goal_event: z.string().nullish(),
+});
+
+const logged = (
+	context: { organizationId: string; userId: string },
+	action: string,
+	x: { id: string; name: string },
+) =>
+	logActivity({
+		organizationId: context.organizationId,
+		userId: context.userId,
+		action,
+		subject: { type: "automation", id: x.id, name: x.name },
+	});
+
+/** Keeps the page's changes while they're made: what's on isn't touched (server/automations.ts). */
+export const saveAutomationDraftFn = createServerFn({ method: "POST" })
+	.middleware([can("automations:edit")])
+	.validator(z.object({ id: z.string(), fields: formFields, seen: z.string().optional() }))
+	.handler(({ data, context }) =>
+		saving(context.userId, async () => {
+			const { ids } = await brandsOf(context.organizationId);
+			const x = await getAutomation(ids, data.id);
+			const row = await saveDraft(x.organization_id, x.id, data.fields, data.seen);
+			await logged(context, "automation.edited", row);
+			return automationView(row);
+		}),
+	);
+
+/** Makes the page's changes the automation, and turns it on when asked to. */
+export const publishAutomationFn = createServerFn({ method: "POST" })
 	.middleware([can("automations:edit")])
 	.validator(
 		z.object({
 			id: z.string(),
-			fields: z.object({
-				name: z.string().optional(),
-				status: z.enum(["draft", "active", "paused"]).optional(),
-				// Checked in full by the automation's own input (src/server/automations.ts).
-				trigger: z.record(z.string(), z.unknown()).optional(),
-				steps: z.array(z.record(z.string(), z.unknown())).optional(),
-				reentry: z.boolean().optional(),
-				goal_event: z.string().nullish(),
-			}),
+			fields: formFields,
+			seen: z.string().optional(),
+			turnOn: z.boolean().optional(),
+		}),
+	)
+	.handler(({ data, context }) =>
+		saving(context.userId, async () => {
+			if (data.turnOn && !context.access.can("automations:activate"))
+				throw new AccessError("Your role can't turn automations on and off");
+			const { ids } = await brandsOf(context.organizationId);
+			const x = await getAutomation(ids, data.id);
+			const row = await updateAutomation(
+				x.organization_id,
+				x.id,
+				{
+					...data.fields,
+					...(data.turnOn ? { status: "active" } : {}),
+					if_updated_at: data.seen,
+				},
+				Date.now(),
+				{ publish: true },
+			);
+			await logged(
+				context,
+				data.turnOn ? "automation.turned_on" : "automation.published",
+				row,
+			);
+			return automationView(row);
+		}),
+	);
+
+export const discardAutomationDraftFn = createServerFn({ method: "POST" })
+	.middleware([can("automations:edit")])
+	.validator(z.object({ id: z.string() }))
+	.handler(({ data, context }) =>
+		call(async () => {
+			const { ids } = await brandsOf(context.organizationId);
+			const x = await getAutomation(ids, data.id);
+			const row = await discardDraft(x.organization_id, x.id);
+			await logged(context, "automation.edited", row);
+			return automationView(row);
+		}),
+	);
+
+export const pauseAutomationFn = createServerFn({ method: "POST" })
+	.middleware([can("automations:activate")])
+	.validator(z.object({ id: z.string() }))
+	.handler(({ data, context }) =>
+		call(async () => {
+			const { ids } = await brandsOf(context.organizationId);
+			const x = await getAutomation(ids, data.id);
+			const row = await setAutomationStatus(x.organization_id, x.id, "paused");
+			await logged(context, "automation.paused", row);
+			return automationView(row);
+		}),
+	);
+
+/** What's wrong with it, with the changes not published yet (src/server/automation-check.ts). */
+export const checkAutomationFn = createServerFn({ method: "GET" })
+	.middleware([orgMiddleware])
+	.validator(z.object({ id: z.string() }))
+	.handler(({ data, context }) =>
+		call(async () => {
+			const { ids } = await brandsOf(context.organizationId);
+			return checkAutomation(await getAutomation(ids, data.id));
+		}),
+	);
+
+/** The last `days` days, today included; everything without them. */
+const lastDaysOf = (days: number | null | undefined) =>
+	days ? { from: lastDays(days)[0], to: today() } : {};
+
+/** Its numbers over other days than the page opened with. */
+export const automationStatsFn = createServerFn({ method: "GET" })
+	.middleware([orgMiddleware])
+	.validator(z.object({ id: z.string(), days: daysInput }))
+	.handler(({ data, context }) =>
+		call(async () => {
+			const { ids } = await brandsOf(context.organizationId);
+			return automationStats(await getAutomation(ids, data.id), lastDaysOf(data.days));
+		}),
+	);
+
+/** The people behind a number on the canvas. */
+export const automationPeopleFn = createServerFn({ method: "GET" })
+	.middleware([orgMiddleware])
+	.validator(
+		z.object({
+			id: z.string(),
+			step: z.string().nullish(),
+			of: z.enum(PEOPLE),
+			days: daysInput,
+			before: z.string().nullish(),
 		}),
 	)
 	.handler(({ data, context }) =>
 		call(async () => {
 			const { ids } = await brandsOf(context.organizationId);
 			const x = await getAutomation(ids, data.id);
-			const row = await updateAutomation(x.organization_id, x.id, data.fields);
-			return automationView(row);
+			return automationPeople(x, {
+				step: data.step,
+				of: data.of,
+				before: data.before,
+				...lastDaysOf(data.days),
+			});
+		}),
+	);
+
+/** One person's path through it. */
+export const automationRunFn = createServerFn({ method: "GET" })
+	.middleware([orgMiddleware])
+	.validator(z.object({ id: z.string(), run: z.string() }))
+	.handler(({ data, context }) =>
+		call(async () => {
+			const { ids } = await brandsOf(context.organizationId);
+			const { data: _data, ...path } = await runPath(
+				await getAutomation(ids, data.id),
+				data.run,
+			);
+			return path;
 		}),
 	);
 
@@ -197,6 +366,6 @@ export const simulateAutomationFn = createServerFn({ method: "POST" })
 	.handler(({ data, context }) =>
 		call(async () => {
 			const { ids } = await brandsOf(context.organizationId);
-			return simulateAutomation(ids, data.automation, data.email);
+			return simulateAutomation(ids, data.automation, data.email, Date.now(), true);
 		}),
 	);
