@@ -282,6 +282,7 @@ function Emails() {
 	const keyNames = new Map(page.keys.map((k) => [k.id, k.name]));
 	// Every brand: each row says whose it is.
 	const showOrg = page.brands.length > 0 && !search.brand;
+	const sentByFrom = showOrg ? "2xl:table-cell" : "xl:table-cell";
 	const go = (next: Partial<typeof search>) =>
 		navigate({ search: { ...search, after: undefined, ...next }, replace: true });
 	const now = Date.now();
@@ -581,16 +582,25 @@ function Emails() {
 							{/* On phones each row is the whole email, like a mail app's list: no columns to name. */}
 							<TableHeader className="max-sm:hidden">
 								<TableRow>
-									<TableHead className="md:w-[36%]">To</TableHead>
+									{/* With a Brand column, something else waits for a wider screen: the subject keeps its room. */}
+									<TableHead
+										className={
+											showOrg
+												? "md:w-[36%] xl:w-[30%] 2xl:w-[24%]"
+												: "md:w-[36%]"
+										}
+									>
+										To
+									</TableHead>
 									{showOrg && (
-										<TableHead className="hidden w-44 lg:table-cell">
+										<TableHead className="hidden w-44 xl:table-cell">
 											Brand
 										</TableHead>
 									)}
 									<TableHead className="hidden w-40 sm:table-cell">
 										Status
 									</TableHead>
-									<TableHead className="hidden w-44 xl:table-cell">
+									<TableHead className={cn("hidden w-44", sentByFrom)}>
 										Sent by
 									</TableHead>
 									<TableHead className="hidden md:table-cell">Subject</TableHead>
@@ -637,7 +647,7 @@ function Emails() {
 											</div>
 										</TableCell>
 										{showOrg && (
-											<TableCell className="hidden lg:table-cell">
+											<TableCell className="hidden xl:table-cell">
 												<span className="flex min-w-0 items-center gap-2">
 													<OrgAvatar
 														name={names.get(e.organization_id) ?? "?"}
@@ -654,7 +664,12 @@ function Emails() {
 										<TableCell className="hidden sm:table-cell">
 											<StatusBadge status={shownStatus(e)} />
 										</TableCell>
-										<TableCell className="hidden truncate text-muted-foreground xl:table-cell">
+										<TableCell
+											className={cn(
+												"hidden truncate text-muted-foreground",
+												sentByFrom,
+											)}
+										>
 											<Ph>{sentBy(e, keyNames)}</Ph>
 										</TableCell>
 										<TableCell className="hidden truncate text-muted-foreground md:table-cell">
