@@ -1,4 +1,4 @@
-import { listDurableObjectIds, runInDurableObject } from "cloudflare:test";
+import { listDurableObjectIds, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { vi } from "vitest";
 import type { SnsMessage } from "@/server/aws/sns";
@@ -58,11 +58,19 @@ export async function emptyQueue() {
 	const ns = (env as unknown as { DISPATCHER: DurableObjectNamespace<Dispatcher> }).DISPATCHER;
 	for (let idle = false; !idle; ) {
 		idle = true;
-		for (const id of await listDurableObjectIds(ns))
-			await runInDurableObject(ns.get(id), async (o: Dispatcher, state) => {
+		for (const id of await listDurableObjectIds(ns)) {
+			const helper = await runInDurableObject(ns.get(id), async (_, state) => {
+				if (await state.storage.get("me")) return true;
 				await state.storage.deleteAlarm();
+				return false;
+			});
+			// A helper woken but not started yet runs, finds nothing and says so: without its alarm,
+			// the Dispatcher would go on leaving the account to it.
+			if (helper) await runDurableObjectAlarm(ns.get(id));
+			await runInDurableObject(ns.get(id), async (o: Dispatcher) => {
 				if (!(await o.settle())) idle = false;
 			});
+		}
 		if (!idle) await new Promise((r) => setTimeout(r, 5));
 	}
 }
