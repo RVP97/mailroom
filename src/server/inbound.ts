@@ -461,6 +461,12 @@ export async function setDomainReceiving(
 			"moving_ses_account",
 			"This organization is moving to another SES account: change receiving once the move is done",
 		);
+	if (on && !d.in_ses)
+		throw new ApiError(
+			409,
+			"aws_not_set_up",
+			"Receiving goes through Amazon SES, and this domain isn't there: set up AWS first",
+		);
 	if (on) {
 		const own = !!(await ownAccount(organizationId));
 		const w = await placeFor(organizationId, { create: true });

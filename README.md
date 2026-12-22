@@ -306,36 +306,35 @@ An organization that should be fully apart can optionally use its own SES accoun
 
 You need a **Cloudflare account** (Workers Paid recommended, see
 [the free plan](#workers-paid-and-the-free-plan)), an **AWS account**, and a domain to send from.
-**R2** (R2 › Overview, once per account) is only needed for receiving, uploads and the archive. Plan on about 30 minutes, plus AWS's
-review of SES production access (usually within a day; you can do everything else meanwhile).
+Three steps, then Mailroom shows you what's left:
 
-The order: create the AWS side first (its keys are asked for when you deploy), deploy to
-Cloudflare, then sign in and finish in Mailroom's own pages.
+1. **AWS**: create a CloudFormation stack from [`aws/mailroom.json`](aws/mailroom.json). It makes
+   the access key Mailroom sends with.
+2. **Cloudflare**: click **Deploy to Cloudflare** and paste the key.
+3. **Mailroom**: sign in and follow **Get to your first email** on Overview.
 
-**What's automatic and what isn't.** The Deploy button only does the Cloudflare part:
+It's about five minutes of your time, plus two waits you don't control: your DNS host publishing
+the domain's records (usually minutes), and AWS's review of SES production access (usually within
+a day). Until AWS says yes, SES only sends to addresses and domains verified in it, so your first
+email can go to an address on your own domain.
+
+**With Resend or Postmark instead of AWS**, skip step 1 and leave the two AWS keys empty (type
+`none` if the form wants something). On Overview choose **Use Resend or Postmark** and paste your
+API key: the AWS steps go away, and a domain needs one TXT record here plus the provider's own.
+Receiving and SMTP need Amazon SES, which you can add later.
 
 | | Who does it |
 | --- | --- |
-| Copy the repo to your GitHub/GitLab, build it, deploy it, redeploy on every push (Workers Builds) | The button |
-| Create the D1 database (and apply its migrations) and the KV namespace `OAUTH_KV` | The button |
-| Create and bind the R2 bucket `mailroom-inbound`, if R2 is enabled on the account | Every deploy ([`scripts/r2-binding.mjs`](scripts/r2-binding.mjs)) |
-| The Durable Objects, the cron trigger and the rate limits | The button (they come with the Worker) |
-| Create the IAM user and its access key, and request SES production access | You, in AWS ([step 1](#1-amazon-ses)) |
-| The SNS topic for events, each organization's SES tenant and configuration set, domain identities, receipt rules | Mailroom, when you click **Set up events**, **Set up sending**, **Add domain** ([step 3](#3-first-sign-in)) |
-| The DNS records for each domain (DKIM, MAIL FROM, DMARC, MX for receiving) | You, at your DNS host. Mailroom lists them, checks them, and adds them in one click only where the host supports Domain Connect |
-| Leave the SES sandbox | AWS, after your request. Until then you can only send to addresses verified in SES |
+| The IAM user, its policy and its access key | The CloudFormation stack ([step 1](#1-amazon-ses)) |
+| Copy the repo, build it, deploy it, redeploy on every push; the D1 database and its migrations, the KV namespace, the Durable Objects, the cron trigger | The Deploy button ([step 2](#2-cloudflare)) |
+| The R2 bucket `mailroom-inbound`, if R2 is enabled on the account | Every deploy ([`scripts/r2-binding.mjs`](scripts/r2-binding.mjs)) |
+| The SNS topic for events, each organization's SES tenant and configuration set, domain identities, receipt rules | Mailroom, one click each ([step 3](#3-first-sign-in)) |
+| Asking AWS for production access | You. The checklist opens the page and has the text to paste |
+| Each domain's DNS records | You, at your DNS host. Mailroom lists and checks them, and adds them in one click where the host supports Domain Connect |
 
-**Just sending.** If you only want the email API (a self-hosted Resend), skip everything else.
-The inbox, chat, newsletters, status pages and the rest need no setup: they stay empty until
-someone uses them. What you need:
-
-| Step | Keep or skip |
-| --- | --- |
-| [1. Amazon SES](#1-amazon-ses): production access, IAM user, access key | Keep. The policy only needs the `MailroomSes` and `MailroomEvents` statements; skip `MailroomInbound`, the `MailroomSmtp…` ones, `MailroomCosts` and step 5 |
-| [2. Cloudflare](#2-cloudflare) | Keep. R2 is optional (below) |
-| [3. First sign-in](#3-first-sign-in): **Set up events**, **Set up sending**, **Add domain**, **API keys** | Keep all four. **Set up events** is what turns *sent* into *delivered* or *bounced* and suppresses bad addresses, so SES doesn't pause your account over repeated bounces |
-| `SYSTEM_FROM` (step 3.6) | Optional. Without it, sign-in codes are in the Worker's logs; add a passkey once and you won't need them |
-| [Optional extras](#optional-extras), [Receiving](#receiving), `INBOUND_DOMAIN` | Skip |
+**Just sending.** If you only want the email API (a self-hosted Resend), that's all of it. The
+inbox, chat, newsletters, status pages and the rest need no setup: they stay empty until someone
+uses them.
 
 **Without R2.** The R2 bucket holds received emails, uploaded images and files, and the
 long-term archive. Without it those stay off, with a message where you'd turn them on, and
@@ -346,108 +345,122 @@ enable R2 (R2 › Overview) and deploy again. To decide yourself instead, set `r
 
 ### 1. Amazon SES
 
-1. **Pick a region** for SES (say `us-east-1` or `eu-west-1`) and stay in it in the AWS console.
-   Every domain, tenant and event lives in that region.
-2. **Request production access**: SES console › **Account dashboard** › **Request production
-   access**. Until AWS grants it, the account is in the sandbox and can only send to addresses
-   you've verified. Describe what you send (transactional and opt-in marketing), how people sign
-   up and how you handle bounces and complaints (Mailroom suppresses them automatically).
-3. **Create the IAM user** Mailroom acts as: IAM › Users › **Create user**, named `mailroom`, no
-   console access. Attach this inline policy (IAM › the user › **Add permissions › Create inline
-   policy › JSON**). Mailroom's **AWS account** page shows the same policy, kept in
-   [`src/lib/iam-policy.ts`](src/lib/iam-policy.ts).
+1. Download [`aws/mailroom.json`](aws/mailroom.json) (Mailroom's **AWS account** page has it too).
+2. In the AWS console, pick the region to send from, such as `us-east-1`. Every domain and event
+   lives in that region.
+3. **CloudFormation › Create stack › With new resources › Upload a template file**, choose the
+   file, name the stack `mailroom`, tick the box about IAM resources with custom names, and create
+   it. It takes a minute or two.
+4. The stack's **Outputs** have what step 2 asks for: the region, the access key ID, and a link to
+   the secret access key in Secrets Manager (**Retrieve secret value**).
+5. Once Cloudflare has the secret, delete it in Secrets Manager. Mailroom doesn't read it there,
+   and AWS charges $0.40 a month for it.
+6. Optional: turn on SES's **account-level suppression list** for bounces and complaints (SES
+   console › Configuration › Suppression list) as a second safety net.
 
-   <details><summary>The IAM policy</summary>
+**Why the secret isn't in the outputs.** Stack outputs are plain text for anyone who can see the
+stack, are kept for as long as it exists, and end up in terminals and build logs. Secrets Manager
+encrypts it, needs its own permission to read it, and records each read in CloudTrail. The
+`SecretAccessKeyCommand` output passes it from there to Cloudflare without showing it.
 
-   ```json
-   {
-     "Version": "2012-10-17",
-     "Statement": [
-       {
-         "Sid": "MailroomSes",
-         "Effect": "Allow",
-         "Action": [
-           "ses:SendEmail", "ses:SendRawEmail", "ses:GetAccount",
-           "ses:CreateEmailIdentity", "ses:GetEmailIdentity", "ses:DeleteEmailIdentity",
-           "ses:PutEmailIdentityMailFromAttributes",
-           "ses:CreateConfigurationSet", "ses:CreateConfigurationSetEventDestination",
-           "ses:UpdateConfigurationSetEventDestination", "ses:TagResource",
-           "ses:CreateTenant", "ses:GetTenant", "ses:CreateTenantResourceAssociation",
-           "ses:DeleteTenantResourceAssociation",
-           "ses:GetReputationEntity", "ses:DeleteSuppressedDestination",
-           "ses:DescribeActiveReceiptRuleSet", "ses:CreateReceiptRuleSet",
-           "ses:SetActiveReceiptRuleSet", "ses:CreateReceiptRule", "ses:DeleteReceiptRule"
-         ],
-         "Resource": "*"
-       },
-       {
-         "Sid": "MailroomInbound",
-         "Effect": "Allow",
-         "Action": [
-           "s3:CreateBucket", "s3:PutBucketPolicy", "s3:PutLifecycleConfiguration",
-           "s3:GetObject", "s3:DeleteObject"
-         ],
-         "Resource": ["arn:aws:s3:::mailroom-inbound-*", "arn:aws:s3:::mailroom-inbound-*/*"]
-       },
-       {
-         "Sid": "MailroomSmtpUsers",
-         "Effect": "Allow",
-         "Action": ["iam:CreateUser", "iam:PutUserPolicy"],
-         "Resource": "arn:aws:iam::*:user/mailroom-smtp/*",
-         "Condition": {
-           "ArnLike": { "iam:PermissionsBoundary": "arn:aws:iam::*:policy/mailroom-smtp-boundary" }
-         }
-       },
-       {
-         "Sid": "MailroomSmtpKeys",
-         "Effect": "Allow",
-         "Action": [
-           "iam:CreateAccessKey", "iam:DeleteAccessKey", "iam:ListAccessKeys",
-           "iam:DeleteUserPolicy", "iam:DeleteUser"
-         ],
-         "Resource": "arn:aws:iam::*:user/mailroom-smtp/*"
-       },
-       {
-         "Sid": "MailroomEvents",
-         "Effect": "Allow",
-         "Action": ["sns:CreateTopic", "sns:Subscribe", "sns:GetTopicAttributes", "sns:SetTopicAttributes"],
-         "Resource": "arn:aws:sns:*:*:mailroom-ses-events"
-       },
-       {
-         "Sid": "MailroomCosts",
-         "Effect": "Allow",
-         "Action": ["ce:GetCostAndUsage", "ce:GetCostForecast"],
-         "Resource": "*"
-       }
-     ]
-   }
-   ```
+**A Launch stack link.** CloudFormation only opens a template by link when the file is in Amazon
+S3, so this repo can't offer one by itself. If you run Mailroom for others: put
+`aws/mailroom.json` in an S3 bucket of yours where anyone can read it (it holds no secrets), and
+set its address as `TEMPLATE_S3_URL` in [`src/lib/aws-template.ts`](src/lib/aws-template.ts).
+The **AWS account** page then shows **Launch stack** instead of the upload steps. Upload the file
+again whenever it changes.
 
-   </details>
+**When the policy changes** in a new version: CloudFormation › the stack › **Update › Replace
+existing template**, with the new file. The access key stays the same.
 
-   What each part is for: `MailroomSes` sends and manages domains, tenants and receipt rules;
-   `MailroomInbound` is the S3 drop box for [receiving](#receiving) (skip it if you won't
-   receive); the two `MailroomSmtp…` statements let Mailroom make [SMTP](#smtp) credentials,
-   each a user that can only send; `MailroomEvents` creates the SNS topic SES reports events
-   to; `MailroomCosts` shows what the account costs (optional).
-4. **Create an access key** for the user: the user › **Security credentials › Create access
-   key** › "Application running outside AWS". Keep the key ID and secret for the deploy.
-5. **SMTP only** (optional, once, with the AWS CLI signed in to the account):
-   `scripts/update-iam.sh` creates `mailroom-smtp-boundary`, the send-only permissions boundary
-   every SMTP user gets, and re-puts the policy above.
-6. Turn on SES's **account-level suppression list** for bounces and complaints (SES console ›
-   Configuration › Suppression list) as a second safety net.
+<details><summary>The IAM policy, and doing it by hand</summary>
 
-The rest of SES (the SNS topic for events, each organization's tenant and configuration set,
-domain identities and DKIM, receipt rules) is set up from Mailroom's pages in
-[step 3](#3-first-sign-in), not by hand.
+The template gives the user this inline policy and nothing more. It's kept in
+[`src/lib/iam-policy.ts`](src/lib/iam-policy.ts); after changing it, run
+`node scripts/aws-template.mjs` to write the template again.
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "MailroomSes",
+      "Effect": "Allow",
+      "Action": [
+        "ses:SendEmail", "ses:SendRawEmail", "ses:GetAccount",
+        "ses:CreateEmailIdentity", "ses:GetEmailIdentity", "ses:DeleteEmailIdentity",
+        "ses:PutEmailIdentityMailFromAttributes",
+        "ses:CreateConfigurationSet", "ses:CreateConfigurationSetEventDestination",
+        "ses:UpdateConfigurationSetEventDestination", "ses:TagResource",
+        "ses:CreateTenant", "ses:GetTenant", "ses:CreateTenantResourceAssociation",
+        "ses:DeleteTenantResourceAssociation",
+        "ses:GetReputationEntity", "ses:DeleteSuppressedDestination",
+        "ses:DescribeActiveReceiptRuleSet", "ses:CreateReceiptRuleSet",
+        "ses:SetActiveReceiptRuleSet", "ses:CreateReceiptRule", "ses:DeleteReceiptRule"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "MailroomInbound",
+      "Effect": "Allow",
+      "Action": [
+        "s3:CreateBucket", "s3:PutBucketPolicy", "s3:PutLifecycleConfiguration",
+        "s3:GetObject", "s3:DeleteObject"
+      ],
+      "Resource": ["arn:aws:s3:::mailroom-inbound-*", "arn:aws:s3:::mailroom-inbound-*/*"]
+    },
+    {
+      "Sid": "MailroomSmtpUsers",
+      "Effect": "Allow",
+      "Action": ["iam:CreateUser", "iam:PutUserPolicy"],
+      "Resource": "arn:aws:iam::*:user/mailroom-smtp/*",
+      "Condition": {
+        "ArnLike": { "iam:PermissionsBoundary": "arn:aws:iam::*:policy/mailroom-smtp-boundary" }
+      }
+    },
+    {
+      "Sid": "MailroomSmtpKeys",
+      "Effect": "Allow",
+      "Action": [
+        "iam:CreateAccessKey", "iam:DeleteAccessKey", "iam:ListAccessKeys",
+        "iam:DeleteUserPolicy", "iam:DeleteUser"
+      ],
+      "Resource": "arn:aws:iam::*:user/mailroom-smtp/*"
+    },
+    {
+      "Sid": "MailroomEvents",
+      "Effect": "Allow",
+      "Action": ["sns:CreateTopic", "sns:Subscribe", "sns:GetTopicAttributes", "sns:SetTopicAttributes"],
+      "Resource": "arn:aws:sns:*:*:mailroom-ses-events"
+    },
+    {
+      "Sid": "MailroomCosts",
+      "Effect": "Allow",
+      "Action": ["ce:GetCostAndUsage", "ce:GetCostForecast"],
+      "Resource": "*"
+    }
+  ]
+}
+```
+
+What each part is for: `MailroomSes` sends and manages domains, tenants and receipt rules;
+`MailroomInbound` is the S3 drop box for [receiving](#receiving) (skip it if you won't receive);
+the two `MailroomSmtp…` statements let Mailroom make [SMTP](#smtp) credentials, each a user that
+can only send; `MailroomEvents` creates the SNS topic SES reports events to; `MailroomCosts` shows
+what the account costs (optional).
+
+By hand: IAM › Users › **Create user**, named `mailroom`, no console access; **Add permissions ›
+Create inline policy › JSON** with the policy above; then **Security credentials › Create access
+key** › "Application running outside AWS". For SMTP credentials, also run `scripts/update-iam.sh`
+once with the AWS CLI signed in to the account: it makes `mailroom-smtp-boundary`, the most an
+SMTP user can do. If a stack comes later in the same account, choose **Already there** for that
+policy.
+
+</details>
 
 ### 2. Cloudflare
 
-**With the button** (the quickest): click **Deploy to Cloudflare** at the top. Cloudflare copies
-this repo into your GitHub or GitLab account, creates the D1 database and KV namespace (and the R2
-bucket, if R2 is enabled), and builds and deploys it with Workers Builds, so every push to your copy deploys again. In the
-form:
+**With the button** (the quickest): click **Deploy to Cloudflare** at the top. In the form:
 
 - **Worker name**: `mailroom` is fine; it decides the address,
   `https://<Worker name>.<your subdomain>.workers.dev` (your subdomain is shown under
@@ -455,11 +468,12 @@ form:
 - **`BETTER_AUTH_URL`**: that address, or your own domain if you'll add one. The deploy stops
   while it's still `https://mailroom.example.com`.
 - **`ADMIN_EMAILS`**: your email address. Only these addresses, and people they invite, can sign in.
-- **`AWS_REGION`** and **`MAX_SEND_RATE`**: your SES region and its send rate (SES console ›
-  Account dashboard; 1 in the sandbox, usually 14 after production access).
-- **Secrets**: `BETTER_AUTH_SECRET` (`openssl rand -base64 32`; keep it, changing it signs
-  everyone out and makes stored keys unreadable), and the IAM user's `AWS_ACCESS_KEY_ID` and
-  `AWS_SECRET_ACCESS_KEY`.
+- **`AWS_REGION`**, **`AWS_ACCESS_KEY_ID`** and **`AWS_SECRET_ACCESS_KEY`**: from the stack's
+  outputs.
+- **`MAX_SEND_RATE`**: 1 while SES is in the sandbox. The **AWS account** page shows your rate
+  after production access (usually 14).
+- **`BETTER_AUTH_SECRET`**: `openssl rand -base64 32`. Keep it: changing it signs everyone out and
+  makes stored keys unreadable.
 
 **From a terminal** (Node 20+ or Bun):
 
@@ -497,20 +511,26 @@ replaced.
 
 ### 3. First sign-in
 
-1. Open your address and sign in with an `ADMIN_EMAILS` address. Until `SYSTEM_FROM` is set
-   (below), the sign-in code isn't emailed: find it in the Worker's logs (**Workers & Pages ›
-   mailroom › Logs**, or `bunx wrangler tail`). Add a passkey or password in **Account** so you
-   don't need codes again.
-2. **AWS account** page › **Set up events**: creates the SNS topic `mailroom-ses-events` and
-   subscribes `https://<your address>/webhooks/ses` to it (confirmed automatically). From then on
-   every delivery, bounce, complaint, open and click reaches Mailroom.
-3. **Create an organization** (one per business), then **Settings › Set up sending**: its SES
-   tenant and configuration set.
-4. **Domains › Add domain**, ideally a subdomain such as `mail.example.com`. Add the DNS records
-   it lists (three DKIM CNAMEs, a bounce MAIL FROM MX and TXT, and DMARC); where the DNS host
-   supports it, **Connect** adds them in one click. SES verifies within minutes.
-5. **API keys › Create**, and [send your first email](#sending).
-6. **Mailroom's own emails** (sign-in codes, invitations, alerts) go through Cloudflare's Email
+1. Open your address and sign in with an `ADMIN_EMAILS` address. Nothing can email your code yet,
+   so it's in the Worker's logs, as the page says: **Workers & Pages › mailroom › Logs**, or
+   `bunx wrangler tail`. Add a passkey or password in **Account** so you don't need codes again.
+2. Create an organization (one per business). Overview opens on **Get to your first email**: each
+   step's real state, what AWS or the mail server answered when one fails, and the button that
+   moves it on.
+
+   | Step | What happens |
+   | --- | --- |
+   | **Connect AWS**, **Check the SES region** | Mailroom asks SES with your keys. A refused key says which part is wrong |
+   | **Leave the SES sandbox** | Opens AWS's request form, with text to paste. The next steps don't wait for it |
+   | **Set up events** | One click: an SNS topic that tells Mailroom about every delivery, bounce, complaint, open and click |
+   | **Set up sending** | One click: the organization's own SES tenant and configuration set |
+   | **Verify a domain** | Add one, ideally a subdomain such as `mail.example.com`, and the DNS records it lists |
+   | **Send your first email** | One click sends a test to your own address |
+
+   The list goes away once an email is delivered. Assistants read the same list with the MCP's
+   `setup_status`.
+3. **API keys › Create**, and [send from your app](#sending).
+4. **Mailroom's own emails** (sign-in codes, invitations, alerts) go through Cloudflare's Email
    Sending, so they never depend on SES or an organization's tenant: onboard a domain in the same
    Cloudflare account (**Compute › Email Service › Email Sending › Onboard Domain**, for example
    `mail.example.com`) and set `SYSTEM_FROM` to an address on it. `SYSTEM_FROM_SES`, an address
@@ -526,24 +546,20 @@ under it: what to charge each business you host.
 
 ### 4. Smoke test
 
-Five minutes that prove each part works. SES's mailbox simulator addresses work even in the
-sandbox, and they don't count against your bounce rate.
+The checklist's test email proves sending and events. These prove the rest: SES's mailbox
+simulator addresses work even in the sandbox, and don't count against your bounce rate.
 
-1. **Send.** With your API key, send to your own inbox:
+1. **The API.** With your API key:
    ```sh
    curl https://<your url>/api/emails \
      -H "Authorization: Bearer mr_..." -H "Content-Type: application/json" \
-     -d '{"from":"test@mail.example.com","to":"you@example.com","subject":"Smoke test","text":"Hello"}'
+     -d '{"from":"test@mail.example.com","to":"bounce@simulator.amazonses.com","subject":"Smoke test","text":"Hello"}'
    ```
-   **Emails** shows it as *sent*, then *delivered* within seconds. If it stays *sent*, events
-   aren't arriving: run **AWS account › Set up events** again.
-2. **Delivered.** The same request to `success@simulator.amazonses.com` ends *delivered*.
-3. **Bounce.** To `bounce@simulator.amazonses.com`: it ends *bounced*, with SES's reason on the
-   email's page, and the address appears in **Suppressions** (a second send to it is left out,
-   not sent).
-4. **Complaint.** To `complaint@simulator.amazonses.com`: *delivered*, then *complained*, and
+   **Emails** shows it as *sent*, then *bounced* within seconds, with SES's reason on its page, and
+   the address appears in **Suppressions** (a second send to it is left out, not sent).
+2. **Complaint.** To `complaint@simulator.amazonses.com`: *delivered*, then *complained*, and
    suppressed too.
-5. **Receive** (if you set up [receiving](#receiving)). Email the brand's Mailroom address, shown
+3. **Receive** (if you set up [receiving](#receiving)). Email the brand's Mailroom address, shown
    on **Received**. It appears there within a minute, and your webhooks get `email.received`.
 
 ### When something goes wrong
@@ -552,11 +568,11 @@ sandbox, and they don't count against your bounce rate.
 | --- | --- | --- |
 | The API answers `403 invalid_from_address`: *"The mail.example.com domain is not verified yet."* | **Domains ›** the domain: each DNS record shows found or missing, and **Verify** checks again | A DKIM CNAME or the MAIL FROM MX/TXT isn't published yet, or was added under the wrong name (some DNS hosts append the domain themselves). A domain SES already had also needs its **Ownership** TXT record. |
 | `403 invalid_from_address`: *"… is not added to this brand"* | **Domains** | The From address's domain belongs to another brand, or wasn't added. |
-| An email ends *failed* | The email's page: SES's error, word for word | In the sandbox, *"Email address is not verified"* means the recipient isn't verified in SES. Request production access ([step 1](#1-amazon-ses)). |
+| An email ends *failed* | The email's page: SES's error, word for word | In the sandbox, *"Email address is not verified"* means the recipient isn't verified in SES. Request production access ([step 3](#3-first-sign-in)). |
 | An email ends *bounced* or *soft bounced* | The email's page explains the bounce in plain words (with the receiving provider's message); **Recipients** shows that address's whole history | *Bounced* is permanent (no such mailbox), and the address is suppressed. *Soft bounced* is the server giving up for now (full, down); the address isn't suppressed. |
 | A brand's sending is paused | **Overview** shows its bounce and complaint rates against SES's lines; **Admin › Sending limits** shows which limit was hit | A list with bad addresses. Clean it, then resume from the brand's page. |
-| Emails stay *sent*, never *delivered* | **AWS account**: the events topic and its subscription | **Set up events** wasn't run, or `BETTER_AUTH_URL` doesn't match the address the Worker is really on. |
-| Sign-in codes never arrive | **Workers & Pages › mailroom › Logs** (the code is printed there) | `SYSTEM_FROM` isn't set yet, or its domain isn't onboarded in Cloudflare Email Sending. |
+| Emails stay *sent*, never *delivered* | **AWS account › Setup** | **Set up events** wasn't run, or `BETTER_AUTH_URL` doesn't match the address the Worker is really on. |
+| Sign-in codes never arrive | **Workers & Pages › mailroom › Logs** | With no `SYSTEM_FROM`, the code is printed there and the sign-in page says so. With one, the logs say why it couldn't send: usually its domain isn't onboarded in Cloudflare Email Sending. |
 
 Every API request (body and answer, with secrets redacted) is in **Logs**, and every email's
 SES events are on its page.

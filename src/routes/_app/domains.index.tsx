@@ -112,8 +112,8 @@ function Domains() {
 				title="Domains"
 				description={
 					several
-						? "The domains your brands send from, receive at, or both. Each needs its DNS records before SES verifies it."
-						: "The domains this organization sends from, receives at, or both. Each needs its DNS records before SES verifies it."
+						? "The domains your brands send from, receive at, or both. Each needs its DNS records before it's verified."
+						: "The domains this organization sends from, receives at, or both. Each needs its DNS records before it's verified."
 				}
 				actions={
 					<>

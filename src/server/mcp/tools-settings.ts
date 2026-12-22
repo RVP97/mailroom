@@ -4,6 +4,7 @@ import { findBimi } from "../../lib/bimi";
 import { explainBounce } from "../../lib/bounces";
 import { findDmarc, txtRecords } from "../../lib/dmarc";
 import { maskDigits } from "../../lib/roles";
+import type { SetupAction } from "../../lib/setup";
 import { archiveBucket, archiveLink, listArchive } from "../archive";
 import { brandIds, brandIn, brandNames, getBrand, removeBrand, viewScope } from "../brands";
 import { db, schema } from "../db";
@@ -302,6 +303,13 @@ const WORKFLOW_TOOLS: Tool[] = [
 			});
 		},
 	},
+];
+
+const AWS_USER_STEPS = [
+	"Download aws/mailroom.json from the Mailroom repo (or the dashboard's AWS account page).",
+	"In the AWS console, in the region to send from: CloudFormation › Create stack › Upload a template file.",
+	"The stack's Outputs have AWS_REGION, AWS_ACCESS_KEY_ID and a link to the secret in Secrets Manager.",
+	"Set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY as the Worker's secrets, and AWS_REGION as its variable. Never paste the secret in a chat.",
 ];
 
 const adminOnly = (ctx: McpContext) => {
@@ -1071,6 +1079,54 @@ export const SETTINGS_TOOLS: Tool[] = [
 		},
 	},
 	{
+		name: "setup_status",
+		title: "Setup checklist",
+		description:
+			"What's left before an organization's first delivered email (the checklist on Overview): AWS keys, SES region, SES sandbox and production access, delivery events, sending setup, a verified domain and the first email; or, through Resend or Postmark, its key and webhook instead of the AWS steps. Each item has its state (done, todo, waiting, failed, blocked by an earlier one), what to do, AWS's or the mail server's own error, and the tool or page that moves it on. next is the one to do now. aws_user says how to make Mailroom's IAM user.",
+		input: { organization },
+		readOnly: true,
+		openWorld: true,
+		run: async (a, ctx) => {
+			const org = orgAt(ctx, a.organization);
+			const { setupStatus } = await import("../setup-status");
+			const s = await setupStatus(org.id, {
+				isAdmin: ctx.isAdmin,
+				can: (p) => org.access.can(p),
+			});
+			const how = (action: SetupAction | null) => {
+				if (!action) return null;
+				if (action.kind === "url") return { label: action.label, url: action.url };
+				if (action.kind === "page") {
+					const query = action.search ? `?${new URLSearchParams(action.search)}` : "";
+					const hash = action.hash ? `#${action.hash}` : "";
+					return {
+						label: action.label,
+						url: dashboardUrl(org, `${action.to}${query}${hash}`),
+					};
+				}
+				if (action.kind === "test")
+					return { label: action.label, tool: "send_email", from: action.from };
+				return action.run === "events"
+					? { label: action.label, tool: "aws_account", input: { action: "set_up" } }
+					: { label: action.label, tool: "set_up_sending" };
+			};
+			const keys = s.items.find((i) => i.key === "keys");
+			return {
+				...s,
+				items: s.items.map((i) => ({ ...i, action: how(i.action) })),
+				...(ctx.isAdmin && keys && keys.state !== "done"
+					? { aws_user: AWS_USER_STEPS }
+					: {}),
+				...(s.can_skip_aws
+					? {
+							skip_aws:
+								"Already have a Resend or Postmark account? Paste its API key in the checklist on Overview (never here) and none of the AWS steps are needed.",
+						}
+					: {}),
+			};
+		},
+	},
+	{
 		name: "aws_account",
 		title: "The deployment's AWS account",
 		description:
@@ -1082,7 +1138,14 @@ export const SETTINGS_TOOLS: Tool[] = [
 			adminOnly(ctx);
 			if (a.action === "set_up") {
 				const { setUpAccount } = await import("../provision");
-				return setUpAccount();
+				try {
+					return await setUpAccount();
+				} catch (error) {
+					if (error instanceof ApiError) throw error;
+					const { awsProblem } = await import("../setup-status");
+					console.error("aws: account not set up", error);
+					throw new ApiError(502, "aws_error", awsProblem(error));
+				}
 			}
 			const { awsCosts } = await import("../costs");
 			const costs = await awsCosts({ force: true });

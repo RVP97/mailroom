@@ -24,6 +24,9 @@ export function sentryOptions(env: Env): CloudflareOptions | undefined {
 		},
 		tracesSampleRate: 0,
 		integrations: [captureConsoleIntegration({ levels: ["error"] })],
+		// Emails printed for want of a sender (system-email.ts) hold sign-in codes: they stay in
+		// Cloudflare's logs, never beside an error in Sentry.
+		beforeBreadcrumb: (b) => (isPrintedEmail(b.message) ? null : b),
 		beforeSend(event, hint) {
 			const error = hint.originalException;
 			// Answers, not bugs: a refusal (signed out, no access) or an API error the caller gets.
@@ -33,6 +36,9 @@ export function sentryOptions(env: Env): CloudflareOptions | undefined {
 		},
 	};
 }
+
+/** The log line of an email printed because nothing could send it (system-email.ts). */
+export const isPrintedEmail = (line: string | undefined) => !!line?.startsWith("[email to ");
 
 /** Reports an error from a place that answers it itself (a server function's failure). */
 export async function reportError(error: unknown) {

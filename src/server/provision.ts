@@ -196,6 +196,15 @@ export async function setUpOrganization(organizationId: string, o: { in?: SesTar
 		.where(eq(schema.organization.id, organizationId))
 		.get();
 	if (!org) throw new ApiError(404, "not_found", "Brand not found");
+	if (!o.in && (await skipsSes(organizationId))) {
+		const row = { status: "ready", last_error: null, updated_at: iso() };
+		await db
+			.insert(schema.orgSending)
+			.values({ organization_id: organizationId, ...row })
+			.onConflictDoUpdate({ target: schema.orgSending.organization_id, set: row });
+		forgetOrg(organizationId);
+		return;
+	}
 	const target = o.in ?? (await sesTarget(organizationId));
 	const topicArn = target.topicArn;
 	if (!topicArn)
@@ -255,6 +264,58 @@ export async function setUpOrganization(organizationId: string, o: { in?: SesTar
 	} finally {
 		forgetOrg(organizationId);
 	}
+	await bringDomainsToSes(organizationId);
+}
+
+// ── Without SES (Resend or Postmark, no AWS set up) ──
+
+/**
+ * Whether a brand's setup skips AWS: it sends through Resend or Postmark (transports.ts), and
+ * there's no SES account to set it up in (no keys, or no events topic yet). It then needs no
+ * tenant, and its domains only the _mailroom TXT record that proves they're its own; the
+ * provider checks its own DNS records.
+ */
+export async function skipsSes(brandId: string) {
+	const { externalTransport } = await import("./transports");
+	if (!(await externalTransport(brandId))) return false;
+	if (await ownAccount(brandId)) return false;
+	return !awsConfigured() || !(await getSetting("sns_topic_arn"));
+}
+
+/**
+ * After a brand's transport changes (transports.ts): setup that skips AWS needs nothing but the
+ * key, so it's done at once. Back on SES, what was never made there has to be: the brand asks
+ * for "Set up sending" again and its domains wait until SES verifies them.
+ */
+export async function transportChanged(brandId: string, external: boolean) {
+	const sending = await sendingOf(brandId);
+	if (external) {
+		if (sending?.status !== "ready" && (await skipsSes(brandId)))
+			await setUpOrganization(brandId);
+		return;
+	}
+	if (sending?.status === "ready" && !sending.tenant_name)
+		await db
+			.update(schema.orgSending)
+			.set({ status: "not_set_up", updated_at: iso() })
+			.where(eq(schema.orgSending.organization_id, brandId));
+	await db
+		.update(schema.domains)
+		.set({ status: "pending" })
+		.where(and(eq(schema.domains.organization_id, brandId), eq(schema.domains.in_ses, false)));
+	forgetOrg(brandId);
+}
+
+/** Once a brand sends through SES: its domains added without it get their identities there. */
+async function bringDomainsToSes(brandId: string) {
+	const rows = await db
+		.select({ id: schema.domains.id, name: schema.domains.name })
+		.from(schema.domains)
+		.where(and(eq(schema.domains.organization_id, brandId), eq(schema.domains.in_ses, false)));
+	for (const d of rows)
+		await verifyDomain(brandId, d.id).catch((error) =>
+			console.error("provision: domain not added to SES", d.name, error),
+		);
 }
 
 /** The tenant a domain of this purpose sends through. */
@@ -296,10 +357,12 @@ async function retenant(brandId: string, name: string, from: string | null, to: 
 
 /** In SES, a domain moving from one brand to another (removeBrand moves the rows). */
 export async function moveDomainTenant(
-	d: Pick<typeof schema.domains.$inferSelect, "name" | "purpose">,
+	d: Pick<typeof schema.domains.$inferSelect, "name" | "purpose" | "in_ses">,
 	fromBrand: string,
 	toBrand: string,
 ) {
+	// Never in SES: nothing to move there (the daily check adds it if its new brand uses SES).
+	if (!d.in_ses) return;
 	const [from, to] = await Promise.all([sendingOf(fromBrand), sendingOf(toBrand)]);
 	// An identity lives in one SES account: it can't move to a brand that sends from another.
 	const [fromOwn, toOwn] = await Promise.all([ownAccount(fromBrand), ownAccount(toBrand)]);
@@ -341,7 +404,7 @@ export async function setDomainPurpose(
 		await setUpOrganization(brandId);
 		sending = await sendingOf(brandId);
 	}
-	if (sending)
+	if (sending && d.in_ses)
 		await retenant(brandId, d.name, tenantFor(sending, d.purpose), tenantFor(sending, purpose));
 	await db.update(schema.domains).set({ purpose }).where(eq(schema.domains.id, id));
 	forgetOrg(brandId);
@@ -543,6 +606,7 @@ export function dnsRecords(
 		organization_id?: string;
 		ses_owned?: boolean;
 		owner_proven?: boolean;
+		in_ses?: boolean;
 	},
 ): DnsRecord[] {
 	const records: DnsRecord[] = d.dkim_tokens.map((t) => ({
@@ -560,7 +624,10 @@ export function dnsRecords(
 			name: ownershipHost(d.name),
 			value: `"${ownershipValue(d.organization_id)}"`,
 			status: "PENDING",
-			note: "SES already had this domain, so Mailroom asks for proof that it's yours",
+			note:
+				d.in_ses === false
+					? "Proves to Mailroom that the domain is yours"
+					: "SES already had this domain, so Mailroom asks for proof that it's yours",
 		});
 	// Moving to another SES account: its DKIM records there too (both sets can stay).
 	for (const t of d.move_dkim_tokens ?? [])
@@ -667,6 +734,64 @@ export const inboundMx = (r: string) => `inbound-smtp.${r}.amazonaws.com`;
  * DNS record never has to. */
 export const bimiLogoUrl = (d: { name: string }) => `${baseUrl()}/bimi/${d.name}.svg`;
 
+/** A domain's identity in SES, in its brand's tenant (one SES already had is kept as it is). */
+async function createInSes(
+	target: SesTarget,
+	sending: typeof schema.orgSending.$inferSelect,
+	d: { name: string; purpose: string; sends: boolean },
+) {
+	const { name, purpose, sends } = d;
+	const a = target.aws;
+	let tokens: string[] = [];
+	let owned = true;
+	let mailFrom: string | null = sends ? `bounce.${name}` : null;
+	try {
+		const created = await createIdentity(
+			a,
+			name,
+			(purpose === "marketing"
+				? sending.marketing_configuration_set
+				: sending.configuration_set) ?? undefined,
+		);
+		tokens = created.DkimAttributes?.Tokens ?? [];
+	} catch (error) {
+		if (!exists(error))
+			throw new ApiError(
+				502,
+				"aws_error",
+				error instanceof Error ? error.message : String(error),
+			);
+		owned = false;
+		const identity = await getIdentity(a, name);
+		tokens = identity.DkimAttributes?.Tokens ?? [];
+		mailFrom = identity.MailFromAttributes?.MailFromDomain || mailFrom;
+	}
+	// An existing identity's MAIL FROM is another app's DNS: only set one where there is none.
+	if (mailFrom && mailFrom === `bounce.${name}`)
+		try {
+			await putMailFrom(a, name, mailFrom);
+		} catch (error) {
+			console.error("provision: MAIL FROM not set", error);
+		}
+	const tenant = tenantFor(sending, purpose);
+	if (tenant)
+		try {
+			await associateWithTenant(
+				a,
+				tenant,
+				arn(target.region, await target.account(), "identity", name),
+			);
+		} catch (error) {
+			if (!exists(error))
+				throw new ApiError(
+					502,
+					"aws_error",
+					error instanceof Error ? error.message : String(error),
+				);
+		}
+	return { tokens, owned, mailFrom };
+}
+
 /**
  * Adds a domain to a brand, to send from, to receive at, or both. SES verifies it the same way
  * either way (its DKIM records); only a sending domain gets a MAIL FROM, DMARC and tracking.
@@ -687,9 +812,16 @@ export async function addDomain(
 			"moving_ses_account",
 			"This organization is moving to another SES account: add domains once the move is done (or cancel it)",
 		);
-	const target = await sesTarget(organizationId);
+	const inSes = !(await skipsSes(organizationId));
+	if (!inSes && o.receiving)
+		throw new ApiError(
+			409,
+			"aws_not_set_up",
+			"Receiving goes through Amazon SES: set up AWS first",
+		);
+	const target = inSes ? await sesTarget(organizationId) : null;
 	// Checked before anything is created: an MX at a mailbox today is the person's call.
-	if (o.receiving) {
+	if (o.receiving && target) {
 		const { checkReceivingMx } = await import("./inbound");
 		await checkReceivingMx(name, target.region, o.replaceMx);
 	}
@@ -740,67 +872,21 @@ export async function addDomain(
 					"This domain is under another organization's domain",
 				);
 	}
-	const a = target.aws;
-	let tokens: string[] = [];
-	let owned = true;
-	let mailFrom: string | null = sends ? `bounce.${name}` : null;
-	try {
-		const created = await createIdentity(
-			a,
-			name,
-			(purpose === "marketing"
-				? sending.marketing_configuration_set
-				: sending.configuration_set) ?? undefined,
-		);
-		tokens = created.DkimAttributes?.Tokens ?? [];
-	} catch (error) {
-		if (!exists(error))
-			throw new ApiError(
-				502,
-				"aws_error",
-				error instanceof Error ? error.message : String(error),
-			);
-		owned = false;
-		const identity = await getIdentity(a, name);
-		tokens = identity.DkimAttributes?.Tokens ?? [];
-		mailFrom = identity.MailFromAttributes?.MailFromDomain || mailFrom;
-	}
-	// An existing identity's MAIL FROM is another app's DNS: only set one where there is none.
-	if (mailFrom && mailFrom === `bounce.${name}`)
-		try {
-			await putMailFrom(a, name, mailFrom);
-		} catch (error) {
-			console.error("provision: MAIL FROM not set", error);
-		}
-	const tenant = tenantFor(sending, purpose);
-	if (tenant)
-		try {
-			await associateWithTenant(
-				a,
-				tenant,
-				arn(target.region, await target.account(), "identity", name),
-			);
-		} catch (error) {
-			if (!exists(error))
-				throw new ApiError(
-					502,
-					"aws_error",
-					error instanceof Error ? error.message : String(error),
-				);
-		}
+	const made = target ? await createInSes(target, sending, { name, purpose, sends }) : null;
 	const row = {
 		id: crypto.randomUUID(),
 		organization_id: organizationId,
 		name,
 		status: "pending",
-		dkim_tokens: tokens,
-		dkim_status: "PENDING",
-		mail_from: mailFrom,
-		mail_from_status: mailFrom ? "PENDING" : null,
+		dkim_tokens: made?.tokens ?? [],
+		dkim_status: made ? "PENDING" : null,
+		mail_from: made?.mailFrom ?? null,
+		mail_from_status: made?.mailFrom ? "PENDING" : null,
 		sending: sends,
-		region: target.region,
-		ses_owned: owned,
-		owner_proven: owned,
+		region: target?.region ?? region(),
+		ses_owned: made?.owned ?? false,
+		owner_proven: made?.owned ?? false,
+		in_ses: inSes,
 		purpose,
 		created_at: iso(),
 	};
@@ -854,14 +940,63 @@ const STATUS: Record<string, string> = {
 	NOT_STARTED: "pending",
 };
 
+type DomainRow = typeof schema.domains.$inferSelect;
+
+/** A domain that isn't in SES: verified once its brand's TXT record is found. */
+async function verifyByTxt(d: DomainRow) {
+	const proven = d.owner_proven || (await ownsDomain(d.name, d.organization_id));
+	const update = {
+		status: proven ? "verified" : "pending",
+		owner_proven: proven,
+		checked_at: iso(),
+	};
+	await db.update(schema.domains).set(update).where(eq(schema.domains.id, d.id));
+	forgetOrg(d.organization_id);
+	return { ...d, ...update };
+}
+
+/** Its brand sends through SES now: the domain gets its identity there, to be verified. */
+async function moveIntoSes(d: DomainRow) {
+	const sending = await sendingOf(d.organization_id);
+	if (sending?.status !== "ready" || !sending.tenant_name)
+		throw new ApiError(409, "brand_not_ready", "Set up sending for this brand first");
+	const target = await sesTarget(d.organization_id);
+	const made = await createInSes(target, sending, {
+		name: d.name,
+		purpose: d.purpose,
+		sends: d.sending,
+	});
+	await db
+		.update(schema.domains)
+		.set({
+			in_ses: true,
+			status: "pending",
+			dkim_tokens: made.tokens,
+			dkim_status: "PENDING",
+			mail_from: made.mailFrom,
+			mail_from_status: made.mailFrom ? "PENDING" : null,
+			ses_owned: made.owned,
+			owner_proven: made.owned || d.owner_proven,
+			region: target.region,
+		})
+		.where(eq(schema.domains.id, d.id));
+	return d;
+}
+
 /** Asks SES how the domain's verification goes. */
-export async function verifyDomain(organizationId: string, id: string) {
+export async function verifyDomain(organizationId: string, id: string): Promise<DomainRow> {
 	const d = await db
 		.select()
 		.from(schema.domains)
 		.where(and(eq(schema.domains.id, id), eq(schema.domains.organization_id, organizationId)))
 		.get();
 	if (!d) throw new ApiError(404, "not_found", "Domain not found");
+	if (!d.in_ses) {
+		const { externalTransport } = await import("./transports");
+		return (await externalTransport(organizationId))
+			? verifyByTxt(d)
+			: verifyDomain(organizationId, (await moveIntoSes(d)).id);
+	}
 	const identity = await getIdentity(await awsFor(organizationId), d.name);
 	const dkim = identity.DkimAttributes?.Status ?? "PENDING";
 	let status = identity.VerifiedForSendingStatus ? "verified" : (STATUS[dkim] ?? "pending");
@@ -910,31 +1045,28 @@ export async function removeDomain(organizationId: string, id: string) {
 		const { dropMovedIdentity } = await import("./org-aws-manage");
 		await dropMovedIdentity(organizationId, d);
 	}
-	const target = await sesTarget(organizationId);
-	const a = target.aws;
-	const notFound = (error: unknown) =>
-		error instanceof SesError && (error.status === 404 || /NotFound/.test(error.type));
+	const target = d.in_ses ? await sesTarget(organizationId) : null;
 	const sending = await sendingOf(organizationId);
 	const tenant = sending ? tenantFor(sending, d.purpose) : null;
 	// SES refuses to delete an identity that still belongs to a tenant.
-	if (tenant)
+	if (tenant && target)
 		try {
 			await disassociateFromTenant(
-				a,
+				target.aws,
 				tenant,
 				arn(target.region, await target.account(), "identity", d.name),
 			);
 		} catch (error) {
-			if (!notFound(error)) throw error;
+			if (!notFoundAtSes(error)) throw error;
 		}
 	await dropTrackingHost(d);
 	const { dropReceiving } = await import("./inbound");
 	await dropReceiving(d, organizationId);
-	if (d.ses_owned)
+	if (d.ses_owned && target)
 		try {
-			await deleteIdentity(a, d.name);
+			await deleteIdentity(target.aws, d.name);
 		} catch (error) {
-			if (!notFound(error)) throw error;
+			if (!notFoundAtSes(error)) throw error;
 		}
 	await db.delete(schema.domains).where(eq(schema.domains.id, id));
 	forgetOrg(organizationId);

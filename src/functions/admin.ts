@@ -7,24 +7,27 @@ import { receivingStatus } from "@/server/inbound";
 import { adminMiddleware } from "@/server/middleware";
 import { accountStatus, setUpAccount } from "@/server/provision";
 import { dailyStats, statsByOrganization } from "@/server/queries";
+import { reportError } from "@/server/sentry";
+import { awsProblem, awsSetup } from "@/server/setup-status";
 
 /** The deployment's admins: AWS setup and the whole account's numbers. */
 
 export const accountStatusFn = createServerFn({ method: "GET" })
 	.middleware([adminMiddleware])
 	.handler(async () => {
-		const [status, byOrg, all, costs, receiving] = await Promise.all([
+		const [status, byOrg, all, costs, receiving, setup] = await Promise.all([
 			accountStatus(),
 			statsByOrganization(7),
 			dailyStats(null, 30),
 			awsCosts(),
 			receivingStatus(),
+			awsSetup(),
 		]);
 		const split = await costByOrganization(costs).catch((error) => {
 			console.error("admin: cost split failed", error);
 			return null;
 		});
-		return { status, byOrg, all, costs, receiving, split };
+		return { status, byOrg, all, costs, receiving, split, setup };
 	});
 
 /** The running Mailroom version and the newest release on GitHub (asked at most once a day). */
@@ -48,8 +51,10 @@ export const setUpAccountFn = createServerFn({ method: "POST" })
 		try {
 			return await setUpAccount();
 		} catch (error) {
-			const message = error instanceof Error ? error.message : String(error);
-			throw new Response(message, { status: error instanceof ApiError ? error.status : 502 });
+			if (error instanceof ApiError)
+				throw new Response(error.message, { status: error.status });
+			await reportError(error);
+			throw new Response(awsProblem(error), { status: 502 });
 		}
 	});
 

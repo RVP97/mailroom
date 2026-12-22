@@ -175,6 +175,8 @@ export interface SesAccount {
 	SendingEnabled?: boolean;
 	EnforcementStatus?: string;
 	SendQuota?: { Max24HourSend?: number; MaxSendRate?: number; SentLast24Hours?: number };
+	/** The request for production access: PENDING, GRANTED, DENIED or FAILED. */
+	Details?: { ReviewDetails?: { Status?: string; CaseId?: string } };
 }
 
 export const getAccount = (aws: AwsConfig) => sesCall<SesAccount>(aws, "GET", "/v2/email/account");

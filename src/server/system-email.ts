@@ -3,9 +3,22 @@ import { eq } from "drizzle-orm";
 import { bareAddress, buildMime, encodeAddress, utf8Base64 } from "./aws/mime";
 import { sendRaw } from "./aws/ses";
 import { db, schema } from "./db";
-import { aws, awsConfigured, cfg } from "./env";
+import { aws, awsConfigured, baseUrl, cfg, isLocalBaseUrl } from "./env";
 import { orgContext, tenantSends } from "./org";
 import { createEmails } from "./send";
+
+/**
+ * Where the platform's own emails go: to people's inboxes, or, until there's a sender, only to
+ * the Worker's logs (the terminal, locally). The sign-in page says which.
+ */
+export function systemEmailGoesTo(): "inbox" | "logs" | "terminal" {
+	const c = cfg();
+	const cloudflare =
+		!!(env as unknown as { SYSTEM_EMAIL?: unknown }).SYSTEM_EMAIL && !!c.SYSTEM_FROM?.trim();
+	const ses = !!(c.SYSTEM_FROM_SES || c.SYSTEM_FROM)?.trim() && awsConfigured();
+	if (cloudflare || ses) return "inbox";
+	return isLocalBaseUrl(baseUrl()) ? "terminal" : "logs";
+}
 
 /**
  * The platform's own emails (sign-in codes, invitations, alerts). They go first through
@@ -25,6 +38,7 @@ export async function sendSystemEmail(m: {
 	const from = (cfg().SYSTEM_FROM_SES || cfg().SYSTEM_FROM)?.trim();
 	if (!from || !awsConfigured()) {
 		const safeText = m.text.replace(/([?&](?:token|code|secret)=)[^\s&]+/gi, "$1[REDACTED]");
+		// sentry.ts keeps lines that start like this out of Sentry: they can hold a sign-in code.
 		console.log(`[email to ${m.to}] ${m.subject}\n${safeText}`);
 		return;
 	}

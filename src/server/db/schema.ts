@@ -130,6 +130,8 @@ export const orgSending = sqliteTable("org_sending", {
 	/** "you" (the organization paused it) | "mailroom" (only the deployment's admins lift it). */
 	paused_by: text("paused_by"),
 	paused_reason: text("paused_reason"),
+	/** When the first real email was found delivered: the setup checklist is over for good. */
+	first_delivered_at: text("first_delivered_at"),
 	updated_at: text("updated_at").notNull(),
 });
 
@@ -170,6 +172,9 @@ export const domains = sqliteTable(
 		/** For an identity SES already had: its brand proved the domain with the _mailroom TXT
 		 * record (src/server/provision.ts), or it was verified before that check existed. */
 		owner_proven: integer("owner_proven", { mode: "boolean" }).notNull().default(false),
+		/** It has an SES identity. false: its brand sends through Resend or Postmark with no AWS
+		 * set up, and only the _mailroom TXT record proves the domain (src/server/provision.ts). */
+		in_ses: integer("in_ses", { mode: "boolean" }).notNull().default(true),
 		created_at: text("created_at").notNull(),
 		checked_at: text("checked_at"),
 		/** The brand logo inboxes show beside its emails (BIMI), as SVG Tiny PS; served at
