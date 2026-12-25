@@ -16,7 +16,16 @@ import {
 import { votersToSegment } from "../polls";
 import { duplicateTemplate, getTemplate, templateView } from "../templates";
 import { sendBroadcastTest, sendTemplateTest } from "../test-sends";
-import { addressList, brandsOf, logged, orgAt, organization, type Tool } from "./kit";
+import {
+	addressList,
+	assertNoCrlf,
+	assertNoCrlfList,
+	brandsOf,
+	logged,
+	orgAt,
+	organization,
+	type Tool,
+} from "./kit";
 
 /** Broadcasts, templates and automations beyond create-edit-send. */
 
@@ -75,6 +84,7 @@ export const CONTENT_TOOLS: Tool[] = [
 		input: { organization, broadcast: z.string(), subject: z.string().min(1).max(998) },
 		run: async (a, ctx) => {
 			const org = orgAt(ctx, a.organization, "broadcasts:send");
+			assertNoCrlf(a.subject, "subject");
 			const x = await getBroadcast(await brandsOf(org.id), a.broadcast as string);
 			const row = await resendBroadcast(x.organization_id, x.id, {
 				subject: a.subject as string,
@@ -104,6 +114,7 @@ export const CONTENT_TOOLS: Tool[] = [
 		openWorld: true,
 		run: async (a, ctx) => {
 			const org = orgAt(ctx, a.organization, "broadcasts:edit");
+			assertNoCrlfList(a.to, "to");
 			const x = await getBroadcast(await brandsOf(org.id), a.broadcast as string);
 			const to = addressList(a.to);
 			return { id: await sendBroadcastTest(org.id, x, to, "mcp"), to };
@@ -182,6 +193,8 @@ export const CONTENT_TOOLS: Tool[] = [
 		openWorld: true,
 		run: async (a, ctx) => {
 			const org = orgAt(ctx, a.organization, "templates:edit");
+			assertNoCrlfList(a.to, "to");
+			assertNoCrlf(a.from, "from");
 			await getTemplate(org.id, a.template as string);
 			const id = await sendTemplateTest(
 				org.id,

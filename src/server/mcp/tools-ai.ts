@@ -1,6 +1,5 @@
 import { z } from "zod";
 import { KNOWN_MODELS } from "../../lib/ai-models";
-import { AccessError } from "../access";
 import {
 	AI_AGENT_TONES,
 	AI_AUTO_MODES,
@@ -25,24 +24,7 @@ import {
 } from "../ai-tests";
 import { conversationFor } from "../conversations";
 import { personActor } from "./inbox-tools";
-import { organization, type Tool } from "./kit";
-import type { McpContext, Membership } from "./tools";
-
-function orgFor(
-	ctx: McpContext,
-	ref: string | undefined,
-	perm?: "settings:manage" | "inbox:reply" | "help:edit",
-): Membership {
-	const found = ref
-		? ctx.organizations.find(
-				(o) => o.id === ref || o.slug === ref || o.handle === ref || o.name === ref,
-			)
-		: ctx.organizations[0];
-	if (!found) throw new Error("Organization not found");
-	if (perm && !found.access.can(perm))
-		throw new AccessError("You don't have permission for that");
-	return found;
-}
+import { assertSafePublicUrl, logged, orgAt, organization, type Tool } from "./kit";
 
 const TEST_CHOICE = {
 	conversations: z
@@ -68,7 +50,7 @@ export const AI_TOOLS: Tool[] = [
 		input: { organization },
 		readOnly: true,
 		run: async (a, ctx) => {
-			const org = orgFor(ctx, a.organization as string | undefined);
+			const org = orgAt(ctx, a.organization);
 			return aiSettingsView(await getAiSettings(org.id));
 		},
 	},
@@ -119,9 +101,14 @@ export const AI_TOOLS: Tool[] = [
 			price_output: z.number().min(0).max(1000).nullable().optional(),
 		},
 		run: async (a, ctx) => {
-			const org = orgFor(ctx, a.organization as string | undefined, "settings:manage");
+			const org = orgAt(ctx, a.organization, "settings:manage");
+			if (typeof a.base_url === "string" && a.base_url.trim()) {
+				assertSafePublicUrl(a.base_url, "base_url", { httpsOnly: true });
+			}
 			const { organization: _o, ...rest } = a;
-			return saveAiSettings(org.id, rest, ctx.userId);
+			const saved = await saveAiSettings(org.id, rest, ctx.userId);
+			await logged(ctx, org, "ai_settings.edited", { type: "organization", id: org.id });
+			return saved;
 		},
 	},
 	{
@@ -135,7 +122,7 @@ export const AI_TOOLS: Tool[] = [
 		},
 		openWorld: true,
 		run: async (a, ctx) => {
-			const org = orgFor(ctx, a.organization as string | undefined, "settings:manage");
+			const org = orgAt(ctx, a.organization, "settings:manage");
 			return testAiConnection(org.id, a.model ? { model: a.model } : {}, ctx.userId);
 		},
 	},
@@ -155,7 +142,7 @@ export const AI_TOOLS: Tool[] = [
 		},
 		openWorld: true,
 		run: async (a, ctx) => {
-			const org = orgFor(ctx, a.organization as string | undefined);
+			const org = orgAt(ctx, a.organization, "inbox:reply");
 			const actor = await personActor(org, ctx);
 			return draftReplyWithAi(
 				actor,
@@ -176,7 +163,7 @@ export const AI_TOOLS: Tool[] = [
 		readOnly: true,
 		openWorld: true,
 		run: async (a, ctx) => {
-			const org = orgFor(ctx, a.organization as string | undefined);
+			const org = orgAt(ctx, a.organization);
 			const actor = await personActor(org, ctx);
 			return summarizeConversationWithAi(actor, a.conversation_id as string);
 		},
@@ -189,7 +176,7 @@ export const AI_TOOLS: Tool[] = [
 		input: { organization, conversation_id: z.string().describe("Conversation id.") },
 		readOnly: true,
 		run: async (a, ctx) => {
-			const org = orgFor(ctx, a.organization as string | undefined);
+			const org = orgAt(ctx, a.organization);
 			const actor = await personActor(org, ctx);
 			const { c } = await conversationFor(actor, a.conversation_id as string);
 			return conversationRuns(actor, c.id, 20);
@@ -207,7 +194,7 @@ export const AI_TOOLS: Tool[] = [
 			note: z.string().max(500).nullable().optional().describe("What was wrong."),
 		},
 		run: async (a, ctx) => {
-			const org = orgFor(ctx, a.organization as string | undefined, "inbox:reply");
+			const org = orgAt(ctx, a.organization, "inbox:reply");
 			return markRun(
 				await personActor(org, ctx),
 				a.id as string,
@@ -224,7 +211,7 @@ export const AI_TOOLS: Tool[] = [
 		input: { organization, ...TEST_CHOICE },
 		readOnly: true,
 		run: async (a, ctx) => {
-			const org = orgFor(ctx, a.organization as string | undefined, "settings:manage");
+			const org = orgAt(ctx, a.organization, "settings:manage");
 			const { organization: _o, ...rest } = a;
 			return estimateTest(await personActor(org, ctx), rest);
 		},
@@ -240,7 +227,7 @@ export const AI_TOOLS: Tool[] = [
 			limit_usd: z.number().positive().max(100).describe("It stops before spending more."),
 		},
 		run: async (a, ctx) => {
-			const org = orgFor(ctx, a.organization as string | undefined, "settings:manage");
+			const org = orgAt(ctx, a.organization, "settings:manage");
 			const { organization: _o, ...rest } = a;
 			return startTest(await personActor(org, ctx), rest, ctx.userId);
 		},
@@ -252,7 +239,7 @@ export const AI_TOOLS: Tool[] = [
 		input: { organization, id: z.string().describe("The test's id (ait_…).") },
 		openWorld: true,
 		run: async (a, ctx) => {
-			const org = orgFor(ctx, a.organization as string | undefined, "settings:manage");
+			const org = orgAt(ctx, a.organization, "settings:manage");
 			return continueTest(await personActor(org, ctx), a.id as string);
 		},
 	},
@@ -262,7 +249,7 @@ export const AI_TOOLS: Tool[] = [
 		description: "Stop a running test. What it already answered stays.",
 		input: { organization, id: z.string().describe("The test's id (ait_…).") },
 		run: async (a, ctx) => {
-			const org = orgFor(ctx, a.organization as string | undefined, "settings:manage");
+			const org = orgAt(ctx, a.organization, "settings:manage");
 			return stopTest(await personActor(org, ctx), a.id as string);
 		},
 	},
@@ -274,7 +261,7 @@ export const AI_TOOLS: Tool[] = [
 		input: { organization },
 		readOnly: true,
 		run: async (a, ctx) => {
-			const org = orgFor(ctx, a.organization as string | undefined);
+			const org = orgAt(ctx, a.organization);
 			return listTests(await personActor(org, ctx));
 		},
 	},
@@ -286,7 +273,7 @@ export const AI_TOOLS: Tool[] = [
 		input: { organization, id: z.string().describe("The test's id (ait_…).") },
 		readOnly: true,
 		run: async (a, ctx) => {
-			const org = orgFor(ctx, a.organization as string | undefined);
+			const org = orgAt(ctx, a.organization);
 			return testView(await personActor(org, ctx), a.id as string);
 		},
 	},
@@ -298,7 +285,7 @@ export const AI_TOOLS: Tool[] = [
 		input: { organization },
 		readOnly: true,
 		run: async (a, ctx) => {
-			const org = orgFor(ctx, a.organization as string | undefined);
+			const org = orgAt(ctx, a.organization);
 			return agentGaps(await personActor(org, ctx));
 		},
 	},
@@ -309,7 +296,7 @@ export const AI_TOOLS: Tool[] = [
 			"Take a question, and the ones grouped with it, off list_ai_gaps: it's answered now, or isn't worth an article.",
 		input: { organization, id: z.string().describe("The question's id from list_ai_gaps.") },
 		run: async (a, ctx) => {
-			const org = orgFor(ctx, a.organization as string | undefined, "help:edit");
+			const org = orgAt(ctx, a.organization, "help:edit");
 			return closeGap(await personActor(org, ctx), a.id as string);
 		},
 	},

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { maskDigits } from "../../lib/permissions";
 import { brandIds } from "../brands";
 import {
 	bulkUpdateConversations,
@@ -19,6 +20,7 @@ import {
 	updateConversation,
 } from "../conversations";
 import type { InboxPermission } from "../db/schema";
+import { ApiError, validation } from "../errors";
 import { sender } from "../inbox-api";
 import { searchMessages } from "../inbox-search";
 import {
@@ -38,7 +40,9 @@ import {
 	inboxView,
 	listInboxes,
 	memberActor,
+	need,
 } from "../inboxes";
+import { assertNoCrlf, assertNoCrlfList } from "./kit";
 import type { Membership } from "./tools";
 
 /**
@@ -321,12 +325,16 @@ export const INBOX_TOOLS: InboxTool[] = [
 			text: replyFields.text.optional(),
 		},
 		needs: "draft",
-		run: (a, actor) =>
-			keyed(actor, a, "save_draft", () =>
+		run: (a, actor) => {
+			assertNoCrlf(a.subject, "subject");
+			assertNoCrlfList(a.to, "to");
+			assertNoCrlfList(a.cc, "cc");
+			return keyed(actor, a, "save_draft", () =>
 				saveDraft(actor, a.conversation_id as string, a, {
 					draftId: str(a.draft_id) ?? undefined,
 				}),
-			),
+			);
+		},
 	},
 	{
 		name: "delete_draft",
@@ -357,8 +365,11 @@ export const INBOX_TOOLS: InboxTool[] = [
 		},
 		needs: "send",
 		openWorld: true,
-		run: (a, actor) =>
-			keyed(actor, a, "send_reply", () =>
+		run: (a, actor) => {
+			assertNoCrlf(a.subject, "subject");
+			assertNoCrlfList(a.to, "to");
+			assertNoCrlfList(a.cc, "cc");
+			return keyed(actor, a, "send_reply", () =>
 				sendReply(
 					actor,
 					a.conversation_id as string,
@@ -369,7 +380,8 @@ export const INBOX_TOOLS: InboxTool[] = [
 					}),
 					{ draftId: str(a.draft_id) ?? undefined },
 				),
-			),
+			);
+		},
 	},
 	{
 		name: "unsend_reply",
@@ -460,6 +472,7 @@ export const INBOX_TOOLS: InboxTool[] = [
 		needs: "triage",
 		readOnly: true,
 		run: async (a, actor) => {
+			need(actor, "triage");
 			const { c } = await conversationFor(actor, a.conversation_id as string);
 			const { inboxOf } = await import("../inbox-workflow");
 			return (await assignees(actor.organizationId, await inboxOf(c.inbox_id))).map(
@@ -542,7 +555,50 @@ export const INBOX_TOOLS: InboxTool[] = [
 		},
 		needs: "send",
 		openWorld: true,
-		run: (a, actor) => startConversation(actor, a, sender({ source: "mcp" })),
+		run: async (a, actor) => {
+			need(actor, "send");
+			assertNoCrlf(a.from, "from");
+			assertNoCrlf(a.subject, "subject");
+			assertNoCrlfList(a.to, "to");
+			assertNoCrlfList(a.cc, "cc");
+			let payload = a;
+			if (actor.type === "agent") {
+				if (actor.sendScope !== "anyone") {
+					throw new ApiError(
+						403,
+						"missing_permission",
+						'This credential can only reply inside existing conversations (send_scope is "replies"): grant send_scope "anyone" on the inbox\'s page to start new conversations',
+					);
+				}
+				if (actor.inboxIds !== null) {
+					if (actor.inboxIds.length === 0) {
+						throw new ApiError(
+							403,
+							"missing_permission",
+							"This credential has no accessible inboxes",
+						);
+					}
+					const inboxRef = str(a.inbox);
+					if (!inboxRef) {
+						if (actor.inboxIds.length === 1) {
+							payload = { ...a, inbox: actor.inboxIds[0] };
+						} else {
+							throw validation(
+								"inbox: specify one of the inboxes this credential can use",
+							);
+						}
+					}
+				}
+			}
+			return startConversation(
+				actor,
+				payload,
+				sender({
+					source: actor.type === "agent" ? "agent" : "mcp",
+					apiKeyId: null,
+				}),
+			);
+		},
 	},
 	{
 		name: "bulk_update_conversations",
@@ -561,6 +617,7 @@ export const INBOX_TOOLS: InboxTool[] = [
 		},
 		needs: "triage",
 		run: (a, actor) => {
+			need(actor, "triage");
 			const { ids, ...patch } = a;
 			return bulkUpdateConversations(actor, ids as string[], patch);
 		},
@@ -592,9 +649,16 @@ export const INBOX_TOOLS: InboxTool[] = [
 		readOnly: true,
 		run: async (a, actor) => {
 			const inbox = await inboxFor(actor, a.inbox as string);
-			return (
+			const rows = (
 				await inboxActivity({ inboxId: inbox.id, limit: (a.limit as number) ?? 50 })
 			).map(activityView);
+			if (!actor.masked) return rows;
+			return rows.map((r) => {
+				if (!r.detail || typeof r.detail !== "object") return r;
+				const d = r.detail as Record<string, unknown>;
+				if (typeof d.subject !== "string") return r;
+				return { ...r, detail: { ...d, subject: maskDigits(d.subject) } };
+			});
 		},
 	},
 ];

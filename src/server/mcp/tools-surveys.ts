@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { maskDigits } from "../../lib/permissions";
 import {
 	createSurvey,
 	deleteSurvey,
@@ -64,15 +65,22 @@ export const SURVEY_TOOLS: Tool[] = [
 			const org = orgAt(ctx, a.organization);
 			const s = await getSurvey(await brandsOf(org.id), a.survey as string);
 			const days = a.days as number | undefined;
+			const answers = await listResponses(s, {
+				days,
+				comments: !!a.comments_only,
+				limit: (a.limit as number | undefined) ?? 50,
+				offset: (a.offset as number | undefined) ?? 0,
+			});
 			return {
 				survey: surveyView(s),
 				results: await surveyResults(s, { days }),
-				answers: await listResponses(s, {
-					days,
-					comments: !!a.comments_only,
-					limit: (a.limit as number | undefined) ?? 50,
-					offset: (a.offset as number | undefined) ?? 0,
-				}),
+				answers: org.masked
+					? answers.map((r) => ({
+							...r,
+							email: r.email ? maskDigits(r.email) : r.email,
+							comment: r.comment ? maskDigits(r.comment) : r.comment,
+						}))
+					: answers,
 			};
 		},
 	},

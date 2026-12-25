@@ -13,8 +13,14 @@ export const CALENDAR_TOOLS: Tool[] = [
 		input: {
 			organization,
 			brand,
-			from: z.string().describe("First day, YYYY-MM-DD"),
-			to: z.string().describe("Last day, YYYY-MM-DD"),
+			from: z
+				.string()
+				.regex(/^\d{4}-\d{2}-\d{2}$/, "from: YYYY-MM-DD")
+				.describe("First day, YYYY-MM-DD"),
+			to: z
+				.string()
+				.regex(/^\d{4}-\d{2}-\d{2}$/, "to: YYYY-MM-DD")
+				.describe("Last day, YYYY-MM-DD"),
 		},
 		readOnly: true,
 		run: async (a, ctx) => {
