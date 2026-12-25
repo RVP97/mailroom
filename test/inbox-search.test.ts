@@ -562,7 +562,9 @@ describe("who finds what", () => {
 		// What's shown is dotted, wherever it's cut.
 		const [hit] = (await searchMessages(masked, { query: "locker", text: true })).data;
 		const row = (await listConversations(masked, { search: "locker" })).data[0];
-		const shown = JSON.stringify([hit, row]);
+		// Random ids can hold the same four digits by chance («…-4829-…»), so they don't count.
+		const uuid = /"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"/g;
+		const shown = JSON.stringify([hit, row]).replace(uuid, '"id"');
 		for (const code of ["4829", "5501", "7712", "0199"]) expect(shown).not.toContain(code);
 		const long = await arrive(s.support, {
 			text: `${"word ".repeat(30)}zircon ${"x ".repeat(2)}90817263`,
