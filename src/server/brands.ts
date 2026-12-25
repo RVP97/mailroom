@@ -276,6 +276,10 @@ export async function setBrandPaused(
 			),
 		);
 	forgetOrg(id);
+	const { syncSmtpPolicy } = await import("./smtp");
+	await syncSmtpPolicy(id).catch((error) =>
+		console.error("brands: SMTP policy not synced", id, error),
+	);
 	return getBrand(organizationId, id);
 }
 

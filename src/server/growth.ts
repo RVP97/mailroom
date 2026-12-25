@@ -105,16 +105,27 @@ export async function growth(brand: string, o: { days?: number } = {}, now = Dat
 		return { ...s, subscribed: running };
 	});
 
-	const formIds = sources
-		.map((s) => s.source)
-		.filter((s): s is string => !!s?.startsWith("form:"))
-		.map((s) => s.slice(5));
-	const forms = formIds.length
-		? await db
+	const formIds = [
+		...new Set(
+			sources
+				.map((s) => s.source)
+				.filter((s): s is string => !!s?.startsWith("form:"))
+				.map((s) => s.slice(5)),
+		),
+	];
+	const forms: { id: string; name: string }[] = [];
+	for (let i = 0; i < formIds.length; i += 90)
+		forms.push(
+			...(await db
 				.select({ id: schema.signupForms.id, name: schema.signupForms.name })
 				.from(schema.signupForms)
-				.where(inArray(schema.signupForms.id, formIds))
-		: [];
+				.where(
+					and(
+						eq(schema.signupForms.organization_id, brand),
+						inArray(schema.signupForms.id, formIds.slice(i, i + 90)),
+					),
+				)),
+		);
 	const formName = new Map(forms.map((f) => [f.id, f.name]));
 	const bySource = sources
 		.map((s) => {

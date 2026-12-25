@@ -66,7 +66,13 @@ function readCookie(req: Request, name: string): string | null {
 	const raw = req.headers.get("cookie") ?? "";
 	for (const part of raw.split(";")) {
 		const [k, ...rest] = part.trim().split("=");
-		if (k === name) return decodeURIComponent(rest.join("="));
+		if (k === name) {
+			try {
+				return decodeURIComponent(rest.join("="));
+			} catch {
+				return null;
+			}
+		}
 	}
 	return null;
 }
@@ -136,7 +142,7 @@ export async function issuePortalLink(
 			subject: "Your support portal sign-in link",
 			text: `Sign in to view and reply to your support tickets:\n\n${link}\n\nThis single-use link expires in 30 minutes.`,
 			html: `<p>Sign in to view and reply to your support tickets:</p><p><a href="${esc(link)}">Open Support Portal</a></p><p style="color:#666;font-size:13px">This single-use link expires in 30 minutes.</p>`,
-		}).catch(() => {});
+		}).catch((error) => console.error("portal: sign-in email not sent", error));
 	}
 	return { token, link, email };
 }
@@ -186,6 +192,9 @@ function visibleTicketFilter(organizationId: string, email: string, companyId: s
 	);
 }
 
+const PORTAL_CSP =
+	"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+
 function layout(title: string, body: string) {
 	return new Response(
 		`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title>
@@ -207,7 +216,14 @@ button{height:36px;padding:0 14px;border-radius:8px;border:0;background:var(--ac
 .msg.team{border-color:color-mix(in srgb,var(--accent) 35%,transparent)}
 .muted{color:var(--muted);font-size:13.5px}
 </style></head><body><div class="wrap">${body}</div></body></html>`,
-		{ headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } },
+		{
+			headers: {
+				"content-type": "text/html; charset=utf-8",
+				"cache-control": "no-store",
+				"x-robots-tag": "noindex",
+				"content-security-policy": PORTAL_CSP,
+			},
+		},
 	);
 }
 
@@ -379,7 +395,9 @@ export async function handlePortalPage(request: Request, now = Date.now()): Prom
 	if (action === "confirm") {
 		if (request.method !== "POST")
 			return new Response(null, { status: 302, headers: { location: portalBase } });
-		const token = String((await request.formData()).get("token") ?? "");
+		const fd = await request.formData().catch(() => null);
+		if (!fd) return new Response("Bad request", { status: 400 });
+		const token = String(fd.get("token") ?? "");
 		const [consumed] = await db
 			.delete(schema.portalTokens)
 			.where(
@@ -433,7 +451,8 @@ export async function handlePortalPage(request: Request, now = Date.now()): Prom
 	}
 
 	if (action === "login" && request.method === "POST") {
-		const fd = await request.formData();
+		const fd = await request.formData().catch(() => null);
+		if (!fd) return new Response("Bad request", { status: 400 });
 		const email = String(fd.get("email") ?? "")
 			.trim()
 			.toLowerCase();
@@ -489,7 +508,8 @@ export async function handlePortalPage(request: Request, now = Date.now()): Prom
 
 	// Create a new support ticket from portal
 	if (action === "new" && request.method === "POST") {
-		const fd = await request.formData();
+		const fd = await request.formData().catch(() => null);
+		if (!fd) return new Response("Bad request", { status: 400 });
 		const subject = String(fd.get("subject") ?? "")
 			.trim()
 			.slice(0, 200);
@@ -542,7 +562,8 @@ export async function handlePortalPage(request: Request, now = Date.now()): Prom
 		if (!conv) return new Response("Ticket not found", { status: 404 });
 
 		if (ticketAction === "reply" && request.method === "POST") {
-			const fd = await request.formData();
+			const fd = await request.formData().catch(() => null);
+			if (!fd) return new Response("Bad request", { status: 400 });
 			const message = String(fd.get("message") ?? "")
 				.trim()
 				.slice(0, 8000);

@@ -302,8 +302,10 @@ type Answer = Awaited<ReturnType<typeof ask>>;
 /** A rate limit's wait: what the provider asked for, at least a few seconds and never all at once. */
 const pause = (a: Answer) => Math.max(a.retryAfterMs ?? 0, 5000) + Math.floor(Math.random() * 5000);
 
-const headersOf = (p: ExternalSendPayload) =>
-	Object.entries(p.headers ?? {}).filter(([name]) => !RESERVED.test(name));
+const headersOf = (p: ExternalSendPayload): [string, string][] =>
+	Object.entries(p.headers ?? {})
+		.filter(([name]) => /^[!-9;-~]+$/.test(name) && !RESERVED.test(name))
+		.map(([name, value]) => [name, value.replace(/[\r\n\0]+/g, " ")]);
 
 /** Its own tags and the id its webhook brings back (nobody else's under Mailroom's names). */
 const tagsOf = (p: ExternalSendPayload) => [
@@ -709,7 +711,11 @@ export async function handleTransportWebhook(
 		const secret = row?.webhook_secret_encrypted
 			? await decryptSecret(row.webhook_secret_encrypted)
 			: null;
-		if (!secret || !(await isTheirs(provider, secret, request.headers, raw, now)))
+		if (
+			!secret ||
+			!isOf(provider, secret) ||
+			!(await isTheirs(provider, secret, request.headers, raw, now))
+		)
 			return new Response("invalid", { status: 401 });
 		let body: Json;
 		try {

@@ -101,6 +101,18 @@ export class S3Error extends Error {
 	}
 }
 
+const S3_BUCKET = /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/;
+/** SES receives raw messages up to 40 MB; cap S3 reads so an oversized object can't OOM the Worker. */
+const MAX_OBJECT_BYTES = 45 * 1024 * 1024;
+
+function encodeS3Key(key: string): string {
+	if (!key || /[\r\n\0]/.test(key)) throw new S3Error(400, "InvalidKey", "Invalid S3 object key");
+	const segments = key.replace(/^\/+/, "").split("/");
+	if (segments.some((s) => s === ".." || s === "."))
+		throw new S3Error(400, "InvalidKey", "Invalid S3 object key");
+	return `/${segments.map(encodeURIComponent).join("/")}`;
+}
+
 async function s3(
 	aws: AwsConfig,
 	method: "GET" | "PUT" | "DELETE",
@@ -108,6 +120,8 @@ async function s3(
 	path: string,
 	o: { body?: string; md5?: boolean } = {},
 ): Promise<Response> {
+	if (!S3_BUCKET.test(bucket) || bucket.includes(".."))
+		throw new S3Error(400, "InvalidBucketName", `Invalid S3 bucket name: ${bucket}`);
 	const url = new URL(`https://${bucket}.s3.${aws.region}.amazonaws.com${path}`);
 	const body = o.body ?? "";
 	const headers = await signV4({
@@ -178,15 +192,50 @@ export async function setUpBucket(aws: AwsConfig, bucket: string, account: strin
 	});
 }
 
-/** A message SES stored: its raw bytes. */
-export async function getObject(aws: AwsConfig, bucket: string, key: string) {
-	const res = await s3(aws, "GET", bucket, `/${key}`);
-	return new Uint8Array(await res.arrayBuffer());
+/** A message SES stored: its raw bytes (capped so an oversized object can't OOM the Worker). */
+export async function getObject(
+	aws: AwsConfig,
+	bucket: string,
+	key: string,
+	maxBytes = MAX_OBJECT_BYTES,
+) {
+	const res = await s3(aws, "GET", bucket, encodeS3Key(key));
+	const declared = Number(res.headers.get("content-length") ?? 0);
+	if (Number.isFinite(declared) && declared > maxBytes) {
+		res.body?.cancel().catch(() => {});
+		throw new S3Error(413, "EntityTooLarge", `S3 object exceeds ${maxBytes} bytes`);
+	}
+	const reader = res.body?.getReader();
+	if (!reader) {
+		const bytes = new Uint8Array(await res.arrayBuffer());
+		if (bytes.byteLength > maxBytes)
+			throw new S3Error(413, "EntityTooLarge", `S3 object exceeds ${maxBytes} bytes`);
+		return bytes;
+	}
+	const parts: Uint8Array[] = [];
+	let total = 0;
+	for (;;) {
+		const { done, value } = await reader.read();
+		if (done) break;
+		total += value.byteLength;
+		if (total > maxBytes) {
+			await reader.cancel().catch(() => {});
+			throw new S3Error(413, "EntityTooLarge", `S3 object exceeds ${maxBytes} bytes`);
+		}
+		parts.push(value);
+	}
+	const out = new Uint8Array(total);
+	let at = 0;
+	for (const p of parts) {
+		out.set(p, at);
+		at += p.byteLength;
+	}
+	return out;
 }
 
 export async function deleteObject(aws: AwsConfig, bucket: string, key: string) {
 	try {
-		await s3(aws, "DELETE", bucket, `/${key}`);
+		await s3(aws, "DELETE", bucket, encodeS3Key(key));
 	} catch (error) {
 		if (!(error instanceof S3Error && error.status === 404)) throw error;
 	}
@@ -199,9 +248,13 @@ export async function deleteObject(aws: AwsConfig, bucket: string, key: string) 
 export function withSesPublish(policy: string | null, topicArn: string, account: string) {
 	const doc = (policy ? JSON.parse(policy) : { Version: "2008-10-17", Statement: [] }) as {
 		Version?: string;
-		Statement?: { Sid?: string }[];
+		Statement?: { Sid?: string } | { Sid?: string }[];
 	};
-	const statements = doc.Statement ?? [];
+	const statements = Array.isArray(doc.Statement)
+		? [...doc.Statement]
+		: doc.Statement
+			? [doc.Statement]
+			: [];
 	if (statements.some((s) => s.Sid === "MailroomSesReceiving")) return null;
 	if (!policy)
 		// SNS's own default statement: the account keeps managing its topic.

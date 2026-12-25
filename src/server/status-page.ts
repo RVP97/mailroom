@@ -207,6 +207,7 @@ export async function activeOutageBanner(organizationId: string) {
 
 export async function saveStatusComponent(organizationId: string, raw: unknown, now = Date.now()) {
 	const v = componentInput.parse(raw ?? {});
+	const org = await organizationOf(organizationId);
 	const at = iso(now);
 	const existing = v.id
 		? await db
@@ -215,7 +216,7 @@ export async function saveStatusComponent(organizationId: string, raw: unknown, 
 				.where(
 					and(
 						eq(schema.statusComponents.id, v.id),
-						eq(schema.statusComponents.organization_id, organizationId),
+						eq(schema.statusComponents.organization_id, org),
 					),
 				)
 				.get()
@@ -224,7 +225,7 @@ export async function saveStatusComponent(organizationId: string, raw: unknown, 
 
 	const row = {
 		id: existing?.id ?? `cmpst_${crypto.randomUUID().replace(/-/g, "").slice(0, 18)}`,
-		organization_id: organizationId,
+		organization_id: org,
 		name: v.name,
 		description: v.description !== undefined ? v.description : (existing?.description ?? null),
 		status: v.status,
@@ -244,12 +245,13 @@ export async function saveStatusComponent(organizationId: string, raw: unknown, 
 }
 
 export async function deleteStatusComponent(organizationId: string, id: string) {
+	const org = await organizationOf(organizationId);
 	const [removed] = await db
 		.delete(schema.statusComponents)
 		.where(
 			and(
 				eq(schema.statusComponents.id, id),
-				eq(schema.statusComponents.organization_id, organizationId),
+				eq(schema.statusComponents.organization_id, org),
 			),
 		)
 		.returning({ id: schema.statusComponents.id });
@@ -264,15 +266,29 @@ export async function createStatusIncident(
 	now = Date.now(),
 ) {
 	const v = incidentInput.parse(raw ?? {});
+	const org = await organizationOf(organizationId);
 	const at = iso(now);
 	const id = `inc_${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`;
+	let componentIds: string[] | null = null;
+	if (v.component_ids?.length) {
+		const owned = await db
+			.select({ id: schema.statusComponents.id })
+			.from(schema.statusComponents)
+			.where(
+				and(
+					eq(schema.statusComponents.organization_id, org),
+					inArray(schema.statusComponents.id, v.component_ids),
+				),
+			);
+		componentIds = owned.length ? owned.map((c) => c.id) : null;
+	}
 	await db.insert(schema.statusIncidents).values({
 		id,
-		organization_id: organizationId,
+		organization_id: org,
 		title: v.title,
 		impact: v.impact,
 		status: v.status,
-		component_ids: v.component_ids ?? null,
+		component_ids: componentIds,
 		resolved_at: v.status === "resolved" ? at : null,
 		created_at: at,
 		updated_at: at,
@@ -285,14 +301,14 @@ export async function createStatusIncident(
 		created_by: userId,
 		created_at: at,
 	});
-	if (v.component_ids?.length && v.component_status) {
+	if (componentIds?.length && v.component_status) {
 		await db
 			.update(schema.statusComponents)
 			.set({ status: v.component_status, updated_at: at })
 			.where(
 				and(
-					eq(schema.statusComponents.organization_id, organizationId),
-					inArray(schema.statusComponents.id, v.component_ids),
+					eq(schema.statusComponents.organization_id, org),
+					inArray(schema.statusComponents.id, componentIds),
 				),
 			);
 	}
@@ -306,13 +322,14 @@ export async function postIncidentUpdate(
 	now = Date.now(),
 ) {
 	const v = updateInput.parse(raw ?? {});
+	const org = await organizationOf(organizationId);
 	const inc = await db
 		.select()
 		.from(schema.statusIncidents)
 		.where(
 			and(
 				eq(schema.statusIncidents.id, v.incident_id),
-				eq(schema.statusIncidents.organization_id, organizationId),
+				eq(schema.statusIncidents.organization_id, org),
 			),
 		)
 		.get();
@@ -344,7 +361,7 @@ export async function postIncidentUpdate(
 				.set({ status: nextStatus, updated_at: at })
 				.where(
 					and(
-						eq(schema.statusComponents.organization_id, organizationId),
+						eq(schema.statusComponents.organization_id, org),
 						inArray(schema.statusComponents.id, inc.component_ids),
 					),
 				);

@@ -1,8 +1,9 @@
 import { and, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { MIN_EMAILS } from "@/lib/engagement";
-import type { Contact } from "./contacts";
-import { db, schema } from "./db";
+import { ALL_BROADCASTS_GROUP, type Contact } from "./contacts";
+import { batch, chunk, db, schema } from "./db";
+import { retrying } from "./db/retry";
 import { validation } from "./errors";
 import { clickedByPerson, HUMAN_COUNTS, openedByPerson } from "./human";
 import { iso } from "./time";
@@ -46,35 +47,38 @@ export async function engagementStats(
 ): Promise<Map<string, Stats>> {
 	const since = iso((o.now ?? Date.now()) - (o.days ?? WINDOW_DAYS) * DAY);
 	if (o.addresses && !o.addresses.length) return new Map();
-	const rows = await db
-		.select({
-			address: recipient,
-			sent: sql<number>`COUNT(*)`,
-			opened: sql<number>`COUNT(${em.opened_at})`,
-			clicked: sql<number>`COUNT(${em.clicked_at})`,
-			...HUMAN_COUNTS,
-			unclear: sql<number>`SUM(${em.opened_at} IS NOT NULL AND ${openedByPerson} IS NULL AND ${clickedByPerson} IS NULL)`,
-			last_sent_at: sql<string | null>`MAX(${em.created_at})`,
-			last_engaged_at: sql<
-				string | null
-			>`MAX(MAX(COALESCE(${clickedByPerson}, '')), MAX(COALESCE(${openedByPerson}, '')))`,
-		})
-		.from(em)
-		.where(
-			and(
-				eq(em.organization_id, brand),
-				sql`${em.created_at} >= ${since}`,
-				or(isNotNull(em.broadcast_id), eq(em.source, "automation")),
-				sql`${em.status} NOT IN ('scheduled', 'queued', 'sending', 'failed', 'suppressed', 'canceled', 'bounced')`,
-				o.addresses
-					? inArray(
-							recipient,
-							o.addresses.map((a) => a.toLowerCase()),
-						)
-					: undefined,
-			),
-		)
-		.groupBy(recipient);
+	const queryFor = (part?: string[]) =>
+		db
+			.select({
+				address: recipient,
+				sent: sql<number>`COUNT(*)`,
+				opened: sql<number>`COUNT(${em.opened_at})`,
+				clicked: sql<number>`COUNT(${em.clicked_at})`,
+				...HUMAN_COUNTS,
+				unclear: sql<number>`SUM(${em.opened_at} IS NOT NULL AND ${openedByPerson} IS NULL AND ${clickedByPerson} IS NULL)`,
+				last_sent_at: sql<string | null>`MAX(${em.created_at})`,
+				last_engaged_at: sql<
+					string | null
+				>`MAX(MAX(COALESCE(${clickedByPerson}, '')), MAX(COALESCE(${openedByPerson}, '')))`,
+			})
+			.from(em)
+			.where(
+				and(
+					eq(em.organization_id, brand),
+					sql`${em.created_at} >= ${since}`,
+					or(isNotNull(em.broadcast_id), eq(em.source, "automation")),
+					sql`${em.status} NOT IN ('scheduled', 'queued', 'sending', 'failed', 'suppressed', 'canceled', 'bounced')`,
+					part ? inArray(recipient, part) : undefined,
+				),
+			)
+			.groupBy(recipient);
+	const rows = o.addresses
+		? (
+				await Promise.all(
+					chunk([...new Set(o.addresses.map((a) => a.toLowerCase()))]).map(queryFor),
+				)
+			).flat()
+		: await queryFor();
 	return new Map(
 		rows.map((r) => [
 			r.address,
@@ -250,19 +254,36 @@ export async function cleanUpCold(brand: string, raw: unknown, now = Date.now())
 		await listSegmentOf(brand, v.segment_id);
 		for (const id of ids) await addToSegment(brand, id, v.segment_id, now);
 	} else if (v.action === "unsubscribe") {
-		const { syncGlobalUnsubscribe } = await import("./contacts");
-		for (const chunk of chunks)
-			await db
-				.update(ct)
-				.set({
-					unsubscribed: true,
-					unsubscribed_at: sql`COALESCE(${ct.unsubscribed_at}, ${iso(now)})`,
-					updated_at: iso(now),
-				})
-				.where(and(eq(ct.organization_id, brand), inArray(ct.id, chunk)));
+		const at = iso(now);
+		for (const part of chunks)
+			await retrying(() =>
+				db
+					.update(ct)
+					.set({
+						unsubscribed: true,
+						unsubscribed_at: sql`COALESCE(${ct.unsubscribed_at}, ${at})`,
+						updated_at: at,
+					})
+					.where(and(eq(ct.organization_id, brand), inArray(ct.id, part))),
+			);
 		// Their addresses leave every broadcast too (as when one unsubscribes).
-		for (const c of cold.slice(0, 5000))
-			await syncGlobalUnsubscribe({ organization_id: brand, email: c.email }, true);
+		const picked = cold.slice(0, 5000);
+		for (const part of chunk(picked, 50))
+			await retrying(() =>
+				batch(
+					part.map((c) =>
+						db
+							.insert(schema.unsubscribes)
+							.values({
+								organization_id: brand,
+								group: ALL_BROADCASTS_GROUP,
+								address: c.email,
+								created_at: at,
+							})
+							.onConflictDoNothing(),
+					),
+				),
+			);
 	} else {
 		for (const chunk of chunks)
 			await db.delete(ct).where(and(eq(ct.organization_id, brand), inArray(ct.id, chunk)));

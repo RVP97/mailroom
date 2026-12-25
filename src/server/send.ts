@@ -50,13 +50,18 @@ export const MARKETING_GROUP = "marketing";
 
 // ── Input (Resend's shape, so Resend's SDKs work against Mailroom) ─────────────
 
+const BARE_EMAIL = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
+const NAMED_EMAIL = /^[^<>]*<[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+>\s*$/;
+
 const address = z
 	.string()
 	.trim()
 	.max(320)
 	.refine(
-		// No line breaks anywhere: "Name <a@b>\r\nBcc: …" would add a header to the message.
-		(a) => !/[\r\n\0]/.test(a) && /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(bareAddress(a)),
+		// No line breaks anywhere and only a single address: "<good@domain>, <spoof@other>" is refused.
+		(a) =>
+			!/[\r\n\0]/.test(a) &&
+			(a.includes("<") || a.includes(">") ? NAMED_EMAIL.test(a) : BARE_EMAIL.test(a)),
 		"is not a valid email address",
 	);
 const addresses = z
@@ -274,6 +279,8 @@ function refuseAttachment(
 	f: { filename: string; content: string; contentType?: string },
 	i: number,
 ) {
+	if (b64Size(f.content) > MAX_FETCHED)
+		throw validation(`attachments.${i} (${f.filename}): attachment is over 40 MB`);
 	let bytes: Uint8Array;
 	try {
 		bytes = Uint8Array.from(atob(f.content), (c) => c.charCodeAt(0));
@@ -579,19 +586,21 @@ export async function dropLeft(
 	const error = Object.entries(next.dropped)
 		.map(([a, r]) => `${a}: ${r}`)
 		.join("; ");
-	const [gone] = await db
-		.update(e)
-		.set({
-			status: "suppressed",
-			dropped: next.dropped,
-			error,
-			send_at: null,
-			locked_until: null,
-			last_event: "suppressed",
-			last_event_at: iso(now),
-		})
-		.where(claimed)
-		.returning({ id: e.id });
+	const [gone] = await retrying(() =>
+		db
+			.update(e)
+			.set({
+				status: "suppressed",
+				dropped: next.dropped,
+				error,
+				send_at: null,
+				locked_until: null,
+				last_event: "suppressed",
+				last_event_at: iso(now),
+			})
+			.where(claimed)
+			.returning({ id: e.id }),
+	);
 	if (gone) {
 		if (!row.broadcast_id) await replyNeverWent(row.id, now);
 		await countAndTell(row, "suppressed", { reason: error }, now);
@@ -911,50 +920,56 @@ export async function markRefused(
 			await credentialsRefused(row.organization_id, message, now).catch((x) =>
 				console.error("send: credentials error not kept", x),
 			);
-		await db
-			.update(e)
-			.set({
-				status: "queued",
-				error: message.slice(0, 500),
-				send_at: iso(
-					now +
-						(throttled && !throttled.quota
-							? THROTTLED_RETRY_MS
-							: (account?.retryAfterMs ?? CREDENTIALS_RETRY_MS)),
-				),
-				locked_until: null,
-			})
-			// Only from sending: a run that took it over meanwhile (and sent it) keeps its word.
-			.where(and(eq(e.id, row.id), eq(e.status, "sending")));
+		await retrying(() =>
+			db
+				.update(e)
+				.set({
+					status: "queued",
+					error: message.slice(0, 500),
+					send_at: iso(
+						now +
+							(throttled && !throttled.quota
+								? THROTTLED_RETRY_MS
+								: (account?.retryAfterMs ?? CREDENTIALS_RETRY_MS)),
+					),
+					locked_until: null,
+				})
+				// Only from sending: a run that took it over meanwhile (and sent it) keeps its word.
+				.where(and(eq(e.id, row.id), eq(e.status, "sending"))),
+		);
 		return "retry";
 	}
 	const attempts = row.attempts + 1;
 	if (transient && attempts < MAX_ATTEMPTS) {
-		await db
-			.update(e)
-			.set({
-				status: "queued",
-				attempts,
-				error: message.slice(0, 500),
-				send_at: iso(now + retryDelayMs(attempts)),
-				locked_until: null,
-			})
-			.where(and(eq(e.id, row.id), eq(e.status, "sending")));
+		await retrying(() =>
+			db
+				.update(e)
+				.set({
+					status: "queued",
+					attempts,
+					error: message.slice(0, 500),
+					send_at: iso(now + retryDelayMs(attempts)),
+					locked_until: null,
+				})
+				.where(and(eq(e.id, row.id), eq(e.status, "sending"))),
+		);
 		return "retry";
 	}
-	const [failed] = await db
-		.update(e)
-		.set({
-			status: "failed",
-			attempts,
-			error: message.slice(0, 500),
-			locked_until: null,
-			send_at: null,
-			last_event: "failed",
-			last_event_at: iso(now),
-		})
-		.where(and(eq(e.id, row.id), eq(e.status, "sending")))
-		.returning({ from: e.from });
+	const [failed] = await retrying(() =>
+		db
+			.update(e)
+			.set({
+				status: "failed",
+				attempts,
+				error: message.slice(0, 500),
+				locked_until: null,
+				send_at: null,
+				last_event: "failed",
+				last_event_at: iso(now),
+			})
+			.where(and(eq(e.id, row.id), eq(e.status, "sending")))
+			.returning({ from: e.from }),
+	);
 	if (!failed) return "failed";
 	await replyNeverWent(row.id, now);
 	await countAndTell(
@@ -994,18 +1009,21 @@ export async function brandForSend(organizationId: string, inputs: Parsed[]): Pr
 				return parts.slice(0, -1).map((_, n) => parts.slice(n).join("."));
 			}),
 		),
-	].slice(0, 90);
-	const rows = names.length
-		? await db
+	];
+	const rows: { name: string; brand: string }[] = [];
+	for (const part of chunk(names)) {
+		rows.push(
+			...(await db
 				.select({ name: schema.domains.name, brand: schema.domains.organization_id })
 				.from(schema.domains)
 				.where(
 					and(
 						inScope(schema.domains.organization_id, { org: organizationId }),
-						inArray(schema.domains.name, names),
+						inArray(schema.domains.name, part),
 					),
-				)
-		: [];
+				)),
+		);
+	}
 	const found = new Set<string>();
 	for (const input of inputs) {
 		const host = bareAddress(input.from).split("@")[1]?.toLowerCase() ?? "";
@@ -1023,6 +1041,41 @@ export async function brandForSend(organizationId: string, inputs: Parsed[]): Pr
 			"The From domain belongs to another brand than the one named in `brand`",
 		);
 	return explicit ?? fromDomain ?? organizationId;
+}
+
+/** Loads all recorded emails belonging to a replayed idempotent send or batch. */
+async function replayBatch(
+	organizationId: string,
+	idempotencyKey: string,
+	count: number,
+	firstId: string,
+): Promise<SendResult[]> {
+	const keys = Array.from({ length: count }, (_, i) =>
+		i === 0 ? idempotencyKey : `${idempotencyKey}#${i}`,
+	);
+	const rows: { id: string; status: EmailStatus; key: string | null }[] = [];
+	// D1 takes up to 100 parameters a statement.
+	for (let i = 0; i < keys.length; i += 90)
+		rows.push(
+			...(await db
+				.select({
+					id: schema.emails.id,
+					status: schema.emails.status,
+					key: schema.emails.idempotency_key,
+				})
+				.from(schema.emails)
+				.where(
+					and(
+						eq(schema.emails.organization_id, organizationId),
+						inArray(schema.emails.idempotency_key, keys.slice(i, i + 90)),
+					),
+				)),
+		);
+	const byKey = new Map(rows.map((r) => [r.key, r]));
+	return keys.map((k) => {
+		const r = byKey.get(k);
+		return { id: r?.id ?? firstId, status: r?.status ?? "queued" };
+	});
 }
 
 /**
@@ -1045,36 +1098,7 @@ export async function createEmails(
 	const hash = o.idempotencyKey ? await sha256Hex(JSON.stringify(inputs)) : null;
 	if (o.idempotencyKey && hash) {
 		const first = await replay(organizationId, o.idempotencyKey, hash, now);
-		if (first) {
-			const keys = inputs.map((_, i) =>
-				i === 0 ? (o.idempotencyKey as string) : `${o.idempotencyKey}#${i}`,
-			);
-			const rows: { id: string; status: EmailStatus; key: string | null }[] = [];
-			// D1 takes up to 100 parameters a statement.
-			for (let i = 0; i < keys.length; i += 90)
-				rows.push(
-					...(await db
-						.select({
-							id: schema.emails.id,
-							status: schema.emails.status,
-							key: schema.emails.idempotency_key,
-						})
-						.from(schema.emails)
-						.where(
-							and(
-								eq(schema.emails.organization_id, organizationId),
-								inArray(schema.emails.idempotency_key, keys.slice(i, i + 90)),
-							),
-						)),
-				);
-			const byKey = new Map(rows.map((r) => [r.key, r]));
-			return inputs.map((_, i) => {
-				const r = byKey.get(
-					i === 0 ? (o.idempotencyKey as string) : `${o.idempotencyKey}#${i}`,
-				);
-				return { id: r?.id ?? first, status: r?.status ?? "queued" };
-			});
-		}
+		if (first) return replayBatch(organizationId, o.idempotencyKey, inputs.length, first);
 	}
 	for (const topic of new Set(inputs.map(topicIn)))
 		if (topic) await (await import("./contacts")).topicOf(organizationId, topic);
@@ -1108,7 +1132,7 @@ export async function createEmails(
 		// Two requests with the same key at once: the other one recorded it.
 		if (o.idempotencyKey && /UNIQUE/.test(String(error)) && hash) {
 			const first = await replay(organizationId, o.idempotencyKey, hash, now);
-			if (first) return [{ id: first, status: "queued" }];
+			if (first) return replayBatch(organizationId, o.idempotencyKey, inputs.length, first);
 		}
 		throw error;
 	}

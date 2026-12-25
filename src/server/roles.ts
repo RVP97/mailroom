@@ -122,6 +122,7 @@ export async function saveRole(o: {
 	all: boolean;
 	permissions: string[];
 }): Promise<string> {
+	if (!o.actor.can("team:roles")) throw new AccessError("You can't change roles here.");
 	const name = o.name.trim();
 	if (name.length < 2) throw new AccessError("Give the role a name.");
 	if (o.slug === OWNER_ROLE) throw new AccessError("The owner role can't be changed.");
@@ -168,6 +169,7 @@ export async function deleteRole(o: {
 	actorId: string;
 	slug: string;
 }) {
+	if (!o.actor.can("team:roles")) throw new AccessError("You can't change roles here.");
 	const roles = await listRoles(o.organizationId);
 	const role = roles.find((r) => r.slug === o.slug);
 	if (!role) return;
@@ -194,6 +196,7 @@ export async function resetRole(o: {
 	actorId: string;
 	slug: string;
 }) {
+	if (!o.actor.can("team:roles")) throw new AccessError("You can't change roles here.");
 	const starter = STARTER_ROLES.find((r) => r.slug === o.slug);
 	if (!starter) throw new AccessError("Only starter roles can be reset.");
 	const roles = await listRoles(o.organizationId);
@@ -331,10 +334,18 @@ export async function cancelInvitation(o: {
 		)
 		.get();
 	if (!row) return;
-	await db
+	const [canceled] = await db
 		.update(schema.invitation)
 		.set({ status: "canceled" })
-		.where(eq(schema.invitation.id, o.id));
+		.where(
+			and(
+				eq(schema.invitation.id, o.id),
+				eq(schema.invitation.organizationId, o.organizationId),
+				eq(schema.invitation.status, "pending"),
+			),
+		)
+		.returning({ id: schema.invitation.id });
+	if (!canceled) return;
 	await logActivity({
 		organizationId: o.organizationId,
 		userId: o.actorId,

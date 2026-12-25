@@ -3,6 +3,7 @@ import { explainBounce } from "../lib/bounces";
 import { maskDigits } from "../lib/roles";
 import { type AccessChannel, logAccess } from "./access-log";
 import { undeliverable } from "./address-checks";
+import { bareAddress } from "./aws/mime";
 import { brandIds, brandNames } from "./brands";
 import { db, schema } from "./db";
 import { validation } from "./errors";
@@ -68,7 +69,9 @@ export async function lookupRecipient(
 	const walls = blocked.filter(([, rule]) => rule) as [string, FirewallRule][];
 	// Only emails really to this address (the search also matches a part of one).
 	const mine = emails.data.filter((e) =>
-		[...e.to, ...(e.cc ?? []), ...(e.bcc ?? [])].some((x) => x.toLowerCase().includes(a)),
+		[...e.to, ...(e.cc ?? []), ...(e.bcc ?? [])].some(
+			(x) => bareAddress(x).toLowerCase() === a,
+		),
 	);
 	const last = mine[0] ?? null;
 	const lastBounce = mine.find((e) => e.status === "bounced" || e.last_event === "bounced");

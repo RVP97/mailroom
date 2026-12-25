@@ -20,13 +20,14 @@ import {
 	updateSnsDestination,
 } from "./aws/ses";
 import { callerAccount, createTopic, subscribeHttps } from "./aws/sns";
-import { db, schema } from "./db";
+import { chunk, db, schema } from "./db";
 import { retrying } from "./db/retry";
 import { withReportsAddress } from "./dmarc-address";
 import { aws, awsConfigured, awsMocked, baseUrl, inboundDomain, region } from "./env";
 import { ApiError, validation } from "./errors";
 import { forgetOrg } from "./org";
 import { awsFor, moveFor, ownAccount } from "./org-aws";
+import { forgetHosts, shownHere } from "./public-host";
 import { getSetting, setSetting } from "./settings";
 import { syncSmtpPolicy } from "./smtp";
 import { iso } from "./time";
@@ -468,6 +469,9 @@ export async function setDomainPaused(
 		throw new ApiError(404, "not_found", "Domain not found");
 	}
 	forgetOrg(brandId);
+	await syncSmtpPolicy(brandId).catch((error) =>
+		console.error("provision: SMTP policy not synced", error),
+	);
 	return row;
 }
 
@@ -510,7 +514,10 @@ export async function refreshTenantStatus(organizationId: string) {
 		const [r, m] = await Promise.all([
 			getTenantReputation(a, row.tenant_arn),
 			row.marketing_tenant_arn
-				? getTenantReputation(a, row.marketing_tenant_arn).catch(() => null)
+				? getTenantReputation(a, row.marketing_tenant_arn).catch((error) => {
+						console.error("provision: marketing tenant status not read", error);
+						return null;
+					})
 				: Promise.resolve(null),
 		]);
 		const status = r.ReputationEntity?.SendingStatusAggregate ?? null;
@@ -861,17 +868,19 @@ export async function addDomain(
 	if (parents.length) {
 		const { parentOf } = await import("./brands");
 		const mine = (await parentOf(organizationId)) ?? organizationId;
-		const above = await db
-			.select({ organization_id: schema.domains.organization_id })
-			.from(schema.domains)
-			.where(inArray(schema.domains.name, parents));
-		for (const d of above)
-			if (((await parentOf(d.organization_id)) ?? d.organization_id) !== mine)
-				throw new ApiError(
-					409,
-					"domain_exists",
-					"This domain is under another organization's domain",
-				);
+		for (const part of chunk(parents)) {
+			const above = await db
+				.select({ organization_id: schema.domains.organization_id })
+				.from(schema.domains)
+				.where(inArray(schema.domains.name, part));
+			for (const d of above)
+				if (((await parentOf(d.organization_id)) ?? d.organization_id) !== mine)
+					throw new ApiError(
+						409,
+						"domain_exists",
+						"This domain is under another organization's domain",
+					);
+		}
 	}
 	const made = target ? await createInSes(target, sending, { name, purpose, sends }) : null;
 	const row = {
@@ -1136,6 +1145,7 @@ export async function removeDomain(organizationId: string, id: string) {
 		}
 	await db.delete(schema.domains).where(eq(schema.domains.id, id));
 	forgetOrg(organizationId);
+	if (d.tracking_host) forgetHosts();
 	await syncSmtpPolicy(organizationId);
 }
 
@@ -1182,10 +1192,12 @@ export async function checkPendingDomains(now = Date.now(), limit = 10, settled 
 		await verifyDomain(r.organization_id, r.id).catch(async (error) => {
 			console.error("domains: check failed", error);
 			// Looked at anyway, so one SES won't answer for doesn't hold up the others.
-			await db
-				.update(d)
-				.set({ checked_at: iso(now) })
-				.where(eq(d.id, r.id));
+			await retrying(() =>
+				db
+					.update(d)
+					.set({ checked_at: iso(now) })
+					.where(eq(d.id, r.id)),
+			);
 		});
 }
 
@@ -1219,12 +1231,13 @@ export async function setBimiLogo(organizationId: string, id: string, svg: strin
 		.where(eq(schema.domains.id, id));
 }
 
-/** A domain's logo for /bimi/<name>.svg, when it has one. */
+/** A domain's logo for /bimi/<name>.svg, when it has one (scoped on a custom host). */
 export async function bimiLogo(name: string): Promise<string | null> {
 	const d = await db
-		.select({ logo: schema.domains.bimi_logo })
+		.select({ logo: schema.domains.bimi_logo, organization_id: schema.domains.organization_id })
 		.from(schema.domains)
 		.where(eq(schema.domains.name, name.toLowerCase()))
 		.get();
-	return d?.logo ?? null;
+	if (!d?.logo || !shownHere(d.organization_id)) return null;
+	return d.logo;
 }

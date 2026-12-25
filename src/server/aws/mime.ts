@@ -46,7 +46,7 @@ const WORD_BYTES = 45;
  * words, folded onto lines of their own; a character is never split between two words.
  */
 export function encodeHeader(value: string): string {
-	const clean = value.replace(/[\r\n]+/g, " ");
+	const clean = value.replace(/[\r\n\0]+/g, " ");
 	if (/^[\x20-\x7e]*$/.test(clean) && clean.length <= 900) return clean;
 	const words: string[] = [];
 	let chunk = "";
@@ -69,8 +69,11 @@ export function encodeHeader(value: string): string {
 export function encodeAddress(raw: string): string {
 	// A header value is one line: a line break in an address would start a header of its own.
 	const address = raw.replace(/[\r\n\0]+/g, " ");
-	const m = /^\s*"?([^"<]*?)"?\s*<([^>]+)>\s*$/.exec(address);
-	if (!m) return address.trim();
+	const m = /^\s*"?([^"<>]*?)"?\s*<([^<>]+)>\s*$/.exec(address);
+	if (!m) {
+		if (address.includes("<") || address.includes(">")) return `<${bareAddress(address)}>`;
+		return address.trim();
+	}
 	const name = (m[1] ?? "").trim();
 	if (!name) return `<${m[2]}>`;
 	const encoded = encodeHeader(name);
@@ -188,16 +191,20 @@ export function buildMime(m: MimeMessage): string {
 	if (files.length)
 		body = multipart("mixed", "mix", [
 			part([body.header], body.body),
-			...files.map((a) =>
-				part(
+			...files.map((a) => {
+				const safeName = a.filename.replace(/["\\\r\n\0]/g, "");
+				const headerName = /^[\x20-\x7e]*$/.test(safeName)
+					? safeName
+					: encodeHeader(safeName);
+				return part(
 					[
-						`Content-Type: ${singleLine(a.contentType ?? typeOf(a.filename))}; name="${a.filename.replace(/["\\\r\n\0]/g, "")}"`,
+						`Content-Type: ${singleLine(a.contentType ?? typeOf(a.filename))}; name="${headerName}"`,
 						"Content-Transfer-Encoding: base64",
 						`Content-Disposition: attachment; ${filenameParam(a.filename)}`,
 					],
 					wrap(a.content),
-				),
-			),
+				);
+			}),
 		]);
 	const headers = [
 		`From: ${encodeAddress(m.from)}`,

@@ -349,9 +349,10 @@ const filename = (key: string) => key.split("/").slice(1).join("-");
 /** One archive file's bytes, as a download (the caller checked the brand may read it). */
 export async function archiveResponse(key: string): Promise<Response> {
 	const gone = new Response("Not found", { status: 404 });
-	const obj = /^archive\/[^/]+\/(emails|bodies|received)\/\d{4}-\d{2}-\d{2}\/[^/]+$/.test(key)
-		? await archiveBucket()?.get(key)
-		: null;
+	const valid =
+		/^archive\/[^/]+\/(emails|bodies|received|chats)\/\d{4}-\d{2}-\d{2}\/[^/]+$/.test(key) &&
+		!key.split("/").some((s) => s === "." || s === "..");
+	const obj = valid ? await archiveBucket()?.get(key) : null;
 	if (!obj) return gone;
 	return new Response(obj.body, {
 		headers: {
@@ -379,8 +380,13 @@ export async function archiveLink(key: string, now = Date.now()) {
 /** GET /archive-file/<expires>/<signature>/<key>. */
 export async function serveArchiveLink(path: string, now = Date.now()) {
 	const [, , expires, signature, ...rest] = path.split("/");
-	const key = decodeURIComponent(rest.join("/"));
 	const gone = new Response("This link has expired or is not valid", { status: 404 });
+	let key: string;
+	try {
+		key = decodeURIComponent(rest.join("/"));
+	} catch {
+		return gone;
+	}
 	if (!expires || !signature || !key || Number(expires) * 1000 < now) return gone;
 	const { sign } = await import("./inbound");
 	const expected = await sign(`archive:${key}:${expires}`);
