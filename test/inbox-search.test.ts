@@ -49,6 +49,12 @@ beforeEach(() => {
 
 let clock = Date.parse("2026-11-04T10:00:00Z");
 
+/** Everything in a result but its generated ids, whose random digits can spell a code. */
+const withoutIds = (value: unknown) =>
+	JSON.stringify(value)
+		.replace(/\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/g, "<id>")
+		.replace(/\borg_[0-9a-z]+/g, "<org>");
+
 async function setUp(domain?: string) {
 	const org = await seedOrg({ domain });
 	await db
@@ -562,9 +568,7 @@ describe("who finds what", () => {
 		// What's shown is dotted, wherever it's cut.
 		const [hit] = (await searchMessages(masked, { query: "locker", text: true })).data;
 		const row = (await listConversations(masked, { search: "locker" })).data[0];
-		// Random ids can hold the same four digits by chance («…-4829-…»), so they don't count.
-		const uuid = /"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"/g;
-		const shown = JSON.stringify([hit, row]).replace(uuid, '"id"');
+		const shown = withoutIds([hit, row]);
 		for (const code of ["4829", "5501", "7712", "0199"]) expect(shown).not.toContain(code);
 		const long = await arrive(s.support, {
 			text: `${"word ".repeat(30)}zircon ${"x ".repeat(2)}90817263`,
@@ -759,7 +763,7 @@ describe("the index", () => {
 			.set({ text: "code 482913" })
 			.where(eq(schema.chatMessages.id, asked?.id ?? ""));
 		const dotted = await chatFrom(person(s, { masked: true }), id, asked?.id ?? "");
-		expect(JSON.stringify(dotted)).not.toContain("4829");
+		expect(withoutIds(dotted)).not.toContain("4829");
 		await expect(from(person(await setUp()), asked?.id ?? "")).rejects.toThrow();
 		await expect(from(agent(s, [s.invoices]), asked?.id ?? "")).rejects.toThrow();
 		await deleteConversationNow(me, id);
