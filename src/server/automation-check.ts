@@ -141,7 +141,8 @@ async function existing(
 		| typeof schema.segments
 		| typeof schema.topics
 		| typeof schema.newsletters
-		| typeof schema.surveys,
+		| typeof schema.surveys
+		| typeof schema.broadcasts,
 	brand: string,
 	ids: string[],
 ) {
@@ -157,6 +158,7 @@ async function existing(
 
 /** What a From is missing to be sent from, if anything. */
 function fromProblem(ctx: OrgContext, from: string): [code: string, message: string] | null {
+	if (/[\r\n\0]/.test(from)) return ["from_invalid", "From: may not contain line breaks"];
 	const address = bareAddress(from).toLowerCase();
 	const d = domainFor(ctx, address);
 	const host = address.split("@")[1] ?? address;
@@ -176,7 +178,8 @@ async function inSteps(brand: string, list: At[], error: Say) {
 	const topics = of("topic");
 	const newsletters = of("newsletter");
 	const surveys = conditions.filter((y) => y.s.survey_id);
-	const [hasSegment, hasTopic, hasNewsletter, hasSurvey] = await Promise.all([
+	const pollBroadcasts = conditions.filter((y) => y.s.poll_broadcast_id);
+	const [hasSegment, hasTopic, hasNewsletter, hasSurvey, hasBroadcast] = await Promise.all([
 		existing(schema.segments, brand, [
 			...segments.map((y) => y.s.segment_id),
 			...conditions.flatMap((y) => (y.s.segment_id ? [y.s.segment_id] : [])),
@@ -196,6 +199,11 @@ async function inSteps(brand: string, list: At[], error: Say) {
 			brand,
 			surveys.map((y) => y.s.survey_id as string),
 		),
+		existing(
+			schema.broadcasts,
+			brand,
+			pollBroadcasts.map((y) => y.s.poll_broadcast_id as string),
+		),
 	]);
 	for (const y of conditions)
 		if (y.s.segment_id && !hasSegment.has(y.s.segment_id))
@@ -203,6 +211,9 @@ async function inSteps(brand: string, list: At[], error: Say) {
 	for (const y of surveys)
 		if (!hasSurvey.has(y.s.survey_id as string))
 			error("survey_gone", "The survey it checks was deleted", y);
+	for (const y of pollBroadcasts)
+		if (!hasBroadcast.has(y.s.poll_broadcast_id as string))
+			error("broadcast_gone", "The broadcast it checks was deleted", y);
 	for (const y of topics)
 		if (!hasTopic.has(y.s.topic_id)) error("topic_gone", "Its topic was deleted", y);
 	for (const y of newsletters)
@@ -340,7 +351,7 @@ function paths(steps: Step[], x: Checked, warn: Say) {
 				if (last && !no.length)
 					warn("nothing_after", "Neither path does anything: add a step to one", y);
 				if (s.type === "wait_event") {
-					if (s.event === x.goal_event)
+					if (s.event === x.goal_event && !last)
 						warn(
 							"unreachable",
 							`${s.event} is also the goal, which ends the run: the “Did it” path can't be reached`,
@@ -367,9 +378,24 @@ function paths(steps: Step[], x: Checked, warn: Say) {
 					warn("unreachable", NEVER_YES[k.sent ? "soon" : "none"], y);
 				walk(no, y.path, 0, { ...k, settled: new Map(k.settled).set(key, false) });
 				k = { ...k, settled: new Map(k.settled).set(key, true) };
+			} else {
+				if (
+					x.reentry &&
+					x.trigger.type === "property.changed" &&
+					((s.type === "score" && s.key === x.trigger.key && s.add !== 0) ||
+						(s.type === "property" &&
+							s.key === x.trigger.key &&
+							(!x.trigger.equals ||
+								String(s.value).toLowerCase() === x.trigger.equals.toLowerCase())))
+				)
+					warn(
+						"self_loop",
+						`Changes ${s.key}, which also starts this automation: Mailroom ignores self-triggers to avoid an infinite loop`,
+						y,
+					);
+				// Steps that change the contact can change what a check answers.
+				k = { ...k, settled: new Map() };
 			}
-			// Steps that change the contact can change what a check answers.
-			else k = { ...k, settled: new Map() };
 		}
 	};
 	walk(steps, [], 0, { sent: false, time: false, settled: new Map() });
@@ -389,6 +415,7 @@ export async function checkAutomation(x: Automation) {
 		trigger: d?.trigger ?? x.trigger,
 		steps: d?.steps ?? x.steps,
 		goal_event: d ? d.goal_event : x.goal_event,
+		reentry: d ? d.reentry : x.reentry,
 	});
 	if (d) {
 		const { sameShape } = await import("./automations");

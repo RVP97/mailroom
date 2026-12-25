@@ -200,7 +200,9 @@ export const blank = (type: StepType): Step => ({
 	no: [],
 });
 
-export function waitOf(minutes: number): { amount: string; unit: Unit } {
+export function waitOf(minutes: number | undefined): { amount: string; unit: Unit } {
+	if (typeof minutes !== "number" || !Number.isFinite(minutes) || minutes <= 0)
+		return { amount: "0", unit: "days" };
 	if (minutes % 1440 === 0) return { amount: String(minutes / 1440), unit: "days" };
 	if (minutes % 60 === 0) return { amount: String(minutes / 60), unit: "hours" };
 	return { amount: String(minutes), unit: "minutes" };
@@ -375,7 +377,7 @@ function savedDo(s: Step): SavedStep {
 			return {
 				type: "condition",
 				segment_id: s.check === "segment" ? s.segment_id || null : null,
-				property: s.check === "property" ? s.property || null : null,
+				property: s.check === "property" ? s.property.trim() || null : null,
 				equals: s.check === "property" && s.equals ? s.equals : null,
 				engaged: s.check === "opened" || s.check === "clicked" ? s.check : null,
 				...no(s),
@@ -514,13 +516,13 @@ export function stepNeeds(s: Step): string | null {
 		case "webhook":
 			return /^https:\/\/\S+$/.test(s.url.trim()) ? null : "Add an https URL";
 		case "wait":
-			return Number(s.amount) > 0 ? null : "Set how long";
+			return minutes(s) >= 1 ? null : "Set how long";
 		case "wait_event":
 			if (!EVENT.test(s.event.trim())) return "Name the event";
-			return Number(s.amount) > 0 ? null : "Set how long at most";
+			return minutes(s) >= 1 ? null : "Set how long at most";
 		case "split": {
 			const n = Number(s.percent);
-			return n >= 1 && n <= 99 ? null : "1 to 99%";
+			return Number.isFinite(n) && n >= 1 && n <= 99 ? null : "1 to 99%";
 		}
 		case "condition":
 			if (s.check === "segment" && !s.segment_id) return "Pick a segment";

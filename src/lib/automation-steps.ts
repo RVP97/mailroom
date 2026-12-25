@@ -23,7 +23,7 @@ export function withIds<T extends object>(steps: T[], at: number[] = []): (T & {
 		const path = [...at, i];
 		return {
 			...s,
-			id: s.id ?? placeId(path),
+			id: s.id || placeId(path),
 			...(s.no?.length ? { no: withIds(s.no, path) } : {}),
 		};
 	}) as (T & { id: string })[];

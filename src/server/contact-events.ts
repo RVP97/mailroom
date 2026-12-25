@@ -1,5 +1,6 @@
 import { and, desc, eq, lt, sql } from "drizzle-orm";
 import { db, raw, schema } from "./db";
+import { retrying } from "./db/retry";
 import { eventRetentionDays } from "./env";
 import { iso } from "./time";
 
@@ -45,7 +46,7 @@ export async function storeEvent(
 		credit_email_id: purchase?.credit?.email_id ?? null,
 		created_at: iso(now),
 	};
-	await db.insert(e).values(row);
+	await retrying(() => db.insert(e).values(row).onConflictDoNothing());
 	return row as ContactEvent;
 }
 
@@ -115,10 +116,12 @@ export async function purgeEvents(now = Date.now(), rounds = 10) {
 	const before = iso(now - eventRetentionDays() * 86_400_000);
 	let gone = 0;
 	for (let i = 0; i < rounds; i++) {
-		const res = await raw(
-			"DELETE FROM contact_events WHERE id IN (SELECT id FROM contact_events WHERE created_at < ?1 LIMIT 500)",
-			before,
-		).run();
+		const res = await retrying(() =>
+			raw(
+				"DELETE FROM contact_events WHERE id IN (SELECT id FROM contact_events WHERE created_at < ?1 LIMIT 500)",
+				before,
+			).run(),
+		);
 		const n = res.meta?.changes ?? 0;
 		gone += n;
 		if (n < 500) break;

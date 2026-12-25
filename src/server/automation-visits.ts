@@ -1,5 +1,6 @@
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import { chunk, db, raw, schema } from "./db";
+import { retrying } from "./db/retry";
 import type { AutomationStep, VisitOutcome } from "./db/schema";
 import { dayOf } from "./time";
 
@@ -245,7 +246,7 @@ export async function deleteRuns(automation: string) {
 		`DELETE FROM automation_runs WHERE id IN (SELECT id FROM automation_runs WHERE automation_id = ? LIMIT ${PER_DELETE})`,
 	])
 		for (;;) {
-			const res = await raw(table, automation).run();
+			const res = await retrying(() => raw(table, automation).run());
 			if ((res.meta?.changes ?? 0) < PER_DELETE) break;
 		}
 }

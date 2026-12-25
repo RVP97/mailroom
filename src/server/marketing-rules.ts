@@ -1,5 +1,6 @@
 import { eq, type SQL, sql } from "drizzle-orm";
 import { db, schema } from "./db";
+import { retrying } from "./db/retry";
 import { validation } from "./errors";
 import { iso } from "./time";
 
@@ -60,6 +61,8 @@ export async function setMarketingRules(
 		if (!Number.isInteger(v.cap.days) || v.cap.days < 1 || v.cap.days > 90)
 			throw validation("The cap's window is 1 to 90 days");
 	}
+	const { orgOf } = await import("./brands");
+	const id = await orgOf(organizationId);
 	const set = {
 		...(v.quiet_mode !== undefined ? { quiet_mode: v.quiet_mode } : {}),
 		...(v.cap !== undefined
@@ -67,11 +70,13 @@ export async function setMarketingRules(
 			: {}),
 		updated_at: iso(now),
 	};
-	await db
-		.insert(schema.organizationSettings)
-		.values({ organization_id: organizationId, ...set })
-		.onConflictDoUpdate({ target: schema.organizationSettings.organization_id, set });
-	return marketingRules(organizationId);
+	await retrying(() =>
+		db
+			.insert(schema.organizationSettings)
+			.values({ organization_id: id, ...set })
+			.onConflictDoUpdate({ target: schema.organizationSettings.organization_id, set }),
+	);
+	return marketingRules(id);
 }
 
 /** The conversation that keeps an address quiet, as SQL on its brand and address. */
