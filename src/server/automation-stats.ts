@@ -63,10 +63,14 @@ export interface Range {
 	to?: string | null;
 }
 
-const DAY = /^\d{4}-\d{2}-\d{2}$/;
+const DAY = /^(\d{4})-(\d{2})-(\d{2})$/;
 const day = (x: string | null | undefined, field: string) => {
 	if (!x) return null;
-	if (!DAY.test(x) || Number.isNaN(Date.parse(x)))
+	const m = DAY.exec(x);
+	if (!m) throw validation(`${field}: a day, YYYY-MM-DD`);
+	const [y, mo, da] = [Number(m[1]), Number(m[2]), Number(m[3])];
+	const check = new Date(Date.UTC(y, mo - 1, da));
+	if (Number.isNaN(check.getTime()) || check.toISOString().slice(0, 10) !== x)
 		throw validation(`${field}: a day, YYYY-MM-DD`);
 	return x;
 };
@@ -439,8 +443,8 @@ export async function automationPeople(
 	const page = who ?? (await runPeople(x, o.of, range, before));
 	const rows = page.slice(0, PER_PAGE);
 	const people = new Map<string, Awaited<ReturnType<typeof peopleOf>>[number]>();
-	for (const part of chunk(rows.map((y) => y.run_id)))
-		for (const p of await peopleOf(part)) people.set(p.run_id, p);
+	for (const part of chunk(rows.map((y) => y.run_id).filter(Boolean)))
+		for (const p of await peopleOf(x.id, part)) people.set(p.run_id, p);
 	const last = rows.at(-1);
 	return {
 		object: "list" as const,
@@ -463,8 +467,12 @@ type Row = {
 	key?: string;
 };
 
-const peopleOf = (runs: string[]) =>
-	db.select(person).from(r).leftJoin(c, theContact).where(inArray(r.id, runs));
+const peopleOf = (automation: string, runs: string[]) =>
+	db
+		.select(person)
+		.from(r)
+		.leftJoin(c, theContact)
+		.where(and(eq(r.automation_id, automation), inArray(r.id, runs)));
 
 async function stepPeople(
 	x: Automation,
@@ -476,7 +484,10 @@ async function stepPeople(
 	const emailed = EMAILED[of];
 	if (emailed) {
 		const page = await emailPeopleQuery(x.id, step, range, emailed, before);
-		const runs = await visitsOf(page.map((y) => y.email_id));
+		const runs = await visitsOf(
+			x.id,
+			page.map((y) => y.email_id),
+		);
 		// One whose run was moved on by someone else as it went out has no visit: left out later,
 		// so the pages still go on.
 		return page.map((y) => ({
@@ -526,7 +537,7 @@ async function stepPeople(
 }
 
 /** The visits these emails were sent from. */
-async function visitsOf(emails: string[]) {
+async function visitsOf(automation: string, emails: string[]) {
 	const out = new Map<string, Row>();
 	for (const part of chunk(emails))
 		for (const y of await db
@@ -538,7 +549,7 @@ async function visitsOf(emails: string[]) {
 				outcome: v.outcome,
 			})
 			.from(v)
-			.where(inArray(v.email_id, part)))
+			.where(and(eq(v.automation_id, automation), inArray(v.email_id, part))))
 			out.set(y.email_id as string, y);
 	return out;
 }
