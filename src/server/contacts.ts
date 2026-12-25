@@ -504,7 +504,21 @@ export async function importContacts(
 				if (Number.isFinite(n)) properties[k] = n;
 			} else properties[k] = String(v);
 		}
-		clean.set(address, { ...r.data, email: address, properties });
+		const prev = clean.get(address);
+		if (prev) {
+			clean.set(address, {
+				email: address,
+				first_name: r.data.first_name?.trim() || prev.first_name,
+				last_name: r.data.last_name?.trim() || prev.last_name,
+				unsubscribed:
+					prev.unsubscribed === true || r.data.unsubscribed === true
+						? true
+						: (r.data.unsubscribed ?? prev.unsubscribed),
+				properties: { ...(prev.properties ?? {}), ...properties },
+			});
+		} else {
+			clean.set(address, { ...r.data, email: address, properties });
+		}
 	}
 	const list = [...clean.values()];
 	let added = 0;
@@ -534,6 +548,9 @@ export async function importContacts(
 					set: {
 						first_name: sql`COALESCE(excluded.first_name, ${ct.first_name})`,
 						last_name: sql`COALESCE(excluded.last_name, ${ct.last_name})`,
+						// Strictest wins: honor an import marking unsubscribed=true, and never re-subscribe someone already opted out.
+						unsubscribed: sql`CASE WHEN excluded.unsubscribed = 1 THEN 1 ELSE ${ct.unsubscribed} END`,
+						unsubscribed_at: sql`CASE WHEN excluded.unsubscribed = 1 AND ${ct.unsubscribed} = 0 THEN ${now} ELSE ${ct.unsubscribed_at} END`,
 						company_id: sql`COALESCE(${ct.company_id}, excluded.company_id)`,
 						properties: sql`CASE WHEN excluded.properties IS NULL THEN ${ct.properties} ELSE json_patch(COALESCE(${ct.properties}, '{}'), excluded.properties) END`,
 						updated_at: now,
@@ -557,11 +574,9 @@ export async function importContacts(
 						.onConflictDoNothing(),
 				),
 			);
-		// New contacts imported as unsubscribed are out of every broadcast email too, the same
-		// as one who used the link (existing contacts keep what they chose).
-		const out = chunk.filter(
-			(r, k) => r.unsubscribed && results[k]?.results?.[0]?.created_at === now,
-		);
+		// Imported contacts marked unsubscribed are out of every broadcast email too, the same
+		// as one who used the link (existing opted-out contacts stay opted out).
+		const out = chunk.filter((r) => r.unsubscribed === true);
 		if (out.length)
 			await batch(
 				out.map((r) =>

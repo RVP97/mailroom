@@ -10,8 +10,9 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { basename } from "node:path";
 import { parseArgs } from "node:util";
-import { parseCsv } from "./csv.mjs";
+import { detectCsvDelimiter, parseCsv } from "./csv.mjs";
 import { pullTemplates, pushTemplates, startDevServer } from "./dev-and-sync.mjs";
+import { formatMigrationSummary, parseMigrationFile, runMigration } from "./migrate.mjs";
 
 const HELP = `mailroom <command> [options]
 
@@ -26,56 +27,66 @@ const HELP = `mailroom <command> [options]
   dev         [--port <4025>]                                    local email catcher + preview inbox UI
   contacts    [--search <q>] [--segment <id>] [--limit <n>]      contacts
   import      <file.csv> [--segment <id>] [--topic <id>]         add or update contacts from a CSV
+  migrate     <file> [--source auto|mailchimp|beehiiv|loops|resend|intercom|zendesk|substack|kit|sendgrid|postmark]
+              [--dry-run] [--segment <id>] [--topic <id>]        migrate contacts, suppressions & companies
   broadcasts                                                     broadcasts and their state
   check       --subject <s> [--html <file|html>] [--text <t>] [--marketing]
   status                                                         can it send right now
   archive     [--kind emails|bodies|received] [--get <key>]      the long-term archive in R2
 
-Environment: MAILROOM_API_KEY (required except for dev), MAILROOM_URL (default http://localhost:3000).
+Environment: MAILROOM_API_KEY (required except for dev and migrate --dry-run), MAILROOM_URL (default http://localhost:3000).
 The CSV's first row names the columns: email (required), first_name, last_name, unsubscribed,
 and anything else goes to the contact's properties.`;
-
-const { values: o, positionals } = parseArgs({
-	allowPositionals: true,
-	options: {
-		json: { type: "boolean" },
-		brand: { type: "string" },
-		from: { type: "string" },
-		to: { type: "string" },
-		cc: { type: "string" },
-		bcc: { type: "string" },
-		"reply-to": { type: "string" },
-		subject: { type: "string" },
-		text: { type: "string" },
-		html: { type: "string" },
-		template: { type: "string" },
-		var: { type: "string", multiple: true },
-		tag: { type: "string", multiple: true },
-		at: { type: "string" },
-		status: { type: "string" },
-		search: { type: "string" },
-		segment: { type: "string" },
-		topic: { type: "string" },
-		limit: { type: "string" },
-		received: { type: "boolean" },
-		every: { type: "string" },
-		kind: { type: "string" },
-		get: { type: "string" },
-		marketing: { type: "boolean" },
-		dir: { type: "string" },
-		publish: { type: "boolean" },
-		port: { type: "string" },
-		help: { type: "boolean", short: "h" },
-	},
-});
-
-const BASE = (process.env.MAILROOM_URL ?? "http://localhost:3000").replace(/\/$/, "");
-const KEY = process.env.MAILROOM_API_KEY;
 
 const die = (message) => {
 	console.error(`mailroom: ${message}`);
 	process.exit(1);
 };
+
+let o;
+let positionals;
+try {
+	({ values: o, positionals } = parseArgs({
+		allowPositionals: true,
+		options: {
+			json: { type: "boolean" },
+			brand: { type: "string" },
+			from: { type: "string" },
+			to: { type: "string" },
+			cc: { type: "string" },
+			bcc: { type: "string" },
+			"reply-to": { type: "string" },
+			subject: { type: "string" },
+			text: { type: "string" },
+			html: { type: "string" },
+			template: { type: "string" },
+			var: { type: "string", multiple: true },
+			tag: { type: "string", multiple: true },
+			at: { type: "string" },
+			status: { type: "string" },
+			search: { type: "string" },
+			segment: { type: "string" },
+			topic: { type: "string" },
+			source: { type: "string" },
+			"dry-run": { type: "boolean" },
+			limit: { type: "string" },
+			received: { type: "boolean" },
+			every: { type: "string" },
+			kind: { type: "string" },
+			get: { type: "string" },
+			marketing: { type: "boolean" },
+			dir: { type: "string" },
+			publish: { type: "boolean" },
+			port: { type: "string" },
+			help: { type: "boolean", short: "h" },
+		},
+	}));
+} catch (err) {
+	die(err instanceof Error ? err.message : String(err));
+}
+
+const BASE = (process.env.MAILROOM_URL ?? "http://localhost:3000").replace(/\/$/, "");
+const KEY = process.env.MAILROOM_API_KEY;
 
 async function api(method, path, body, query = {}) {
 	if (!KEY) die("set MAILROOM_API_KEY (an API key from Mailroom › API keys)");
@@ -309,7 +320,8 @@ const commands = {
 
 	async import(file) {
 		if (!file) die("import needs a CSV file");
-		const rows = parseCsv(await readFile(file, "utf8").catch(() => die(`can't read ${file}`)));
+		const raw = await readFile(file, "utf8").catch(() => die(`can't read ${file}`));
+		const rows = parseCsv(raw, detectCsvDelimiter(raw));
 		const [head, ...data] = rows;
 		const cols = (head ?? []).map((h) =>
 			h
@@ -337,22 +349,45 @@ const commands = {
 				await api("POST", "/contact-properties", { key: c, type: "string" });
 				console.error(`Added the contact property ${c}.`);
 			}
-		const parsed = data
-			.map((r) => {
-				const contact = { email: r[at]?.trim(), properties: {} };
-				cols.forEach((c, i) => {
-					const v = r[i]?.trim();
-					if (i === at || !c || v === undefined || v === "") return;
-					if (known[c]) contact.first_name = v;
-					else if (last[c]) contact.last_name = v;
-					else if (c === "unsubscribed")
-						contact.unsubscribed = /^(1|true|yes|si|sí)$/i.test(v);
-					else if (/^[a-z]/.test(c)) contact.properties[c] = v;
+		const byEmail = new Map();
+		for (const r of data) {
+			const email = r[at]?.trim().toLowerCase();
+			if (!email) continue;
+			const contact = { email, properties: {} };
+			cols.forEach((c, i) => {
+				const v = r[i]?.trim();
+				if (i === at || !c || v === undefined || v === "") return;
+				if (known[c]) contact.first_name = v;
+				else if (last[c]) contact.last_name = v;
+				else if (c === "unsubscribed")
+					contact.unsubscribed = /^(1|true|yes|si|sí)$/i.test(v);
+				else if (/^[a-z]/.test(c)) contact.properties[c] = v;
+			});
+			const prev = byEmail.get(email);
+			if (prev) {
+				byEmail.set(email, {
+					email,
+					...(prev.first_name || contact.first_name
+						? { first_name: prev.first_name || contact.first_name }
+						: {}),
+					...(prev.last_name || contact.last_name
+						? { last_name: prev.last_name || contact.last_name }
+						: {}),
+					...(prev.unsubscribed === true || contact.unsubscribed === true
+						? { unsubscribed: true }
+						: contact.unsubscribed !== undefined || prev.unsubscribed !== undefined
+							? { unsubscribed: contact.unsubscribed ?? prev.unsubscribed }
+							: {}),
+					properties: { ...prev.properties, ...contact.properties },
 				});
-				if (!Object.keys(contact.properties).length) delete contact.properties;
-				return contact;
-			})
-			.filter((c) => c.email);
+			} else {
+				byEmail.set(email, contact);
+			}
+		}
+		const parsed = [...byEmail.values()].map((c) => {
+			if (!Object.keys(c.properties).length) delete c.properties;
+			return c;
+		});
 		let created = 0;
 		let updated = 0;
 		let skipped = 0;
@@ -386,7 +421,8 @@ const commands = {
 		if (!useBatch) {
 			const work = parsed.map((contact) => () => {
 				if (o.segment) contact.segments = [o.segment];
-				if (o.topic) contact.topics = [{ id: o.topic, subscription: "opt_in" }];
+				if (o.topic && !contact.unsubscribed)
+					contact.topics = [{ id: o.topic, subscription: "opt_in" }];
 				return api("POST", "/contacts", contact)
 					.then((x) => (x.created ? created++ : updated++))
 					.catch((e) => failed.push(`${contact.email}: ${e.message}`));
@@ -404,6 +440,22 @@ const commands = {
 			);
 			for (const f of failed) console.log(`  ${f}`);
 		});
+		if (failed.length) process.exitCode = 1;
+	},
+
+	async migrate(file) {
+		if (!file) die("migrate needs a CSV or JSON export file");
+		const content = await readFile(file, "utf8").catch(() => die(`can't read ${file}`));
+		const plan = parseMigrationFile(content, { source: o.source ?? "auto" });
+		const summary = await runMigration(api, plan, {
+			dryRun: !!o["dry-run"],
+			segment: o.segment,
+			topic: o.topic,
+			brand: o.brand,
+			onProgress: (msg) => console.error(msg),
+		});
+		print(summary, () => console.log(formatMigrationSummary(summary, basename(file))));
+		if (summary.errors.length) process.exitCode = 1;
 	},
 
 	async broadcasts() {
