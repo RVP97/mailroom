@@ -3,6 +3,7 @@ import { z } from "zod";
 import { BILLING_PROVIDERS, type BillingProvider } from "../lib/billing-providers";
 import { domainFromEmail, upsertCompany } from "./companies";
 import { db, schema } from "./db";
+import { retrying } from "./db/retry";
 import { baseUrl } from "./env";
 import { notFound, validation } from "./errors";
 import { decryptSecret, encryptSecret } from "./org-aws";
@@ -112,7 +113,12 @@ export async function saveBillingConnector(
 		await db
 			.update(schema.billingConnectors)
 			.set(row)
-			.where(eq(schema.billingConnectors.id, existing.id));
+			.where(
+				and(
+					eq(schema.billingConnectors.id, existing.id),
+					eq(schema.billingConnectors.organization_id, brandId),
+				),
+			);
 	} else {
 		await db.insert(schema.billingConnectors).values(row);
 	}
@@ -302,9 +308,12 @@ function stripeMonthly(items: Json[], currency: string) {
 		if (recurring.usage_type === "metered") continue;
 		const amount = num(price.unit_amount ?? price.unit_amount_decimal);
 		const months = perMonth(recurring.interval, recurring.interval_count);
-		if (!Number.isFinite(amount) || months === null) return null;
+		if (!Number.isFinite(amount) || amount < 0 || months === null) return null;
 		const pack = obj(price.transform_quantity);
-		const units = num(item.quantity ?? 1) / (num(pack.divide_by) || 1);
+		const qty = num(item.quantity ?? 1);
+		const div = num(pack.divide_by ?? 1);
+		if (!Number.isFinite(qty) || qty < 0 || !Number.isFinite(div) || div <= 0) return null;
+		const units = qty / div;
 		total += amount * (pack.round === "down" ? Math.floor(units) : Math.ceil(units)) * months;
 	}
 	return cents(major(total, currency));
@@ -455,12 +464,16 @@ function readLemon(payload: Json, now: number): BillingEvent {
 	const id = str(obj(payload.data).id);
 	const currency = currencyOf(attrs.currency);
 	const total = num(attrs.total ?? attrs.subtotal);
-	const value = total > 0 ? total / 100 : null;
+	const value = total > 0 ? major(total, currency) : null;
 	const plan = str(attrs.variant_name) ?? str(attrs.product_name);
 	const paying = type.startsWith("subscription_payment_");
 	const subscriptionId = paying ? str(attrs.subscription_id) : id;
-	const paid =
-		value !== null && (type === "order_created" || type === "subscription_payment_success");
+	const orderPaid =
+		type === "order_created" &&
+		(!attrs.status || String(attrs.status).toLowerCase() === "paid");
+	const paid = value !== null && (orderPaid || type === "subscription_payment_success");
+	// An order and its first subscription payment share the same order id: count revenue once.
+	const paidRef = type === "order_created" ? id : str(attrs.order_id);
 	return {
 		event: LEMON_EVENTS[type] ?? eventName(type),
 		at: timeOf(attrs.updated_at, now),
@@ -471,12 +484,17 @@ function readLemon(payload: Json, now: number): BillingEvent {
 		subscription:
 			type.startsWith("subscription_") && subscriptionId
 				? type === "subscription_payment_success"
-					? { id: subscriptionId, status: "active", mrr: value ?? undefined, currency }
+					? {
+							id: subscriptionId,
+							status: "active",
+							mrr: value !== null ? cents(value) : undefined,
+							currency,
+						}
 					: paying
 						? null
 						: { id: subscriptionId, status: str(attrs.status) ?? "", plan, currency }
 				: null,
-		paid: paid ? { ref: null, value: value as number, currency } : null,
+		paid: paid ? { ref: paidRef, value: value as number, currency } : null,
 		data: {
 			provider: "lemonsqueezy",
 			ls_type: type,
@@ -525,14 +543,16 @@ async function saveSubscription(connectorId: string, customerId: string, e: Bill
 		e.event === "billing.subscription_started"
 			? sql`${subscriptions.event_at} < ${e.at}`
 			: sql`(${subscriptions.event_at} < ${e.at} OR (${subscriptions.event_at} = ${e.at} AND ${subscriptions.status} <> 'canceled'))`;
-	await db
-		.insert(subscriptions)
-		.values({ connector_id: connectorId, subscription_id: s.id, ...set })
-		.onConflictDoUpdate({
-			target: [subscriptions.connector_id, subscriptions.subscription_id],
-			set,
-			setWhere: later,
-		});
+	await retrying(async () =>
+		db
+			.insert(subscriptions)
+			.values({ connector_id: connectorId, subscription_id: s.id, ...set })
+			.onConflictDoUpdate({
+				target: [subscriptions.connector_id, subscriptions.subscription_id],
+				set,
+				setWhere: later,
+			}),
+	);
 }
 
 /**
@@ -553,7 +573,8 @@ async function syncCompany(
 	const paying = sql`s.status IN ('active', 'past_due')`;
 	const current = sql`s.status IN ('active', 'past_due', 'trialing', 'on_trial')`;
 	const update = async () => {
-		const res = await db.run(sql`UPDATE companies SET
+		const res = await retrying(async () =>
+			db.run(sql`UPDATE companies SET
 			mrr = CASE WHEN EXISTS (SELECT 1 ${theirs} AND ${paying} AND s.mrr IS NULL) THEN mrr
 				ELSE (SELECT round(coalesce(sum(s.mrr), 0), 2) ${theirs} AND ${paying}
 					AND s.currency = (SELECT s.currency ${theirs} AND ${paying} ORDER BY s.event_at DESC LIMIT 1)) END,
@@ -563,7 +584,8 @@ async function syncCompany(
 					WHERE connector_id = ${c.id} AND customer_id = ${customerId} AND plan IS NOT NULL)
 				THEN NULL ELSE plan END),
 			updated_at = ${iso(now)}
-			WHERE organization_id = ${c.organization_id} AND domain = ${domain}`);
+			WHERE organization_id = ${c.organization_id} AND domain = ${domain}`),
+		);
 		return (res.meta.changes ?? 0) > 0;
 	};
 	if (await update()) return;
@@ -606,6 +628,31 @@ async function record(
 	await recordEvent(c.organization_id, { event, email: who.email, data }, now);
 }
 
+type PendingEvent = {
+	event: string;
+	data: Json;
+	paid?: BillingEvent["paid"];
+};
+
+async function recordWithPaid(
+	c: BillingConnectorRow,
+	who: { email: string; name: string | null },
+	event: string,
+	data: Json,
+	paid: BillingEvent["paid"],
+	now: number,
+) {
+	if (!paid) return record(c, who, event, data, now);
+	const { value, currency } = paid;
+	const counted = () => record(c, who, event, { ...data, value, currency }, now);
+	if (!paid.ref) return counted();
+	// `value` makes an event a purchase in Revenue. A checkout and its invoice tell of one payment:
+	// the first has the value, the other says the amount only.
+	const first = await once(`billing-paid:${c.id}:${paid.ref}`, counted, now);
+	if (first.state !== "ran")
+		await record(c, who, event, { ...data, amount: value, currency }, now);
+}
+
 /** Records what waited for this customer's email, oldest first. */
 async function recordWaiting(
 	c: BillingConnectorRow,
@@ -622,10 +669,11 @@ async function recordWaiting(
 		// Whoever deletes it records it.
 		const [row] = await db.delete(pending).where(eq(pending.id, id)).returning();
 		if (!row || row.created_at < iso(now - WAIT_MS)) continue;
+		const payload = row.event as PendingEvent;
 		try {
-			await record(c, who, row.event.event, row.event.data, now);
+			await recordWithPaid(c, who, payload.event, payload.data, payload.paid ?? null, now);
 		} catch (error) {
-			await db.insert(pending).values(row);
+			await retrying(async () => db.insert(pending).values(row).onConflictDoNothing());
 			throw error;
 		}
 	}
@@ -639,26 +687,28 @@ async function takeEvent(c: BillingConnectorRow, e: BillingEvent, now: number) {
 	await saveSubscription(c.id, customerId, e);
 	const before = await customerOf(c.id, customerId);
 	if (e.email)
-		await db
-			.insert(customers)
-			.values({
-				connector_id: c.id,
-				customer_id: customerId,
-				email: e.email,
-				name: e.name,
-				domain: domainFromEmail(e.email),
-				event_at: e.at,
-			})
-			.onConflictDoUpdate({
-				target: [customers.connector_id, customers.customer_id],
-				set: {
-					email: e.email,
-					...(e.name ? { name: e.name } : {}),
-					domain: domainFromEmail(e.email),
+		await retrying(async () =>
+			db
+				.insert(customers)
+				.values({
+					connector_id: c.id,
+					customer_id: customerId,
+					email: e.email as string,
+					name: e.name,
+					domain: domainFromEmail(e.email as string),
 					event_at: e.at,
-				},
-				setWhere: lte(customers.event_at, e.at),
-			});
+				})
+				.onConflictDoUpdate({
+					target: [customers.connector_id, customers.customer_id],
+					set: {
+						email: e.email as string,
+						...(e.name ? { name: e.name } : {}),
+						domain: domainFromEmail(e.email as string),
+						event_at: e.at,
+					},
+					setWhere: lte(customers.event_at, e.at),
+				}),
+		);
 	const known = e.email ? await customerOf(c.id, customerId) : before;
 
 	if (known && (e.subscription || known.domain !== before?.domain)) {
@@ -686,11 +736,16 @@ async function takeEvent(c: BillingConnectorRow, e: BillingEvent, now: number) {
 		...(s?.mrr ? { mrr: s.mrr, currency: s.currency } : {}),
 	};
 	if (!known) {
+		const queued: PendingEvent = {
+			event: e.event,
+			data,
+			...(e.paid ? { paid: e.paid } : {}),
+		};
 		await db.insert(pending).values({
 			id: crypto.randomUUID(),
 			connector_id: c.id,
 			customer_id: customerId,
-			event: { event: e.event, data },
+			event: queued as (typeof pending.$inferInsert)["event"],
 			created_at: iso(now),
 		});
 		// The email may have come while this was being written.
@@ -698,22 +753,15 @@ async function takeEvent(c: BillingConnectorRow, e: BillingEvent, now: number) {
 		if (since) await recordWaiting(c, customerId, since, now);
 		return;
 	}
-	const { event, paid } = e;
-	const who = { email: e.email ?? known.email, name: e.name };
-	if (!paid) return record(c, who, event, data, now);
-	const { value, currency } = paid;
-	const counted = () => record(c, who, event, { ...data, value, currency }, now);
-	if (!paid.ref) return counted();
-	// `value` makes an event a purchase in Revenue. A checkout and its invoice tell of one payment:
-	// the first has the value, the other says the amount only.
-	const first = await once(`billing-paid:${c.id}:${paid.ref}`, counted, now);
-	if (first.state !== "ran")
-		await record(c, who, event, { ...data, amount: value, currency }, now);
+	const who = { email: e.email ?? known.email, name: e.name ?? known.name };
+	await recordWithPaid(c, who, e.event, data, e.paid, now);
 }
 
 /** Daily (cron.ts). */
 export async function purgeBillingPending(now = Date.now()) {
-	await db.delete(pending).where(lt(pending.created_at, iso(now - WAIT_MS)));
+	await retrying(async () =>
+		db.delete(pending).where(lt(pending.created_at, iso(now - WAIT_MS))),
+	);
 }
 
 async function sha256(text: string) {
@@ -739,14 +787,16 @@ export async function handleBillingWebhook(
 	const rawBody = await request.text();
 	const secret = await decryptSecret(connector.secret_encrypted);
 	if (!(await verifyBillingSignature(provider, secret, rawBody, request.headers, now))) {
-		await db
-			.update(schema.billingConnectors)
-			.set({
-				last_error:
-					"An event was refused: its signature doesn't match the signing secret, or it was signed more than 5 minutes ago",
-				updated_at: iso(now),
-			})
-			.where(eq(schema.billingConnectors.id, connector.id));
+		await retrying(async () =>
+			db
+				.update(schema.billingConnectors)
+				.set({
+					last_error:
+						"An event was refused: its signature doesn't match the signing secret, or it was signed more than 5 minutes ago",
+					updated_at: iso(now),
+				})
+				.where(eq(schema.billingConnectors.id, connector.id)),
+		).catch(() => {});
 		return new Response("Invalid signature", { status: 401 });
 	}
 

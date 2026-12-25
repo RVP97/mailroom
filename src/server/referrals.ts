@@ -2,7 +2,7 @@ import { and, desc, eq, gt, isNull, sql } from "drizzle-orm";
 import type { Contact } from "./contacts";
 import { db, schema } from "./db";
 import type { ReferralReward } from "./db/schema";
-import { publicUrl } from "./public-host";
+import { publicUrl, shownHere } from "./public-host";
 import { iso } from "./time";
 
 /**
@@ -105,16 +105,17 @@ export async function handleReferralPage(code: string, signature: string) {
 				.from(ct)
 				.where(eq(ct.referral_code, code))
 				.get();
-	const program = c ? await programOf(c.organization_id) : null;
+	const allowed = c && shownHere(c.organization_id) ? c : null;
+	const program = allowed ? await programOf(allowed.organization_id) : null;
+	const nonce = crypto.randomUUID().replace(/-/g, "");
 	const headers = {
 		"content-type": "text/html; charset=utf-8",
 		"cache-control": "no-store",
 		"referrer-policy": "no-referrer",
-		"content-security-policy":
-			"default-src 'none'; img-src * data:; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com data:; script-src 'unsafe-inline'",
+		"content-security-policy": `default-src 'none'; img-src * data:; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com data:; script-src 'nonce-${nonce}'; base-uri 'none'; frame-ancestors 'none'`,
 	};
-	if (!c || !program) {
-		const d = await dressOf(null, c?.organization_id ?? "");
+	if (!allowed || !program) {
+		const d = await dressOf(null, allowed?.organization_id ?? "");
 		return new Response(
 			dressPage(d, {
 				title: "Not available",
@@ -125,8 +126,8 @@ export async function handleReferralPage(code: string, signature: string) {
 			{ status: 404, headers },
 		);
 	}
-	const d = await dressOf(program, c.organization_id);
-	const count = c.referrals ?? 0;
+	const d = await dressOf(program, allowed.organization_id);
+	const count = allowed.referrals ?? 0;
 	const rewards = rewardsOf(program.referral_rewards);
 	const next = rewards.find((r) => r.count > count) ?? null;
 	const pct = next ? Math.round((count / next.count) * 100) : 100;
@@ -140,16 +141,16 @@ export async function handleReferralPage(code: string, signature: string) {
 		["LinkedIn", `https://www.linkedin.com/sharing/share-offsite/?url=${enc(link)}`],
 		["Email", `mailto:?subject=${enc(program.name)}&body=${enc(`${text}\n\n${link}`)}`],
 	] as const;
-	const hello = c.first_name ? `${esc(c.first_name)}, share` : "Share";
+	const hello = allowed.first_name ? `${esc(allowed.first_name)}, share` : "Share";
 	const left = next ? next.count - count : 0;
 	const body = `${dressBar(d)}<main><div class="box"><p class="eyebrow">Referral program</p><h1>${hello} ${esc(program.name)}</h1><p class="lead">${next ? `Every friend who subscribes with your link counts once they confirm. Bring ${left} more for <b>${esc(next.reward)}</b>.` : rewards.length ? "You've reached every reward. Thank you for sharing!" : "Every friend who subscribes with your link counts once they confirm."}</p>
 <div class="count"><b>${count.toLocaleString("en-US")}</b><span>${count === 1 ? "friend has" : "friends have"} subscribed</span></div>
 ${next ? `<p class="next">${count} of ${next.count} for ${esc(next.reward)}</p><div class="track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><i style="width:${Math.max(pct, 3)}%"></i></div>` : ""}
-<div class="copy"><input id="link" readonly value="${esc(link)}" aria-label="Your link" onclick="this.select()"><button class="mrw-btn" type="button" id="copy">Copy link</button></div>
+<div class="copy"><input id="link" readonly value="${esc(link)}" aria-label="Your link"><button class="mrw-btn" type="button" id="copy">Copy link</button></div>
 <div class="share">${shares.map(([l, u]) => `<a class="mrw-ghost" href="${esc(u)}" target="_blank" rel="noopener">${l}</a>`).join("")}</div></div>
 ${rewards.length ? `<div class="box"><h2>Rewards</h2><ol>${rewards.map((r) => `<li class="${r.count <= count ? "got" : ""}"><span class="n">${r.count}</span><span class="r">${esc(r.reward)}</span><span class="s">${r.count <= count ? "Unlocked" : `${r.count - count} to go`}</span></li>`).join("")}</ol></div>` : ""}
 <p class="foot">This page is just for you. Your link is the one to share.</p></main>
-<script>document.getElementById("copy").addEventListener("click",function(){var i=document.getElementById("link"),b=this;i.select();(navigator.clipboard?navigator.clipboard.writeText(i.value):Promise.reject()).catch(function(){document.execCommand("copy")}).finally(function(){b.textContent="Copied";setTimeout(function(){b.textContent="Copy link"},1600)})});</script>`;
+<script nonce="${nonce}">var i=document.getElementById("link");i.addEventListener("click",function(){i.select()});document.getElementById("copy").addEventListener("click",function(){var b=this;i.select();(navigator.clipboard?navigator.clipboard.writeText(i.value):Promise.reject()).catch(function(){document.execCommand("copy")}).finally(function(){b.textContent="Copied";setTimeout(function(){b.textContent="Copy link"},1600)})});</script>`;
 	return new Response(
 		dressPage(d, {
 			title: `Share ${program.name}`,
@@ -195,12 +196,23 @@ export async function creditReferral(
 		.from(ct)
 		.where(and(eq(ct.referral_code, code), eq(ct.organization_id, brand)))
 		.get();
-	if (!referrer || referrer.id === friend.id || referrer.email === friend.email) return null;
-	await db.update(ct).set({ referred_by: referrer.id }).where(eq(ct.id, friend.id));
+	if (
+		!referrer ||
+		referrer.id === friend.id ||
+		referrer.email.toLowerCase() === friend.email.toLowerCase()
+	)
+		return null;
+	// Atomic single-credit claim: a friend is credited to at most one referrer, once.
+	const [claimed] = await db
+		.update(ct)
+		.set({ referred_by: referrer.id })
+		.where(and(eq(ct.id, friend.id), eq(ct.organization_id, brand), isNull(ct.referred_by)))
+		.returning({ id: ct.id });
+	if (!claimed) return null;
 	const [row] = await db
 		.update(ct)
 		.set({ referrals: sql`${ct.referrals} + 1`, updated_at: iso(now) })
-		.where(eq(ct.id, referrer.id))
+		.where(and(eq(ct.id, referrer.id), eq(ct.organization_id, brand)))
 		.returning({ referrals: ct.referrals });
 	const count = row?.referrals ?? referrer.referrals + 1;
 	const program = await programOf(brand);
@@ -315,7 +327,11 @@ export async function contactReferrals(c: Contact) {
 	};
 	const [by, friends, ahead] = await Promise.all([
 		c.referred_by
-			? db.select(person).from(ct).where(eq(ct.id, c.referred_by)).get()
+			? db
+					.select(person)
+					.from(ct)
+					.where(and(eq(ct.id, c.referred_by), eq(ct.organization_id, c.organization_id)))
+					.get()
 			: Promise.resolve(undefined),
 		db
 			.select(person)
@@ -377,7 +393,7 @@ export async function handleReferral(code: string) {
 				.where(eq(ct.referral_code, code))
 				.get()
 		: null;
-	const program = c ? await programOf(c.organization_id) : null;
+	const program = c && shownHere(c.organization_id) ? await programOf(c.organization_id) : null;
 	if (!program?.form_id)
 		return new Response("This link isn't available.", {
 			status: 404,

@@ -61,9 +61,16 @@ function offsetMinutes(now: number) {
 	return Math.round((Date.parse(`${today}T00:00:00Z`) - Date.parse(dayRange(today)[0])) / 60_000);
 }
 
+/** Strips a display name like `"@team" <a@b.com>` to `a@b.com` before extracting the domain. */
+const angleOrRaw = (col: SQL) =>
+	sql`CASE WHEN instr(${col}, '<') > 0 THEN substr(${col}, instr(${col}, '<') + 1) ELSE ${col} END`;
+const domainOfExpr = (col: SQL) => {
+	const addr = angleOrRaw(col);
+	return sql<string>`lower(rtrim(substr(${addr}, instr(${addr}, '@') + 1), '> '))`;
+};
 /** The first recipient's domain, without a display name's closing bracket. */
-const firstTo = sql`lower(rtrim(substr(json_extract(${e.to}, '$[0]'), instr(json_extract(${e.to}, '$[0]'), '@') + 1), '> '))`;
-const fromDomain = sql<string>`lower(rtrim(substr(${e.from}, instr(${e.from}, '@') + 1), '> '))`;
+const firstTo = domainOfExpr(sql`json_extract(${e.to}, '$[0]')`);
+const fromDomain = domainOfExpr(sql`${e.from}`);
 
 /** Time-to-inbox buckets, in seconds: what someone waiting for a code would feel. */
 export const BUCKETS = [
@@ -221,9 +228,9 @@ export async function insightDetail(
 
 	const seconds = sample.map((r) => Math.max(0, n(r.seconds))).sort((a, b) => a - b);
 	const toOpen = sample
-		.map((r) => r.toOpen)
-		.filter((v): v is number => v !== null && v !== undefined)
-		.map((v) => Math.max(0, Number(v)))
+		.map((r) => (r.toOpen === null || r.toOpen === undefined ? Number.NaN : Number(r.toOpen)))
+		.filter((v) => Number.isFinite(v))
+		.map((v) => Math.max(0, v))
 		.sort((a, b) => a - b);
 	const latencyBy = new Map<Provider, number[]>();
 	for (const r of sample) {

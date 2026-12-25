@@ -163,16 +163,15 @@ export async function statsByTag(scope: Scope, days: number, now = Date.now(), l
 				inScope(e.organization_id, scope),
 				gte(e.created_at, iso(now - days * DAY)),
 				sql`${e.tags} IS NOT NULL`,
+				sql`json_extract(t.value, '$.name') IS NOT NULL`,
+				sql`substr(json_extract(t.value, '$.name'), 1, 9) != 'mailroom_'`,
 				wentOut,
 			),
 		)
 		.groupBy(sql`1, 2`)
 		.orderBy(sql`3 DESC`)
-		.limit(limit + 20);
-	return rows
-		.filter((r) => r.name && !r.name.startsWith("mailroom_"))
-		.slice(0, limit)
-		.map((r) => ({ name: r.name, value: r.value ?? "", ...groupStats(r) }));
+		.limit(limit);
+	return rows.map((r) => ({ name: r.name, value: r.value ?? "", ...groupStats(r) }));
 }
 
 /**
@@ -180,7 +179,7 @@ export async function statsByTag(scope: Scope, days: number, now = Date.now(), l
  * own SES tenant, so their bounces and complaints don't touch receipts and codes).
  */
 export async function statsByStream(scope: Scope, days: number, now = Date.now()) {
-	const from = lastDays(days, now)[0] as string;
+	const from = lastDays(Math.max(1, days), now)[0] as string;
 	const ds = schema.domainStats;
 	const d = schema.domains;
 	const rows = await db

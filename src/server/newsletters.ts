@@ -22,12 +22,14 @@ import {
 	wordOf,
 } from "../lib/newsletter-look";
 import { type FeedItem, parseFeed } from "../lib/rss";
+import { isPrivateWebhookHost } from "../lib/safe-url";
 import { esc, parseDesign } from "../lib/signup-form-render";
 import { fill } from "../lib/template-fill";
 import { bareAddress } from "./aws/mime";
 import type { Broadcast } from "./broadcasts";
 import type { Contact } from "./contacts";
-import { db, schema } from "./db";
+import { chunk, db, schema } from "./db";
+import { retrying } from "./db/retry";
 import type { NewsletterLook, PageWord, ReferralReward } from "./db/schema";
 import { ApiError, notFound, validation } from "./errors";
 import { domainFor, type OrgContext, orgContext } from "./org";
@@ -67,7 +69,7 @@ const imageUrl = z
 	.string()
 	.trim()
 	.max(2000)
-	.regex(/^(https?:\/\/|\/media\/)\S+$/, "an image's https:// address");
+	.regex(/^(https?:\/\/|\/media\/)[^\s'"()\\]+$/, "an image's https:// address");
 const hex = z.string().regex(/^#[0-9a-f]{6}$/i, "a color like #1f6feb");
 
 const lookInput = z.object({
@@ -228,7 +230,10 @@ async function checkRefs(brand: string, v: Partial<z.output<typeof newsletterInp
 		throw validation("topic_id: no such topic in this brand");
 	if (v.form_id && !(await owned(schema.signupForms, v.form_id)))
 		throw validation("form_id: no such sign-up form in this brand");
+	if (v.rss_url && isPrivateWebhookHost(v.rss_url))
+		throw validation("rss_url: private or local addresses aren't allowed");
 	if (v.from) {
+		if (/[\r\n\0]/.test(v.from)) throw validation("from: line breaks aren't allowed");
 		const domain = bareAddress(v.from).toLowerCase().split("@")[1] ?? "";
 		const ctx = await orgContext(brand);
 		if (!ctx.domains.some((d) => d.name === domain))
@@ -334,16 +339,21 @@ export async function updateNewsletter(brand: string, id: string, raw: unknown, 
 					: x.referral_rewards,
 			updated_at: iso(now),
 		})
-		.where(eq(nl.id, id))
+		.where(and(eq(nl.id, id), eq(nl.organization_id, brand)))
 		.returning();
+	cache.delete(id);
 	return row as Newsletter;
 }
 
 /** Its issues stay, as one-off broadcasts. */
 export async function deleteNewsletter(brand: string, id: string) {
 	const x = await getNewsletter(brand, id);
-	await db.update(b).set({ newsletter_id: null }).where(eq(b.newsletter_id, id));
-	await db.delete(nl).where(eq(nl.id, id));
+	await db
+		.update(b)
+		.set({ newsletter_id: null })
+		.where(and(eq(b.newsletter_id, id), eq(b.organization_id, brand)));
+	await db.delete(nl).where(and(eq(nl.id, id), eq(nl.organization_id, brand)));
+	cache.delete(id);
 	return x;
 }
 
@@ -386,12 +396,16 @@ export async function latestIssue(n: Newsletter) {
 /** Issue counts, for the dashboard's list. */
 export async function issueCounts(ids: string[]) {
 	if (!ids.length) return new Map<string, number>();
-	const rows = await db
-		.select({ id: b.newsletter_id, n: sql<number>`COUNT(*)` })
-		.from(b)
-		.where(and(inArray(b.newsletter_id, ids), inArray(b.status, [...SENT])))
-		.groupBy(b.newsletter_id);
-	return new Map(rows.map((r) => [r.id as string, Number(r.n)]));
+	const counts = new Map<string, number>();
+	for (const part of chunk(ids, 80)) {
+		const rows = await db
+			.select({ id: b.newsletter_id, n: sql<number>`COUNT(*)` })
+			.from(b)
+			.where(and(inArray(b.newsletter_id, part), inArray(b.status, [...SENT])))
+			.groupBy(b.newsletter_id);
+		for (const r of rows) counts.set(r.id as string, Number(r.n));
+	}
+	return counts;
 }
 
 /** Gives an issue its archive address (once, when it's first sent). */
@@ -712,21 +726,41 @@ html,body{margin:0}body{background:var(--bg);color:var(--ink)}
 		.replace(/<title>[\s\S]*?<\/title>/i, "")
 		.replace(/<head[^>]*>/i, (m) => `${m}<meta charset="utf-8">${meta}`)
 		.replace(/<body([^>]*)>/i, (m) => `${m}${bar}`)
-		.replace(/<\/body>/i, `${after}</body>`);
+		.replace(/<\/body>/i, () => `${after}</body>`);
 	return doc;
+}
+
+/** Encodes CSS url() delimiter characters before HTML attribute escaping (only http(s) or /media/). */
+function safeCssUrl(u: string | null) {
+	if (!u || !/^(?:https?:\/\/|\/media\/)/i.test(u)) return null;
+	const resolved = absolute(u);
+	if (!resolved) return null;
+	return resolved.replace(
+		/['"()\\\s]/g,
+		(ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0")}`,
+	);
 }
 
 /** Its front page with settings not saved yet (the dashboard's preview); bad values are left out. */
 export async function previewArchive(n: Newsletter, raw: Record<string, unknown>) {
 	const v = newsletterInput.partial().safeParse(raw);
 	const f = v.success ? v.data : {};
+	const parsedLook =
+		f.look !== undefined
+			? f.look
+			: raw.look !== undefined
+				? (() => {
+						const l = lookInput.partial().safeParse(raw.look);
+						return l.success ? l.data : undefined;
+					})()
+				: undefined;
 	const next: Newsletter = {
 		...n,
 		name: f.name || n.name,
 		description: f.description !== undefined ? f.description || null : n.description,
 		accent: f.accent !== undefined ? f.accent || null : n.accent,
 		form_id: f.form_id !== undefined ? f.form_id || null : n.form_id,
-		look: (f.look !== undefined ? f.look : (raw.look as NewsletterLook | undefined)) ?? n.look,
+		look: (parsedLook as NewsletterLook | null | undefined) ?? n.look,
 	};
 	return archivePage(next, new URL(newsletterUrl(n.slug)));
 }
@@ -743,7 +777,13 @@ export async function archivePage(n: Newsletter, u: URL) {
 		const f = await db
 			.select()
 			.from(schema.signupForms)
-			.where(and(eq(schema.signupForms.id, n.form_id), eq(schema.signupForms.enabled, true)))
+			.where(
+				and(
+					eq(schema.signupForms.id, n.form_id),
+					eq(schema.signupForms.organization_id, n.organization_id),
+					eq(schema.signupForms.enabled, true),
+				),
+			)
 			.get();
 		if (f) {
 			const { renderInput, carried } = await import("./signup-forms");
@@ -770,7 +810,7 @@ export async function archivePage(n: Newsletter, u: URL) {
 	const values = { FIRST_NAME: "", LAST_NAME: "", EMAIL: "" };
 	const clean = (s: string) => fill(s, values).replace(/\{\{\{[^}]*\}\}\}/g, "");
 	const url = newsletterUrl(n.slug);
-	const href = (x: Broadcast) => `${url}/${esc(x.slug ?? "")}`;
+	const href = (x: Broadcast) => `${esc(url)}/${esc(x.slug ?? "")}`;
 	const preview = (x: Broadcast) =>
 		x.preview_text ? `<span class="p">${esc(clean(x.preview_text))}</span>` : "";
 	let list: string;
@@ -802,7 +842,8 @@ export async function archivePage(n: Newsletter, u: URL) {
 	const subscribe = form
 		? `<section id="subscribe" class="sub ${l.form_position}">${form}</section>`
 		: "";
-	const image = l.cover ?? (issues[0] ? firstImage(issues[0]) : null);
+	const cover = safeCssUrl(l.cover);
+	const image = cover ?? (issues[0] ? firstImage(issues[0]) : null);
 	const head = `${n.description ? `<meta name="description" content="${esc(n.description)}"><meta property="og:description" content="${esc(n.description)}">` : ""}<meta property="og:title" content="${esc(n.name)}"><meta property="og:type" content="website"><meta property="og:url" content="${esc(url)}">${image ? `<meta property="og:image" content="${esc(absolute(image) ?? "")}"><meta name="twitter:card" content="summary_large_image">` : ""}${d.logo ? `<link rel="icon" href="${esc(d.logo)}">` : ""}<link rel="canonical" href="${esc(url)}"><link rel="alternate" type="application/rss+xml" title="${esc(n.name)}" href="${esc(url)}/feed.xml">`;
 	const left = l.align === "left";
 	// "-" hides the heading; empty is the default.
@@ -845,12 +886,12 @@ h1{margin:0;font-size:clamp(30px,6vw,46px);line-height:1.1;letter-spacing:-.025e
 .empty{padding:28px 4px;color:var(--soft);border-top:1px solid var(--line);border-bottom:1px solid var(--line);margin:0}
 footer{margin-top:56px;padding-top:24px;border-top:1px solid var(--line);display:flex;flex-wrap:wrap;gap:8px 16px;justify-content:space-between;font-size:13px;color:var(--mute)}
 footer a{color:inherit}`;
-	const body = `${l.cover ? `<div class="cover" style="background-image:url('${esc(absolute(l.cover) ?? "").replace(/'/g, "%27")}')"></div>` : ""}<main><header class="hero${d.logo ? "" : " no-logo"}">${d.logo ? `<img class="logo" src="${esc(d.logo)}" alt="${esc(d.brand)}">` : ""}<h1>${esc(n.name)}</h1>${n.description ? `<p>${esc(n.description)}</p>` : ""}${links}${count ? `<div class="meta">${count}</div>` : ""}</header>${l.form_position === "top" ? subscribe : ""}<section>${heading ? `<h2>${esc(heading)}</h2>` : ""}${list}</section>${l.form_position === "bottom" ? subscribe : ""}<footer><span>${footer}</span>${l.show_rss ? `<a href="${esc(url)}/feed.xml">RSS feed</a>` : ""}</footer></main>`;
+	const body = `${cover ? `<div class="cover" style="background-image:url('${esc(cover)}')"></div>` : ""}<main><header class="hero${d.logo ? "" : " no-logo"}">${d.logo ? `<img class="logo" src="${esc(d.logo)}" alt="${esc(d.brand)}">` : ""}<h1>${esc(n.name)}</h1>${n.description ? `<p>${esc(n.description)}</p>` : ""}${links}${count ? `<div class="meta">${count}</div>` : ""}</header>${l.form_position === "top" ? subscribe : ""}<section>${heading ? `<h2>${esc(heading)}</h2>` : ""}${list}</section>${l.form_position === "bottom" ? subscribe : ""}<footer><span>${footer}</span>${l.show_rss ? `<a href="${esc(url)}/feed.xml">RSS feed</a>` : ""}</footer></main>`;
 	return dressPage(d, {
 		title: n.name,
 		head,
 		css,
-		body: l.cover ? `<div class="has-cover">${body}</div>` : body,
+		body: cover ? `<div class="has-cover">${body}</div>` : body,
 	});
 }
 
@@ -895,7 +936,7 @@ export async function handleNewsletterPage(request: Request): Promise<Response> 
 			.from(b)
 			.where(eq(b.id, view[1] as string))
 			.get();
-		if (!x || x.status === "draft" || x.status === "canceled" || !shownHere(x.organization_id))
+		if (!x || !(SENT as readonly string[]).includes(x.status) || !shownHere(x.organization_id))
 			return missing();
 		const n = await newsletterOf(x.newsletter_id);
 		// An issue on the archive has one address.
@@ -1090,15 +1131,37 @@ export function digestDesign(
 	};
 }
 
+const MAX_FEED_REDIRECTS = 5;
+
 async function readFeed(url: string) {
-	const res = await fetch(url, {
-		headers: {
-			"user-agent": "Mailroom RSS (+https://github.com/RVP97/mailroom)",
-			accept: "application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.5",
-		},
-		signal: AbortSignal.timeout(10_000),
-		redirect: "follow",
-	});
+	let current = url;
+	let res: Response | undefined;
+	for (let hop = 0; hop <= MAX_FEED_REDIRECTS; hop++) {
+		if (isPrivateWebhookHost(current))
+			throw new Error("Private or local feed addresses aren't allowed");
+		const next = await fetch(current, {
+			headers: {
+				"user-agent": "Mailroom RSS (+https://github.com/RVP97/mailroom)",
+				accept: "application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.5",
+			},
+			signal: AbortSignal.timeout(10_000),
+			redirect: "manual",
+		});
+		if (next.status >= 300 && next.status < 400) {
+			const loc = next.headers.get("location");
+			next.body?.cancel().catch(() => {});
+			if (!loc) {
+				res = next;
+				break;
+			}
+			if (hop === MAX_FEED_REDIRECTS) throw new Error("Too many redirects");
+			current = new URL(loc, current).toString();
+			continue;
+		}
+		res = next;
+		break;
+	}
+	if (!res) throw new Error("Too many redirects");
 	if (!res.ok) throw new Error(`The feed answered ${res.status}`);
 	const text = await res.text();
 	if (text.length > 5_000_000) throw new Error("The feed is too big");
@@ -1118,13 +1181,18 @@ export async function checkFeed(n: Newsletter, now = Date.now(), fetchFeed = rea
 	try {
 		items = (await fetchFeed(n.rss_url)).items;
 	} catch (error) {
-		await db
-			.update(nl)
-			.set({
-				rss_checked_at: iso(now),
-				rss_error: (error instanceof Error ? error.message : String(error)).slice(0, 300),
-			})
-			.where(eq(nl.id, n.id));
+		await retrying(async () =>
+			db
+				.update(nl)
+				.set({
+					rss_checked_at: iso(now),
+					rss_error: (error instanceof Error ? error.message : String(error)).slice(
+						0,
+						300,
+					),
+				})
+				.where(eq(nl.id, n.id)),
+		);
 		return null;
 	}
 	const seen = new Set(n.rss_seen ?? []);
@@ -1135,10 +1203,12 @@ export async function checkFeed(n: Newsletter, now = Date.now(), fetchFeed = rea
 			!seen.has(i.link) && (!i.published || Date.parse(i.published) > now - 7 * 86_400_000),
 	);
 	const next = [...new Set([...items.map((i) => i.link), ...(n.rss_seen ?? [])])].slice(0, 200);
-	await db
-		.update(nl)
-		.set({ rss_seen: next, rss_checked_at: iso(now), rss_error: null })
-		.where(eq(nl.id, n.id));
+	await retrying(async () =>
+		db
+			.update(nl)
+			.set({ rss_seen: next, rss_checked_at: iso(now), rss_error: null })
+			.where(eq(nl.id, n.id)),
+	);
 	if (first || !fresh.length) return null;
 	const posts = fresh.slice(0, 10);
 	const { createBroadcast, sendBroadcast } = await import("./broadcasts");
@@ -1161,25 +1231,29 @@ export async function checkFeed(n: Newsletter, now = Date.now(), fetchFeed = rea
 		},
 		now,
 	);
-	await db
-		.update(b)
-		.set({ rss_items: posts.map((p) => p.link) })
-		.where(eq(b.id, x.id));
+	await retrying(async () =>
+		db
+			.update(b)
+			.set({ rss_items: posts.map((p) => p.link) })
+			.where(eq(b.id, x.id)),
+	);
 	if (n.rss_mode === "send")
 		try {
 			await sendBroadcast(n.organization_id, x.id, null, now);
 		} catch (error) {
 			// It stays a draft to fix and send by hand.
-			await db
-				.update(nl)
-				.set({
-					rss_error:
-						`New posts are a draft, not sent: ${error instanceof Error ? error.message : error}`.slice(
-							0,
-							300,
-						),
-				})
-				.where(eq(nl.id, n.id));
+			await retrying(async () =>
+				db
+					.update(nl)
+					.set({
+						rss_error:
+							`New posts are a draft, not sent: ${error instanceof Error ? error.message : error}`.slice(
+								0,
+								300,
+							),
+					})
+					.where(eq(nl.id, n.id)),
+			);
 		}
 	return x.id;
 }
@@ -1199,6 +1273,14 @@ export async function runFeeds(now = Date.now()) {
 		.limit(FEEDS_PER_RUN);
 	let made = 0;
 	for (const n of due)
-		if (await checkFeed(n, now).catch((e) => console.error("rss: failed", n.id, e))) made++;
+		if (
+			await checkFeed(n, now).catch(async (e) => {
+				console.error("rss: failed", n.id, e);
+				const { reportError } = await import("./sentry");
+				await reportError(e).catch(() => {});
+				return null;
+			})
+		)
+			made++;
 	return made;
 }
