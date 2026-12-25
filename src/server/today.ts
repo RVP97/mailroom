@@ -287,7 +287,7 @@ export async function today(
 			}[] = [];
 			if (
 				s.tenant_status &&
-				!["ENABLED", "ACTIVE", "enabled", "active"].includes(s.tenant_status)
+				!["ENABLED", "REINSTATED", "ACTIVE", "enabled", "active"].includes(s.tenant_status)
 			)
 				out.push({
 					level: "danger",

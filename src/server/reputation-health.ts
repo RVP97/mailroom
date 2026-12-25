@@ -118,6 +118,7 @@ export async function getReputationHealth(
 		domainStatRows,
 		suppressionRows,
 		contactCounts,
+		suppressedContacts,
 		dmarcReportRows,
 		dmarcRowStats,
 		pmDomainRows,
@@ -187,6 +188,23 @@ export async function getReputationHealth(
 				.from(schema.contacts)
 				.where(inArray(schema.contacts.organization_id, part))
 				.groupBy(schema.contacts.organization_id),
+		),
+		queryByChunks(targetBrandIds, (part) =>
+			db
+				.select({
+					organization_id: schema.suppressions.organization_id,
+					n: sql<number>`COUNT(*)`,
+				})
+				.from(schema.suppressions)
+				.innerJoin(
+					schema.contacts,
+					and(
+						eq(schema.contacts.organization_id, schema.suppressions.organization_id),
+						eq(schema.contacts.email, schema.suppressions.address),
+					),
+				)
+				.where(inArray(schema.suppressions.organization_id, part))
+				.groupBy(schema.suppressions.organization_id),
 		),
 		queryByChunks(domainNames, (part) =>
 			db
@@ -306,6 +324,7 @@ export async function getReputationHealth(
 		suppByBrand.set(r.organization_id, cur);
 	}
 	const contactsByBrand = new Map(contactCounts.map((c) => [c.organization_id, num(c.n)]));
+	const suppressedByBrand = new Map(suppressedContacts.map((c) => [c.organization_id, num(c.n)]));
 
 	// Aggregate DMARC per domain name
 	const dmarcPolicyByDomain = new Map<string, { count: number; policy: string | null }>();
@@ -481,6 +500,7 @@ export async function getReputationHealth(
 			suppressions: {
 				...supp,
 				contacts_total: contactsByBrand.get(bId) ?? 0,
+				contacts_suppressed: suppressedByBrand.get(bId) ?? 0,
 			},
 			now,
 		});

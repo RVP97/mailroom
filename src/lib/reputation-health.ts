@@ -155,6 +155,8 @@ export interface SuppressionSummaryInput {
 	complaint: number;
 	manual: number;
 	contacts_total: number;
+	/** Contacts whose address is suppressed (`total` counts every address, contact or not). */
+	contacts_suppressed: number;
 }
 
 export interface BrandReputationInput {
@@ -359,7 +361,7 @@ export function sortRemediations(items: readonly RemediationItem[]): Remediation
 }
 
 const isTenantPaused = (status: string | null | undefined) =>
-	!!status && !["ENABLED", "ACTIVE", "enabled", "active"].includes(status);
+	!!status && !["ENABLED", "REINSTATED", "ACTIVE", "enabled", "active"].includes(status);
 
 const isDkimPass = (d: DomainReputationInput) => {
 	const hasDnsErr = d.dns_health?.problems.some(
@@ -1160,7 +1162,7 @@ export function evaluateBrandReputation(input: BrandReputationInput): BrandReput
 	let hygieneScore = 15;
 	const activeSuppressionRatio =
 		input.suppressions.contacts_total >= REPUTATION_THRESHOLDS.minSuppressionBase
-			? roundRate(input.suppressions.total / input.suppressions.contacts_total)
+			? roundRate(input.suppressions.contacts_suppressed / input.suppressions.contacts_total)
 			: null;
 	const sendSuppressionRate30d =
 		input.volume_30d.sent + input.volume_30d.suppressed >=

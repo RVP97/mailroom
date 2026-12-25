@@ -649,7 +649,14 @@ describe("R3 Domain & Sending Reputation Health Diagnostics", () => {
 				soft_bounced: 10,
 				complained: 1,
 			},
-			suppressions: { total: 10, bounce: 9, complaint: 1, manual: 0, contacts_total: 1000 },
+			suppressions: {
+				total: 10,
+				bounce: 9,
+				complaint: 1,
+				manual: 0,
+				contacts_total: 1000,
+				contacts_suppressed: 10,
+			},
 			now: PINNED_NOW,
 		};
 
@@ -774,6 +781,7 @@ describe("R3 Domain & Sending Reputation Health Diagnostics", () => {
 				complaint: 50,
 				manual: 0,
 				contacts_total: 1000,
+				contacts_suppressed: 200,
 			},
 			now: PINNED_NOW,
 		};
@@ -846,7 +854,14 @@ describe("R3 Domain & Sending Reputation Health Diagnostics", () => {
 			],
 			volume_7d: { ...emptyVolume(), sent: 5, delivered: 4, bounced: 1 },
 			volume_30d: { ...emptyVolume(), sent: 5, delivered: 4, bounced: 1 },
-			suppressions: { total: 1, bounce: 1, complaint: 0, manual: 0, contacts_total: 5 },
+			suppressions: {
+				total: 1,
+				bounce: 1,
+				complaint: 0,
+				manual: 0,
+				contacts_total: 5,
+				contacts_suppressed: 1,
+			},
 			now: PINNED_NOW,
 		};
 
