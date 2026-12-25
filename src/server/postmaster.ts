@@ -453,7 +453,10 @@ async function syncDomain(
 	const [stats, compliance] = await Promise.all([
 		queryStats(domain.name, now),
 		complianceOf(domain.name).catch((error) => {
-			report(`postmaster: compliance ${domain.name}`, error);
+			// 404: Google has no report for a domain it lists as verified. Nothing to fix, so a warning.
+			if (error instanceof PostmasterError && error.status === 404)
+				console.warn(`postmaster: no compliance report for ${domain.name}`);
+			else report(`postmaster: compliance ${domain.name}`, error);
 			return null;
 		}),
 	]);

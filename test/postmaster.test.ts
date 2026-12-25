@@ -1,5 +1,5 @@
 import { eq } from "drizzle-orm";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { db, schema } from "@/server/db";
 import {
 	connectUrl,
@@ -15,7 +15,12 @@ import { seedOrg } from "./helpers";
 const NOW = Date.parse("2027-03-10T12:00:00.000Z");
 
 /** A fake Google: tokens, the domains list, verification, statistics and compliance. */
-function fakeGoogle(o: { verified: Set<string>; dnsReady: Set<string>; blips?: number }) {
+function fakeGoogle(o: {
+	verified: Set<string>;
+	dnsReady: Set<string>;
+	blips?: number;
+	complianceError?: number;
+}) {
 	let blips = o.blips ?? 0;
 	const calls: string[] = [];
 	const json = (body: unknown, status = 200) => Response.json(body, { status });
@@ -68,6 +73,8 @@ function fakeGoogle(o: { verified: Set<string>; dnsReady: Set<string>; blips?: n
 					},
 				],
 			});
+		if (path.endsWith("/complianceStatus") && o.complianceError)
+			return json({ error: { code: o.complianceError } }, o.complianceError);
 		if (path.endsWith("/complianceStatus"))
 			return json({
 				complianceData: {
@@ -140,5 +147,29 @@ describe("Gmail Postmaster Tools", () => {
 		await syncPostmaster(NOW);
 		expect(calls.filter((c) => c === "GET /v2/domains")).toHaveLength(2);
 		expect(calls).toContain("POST /v2/domains");
+	});
+
+	it.each([
+		{ status: 404, errors: 0 },
+		{ status: 403, errors: 1 },
+	])("keeps the numbers when compliance answers $status, logging $errors errors", async (c) => {
+		await setSetting("postmaster_refresh_token", "refresh-1");
+		const org = await seedOrg();
+		fakeGoogle({
+			verified: new Set([org.domain]),
+			dnsReady: new Set<string>(),
+			complianceError: c.status,
+		});
+		const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+		try {
+			await syncPostmaster(NOW);
+			const about = logged.mock.calls.filter(([what]) => String(what).includes(org.domain));
+			expect(about).toHaveLength(c.errors);
+		} finally {
+			logged.mockRestore();
+		}
+		const [view] = await postmasterView([org.id], 30, NOW);
+		expect(view).toMatchObject({ status: "verified", error: null, needsWork: null });
+		expect(view?.latest?.spam_rate).toBeCloseTo(0.004);
 	});
 });
