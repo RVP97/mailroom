@@ -21,18 +21,28 @@ export interface SnsMessage {
 	Token?: string;
 }
 
-/** SNS signs only from its own regional hosts, over HTTPS. */
+/** SNS signs only from its own regional hosts, over HTTPS on the default port. */
 export function trustedSnsUrl(raw: string | undefined): URL | null {
 	if (!raw) return null;
 	try {
 		const url = new URL(raw);
 		return url.protocol === "https:" &&
+			!url.username &&
+			!url.password &&
+			(!url.port || url.port === "443") &&
 			/^sns\.[a-z0-9-]+\.amazonaws\.com(\.cn)?$/.test(url.hostname)
 			? url
 			: null;
 	} catch {
 		return null;
 	}
+}
+
+/** Signing certificates live at plain `.pem` paths on SNS's regional host (no query/fragment). */
+function trustedCertUrl(raw: string | undefined): URL | null {
+	const url = trustedSnsUrl(raw);
+	if (!url || url.search || url.hash || !url.pathname.endsWith(".pem")) return null;
+	return url;
 }
 
 /** What SNS signed: the message's fields in its order, each name then value on its own line. */
@@ -57,15 +67,19 @@ function pemToDer(pem: string): Uint8Array {
 
 /** The element at `at`: where its content starts and ends. */
 function tlv(der: Uint8Array, at: number) {
+	if (at < 0 || at + 1 >= der.length) throw new Error("Truncated DER element");
 	let len = der[at + 1] as number;
 	let start = at + 2;
 	if (len & 0x80) {
 		const n = len & 0x7f;
+		if (n === 0 || n > 4 || start + n > der.length) throw new Error("Invalid DER length");
 		len = 0;
 		for (let i = 0; i < n; i++) len = len * 256 + (der[start + i] as number);
 		start += n;
 	}
-	return { start, end: start + len };
+	const end = start + len;
+	if (end > der.length) throw new Error("DER element exceeds buffer");
+	return { start, end };
 }
 
 /** The certificate's SubjectPublicKeyInfo, as DER. */
@@ -74,30 +88,50 @@ export function spkiOfCertificate(der: Uint8Array): Uint8Array {
 	const tbs = tlv(der, cert.start);
 	let at = tbs.start;
 	// [0] version is optional; then serial, signature, issuer, validity, subject, spki.
-	if (der[at] === 0xa0) at = tlv(der, at).end;
+	if (at < tbs.end && der[at] === 0xa0) at = tlv(der, at).end;
 	for (let i = 0; i < 5; i++) at = tlv(der, at).end;
-	return der.slice(at, tlv(der, at).end);
+	const spki = tlv(der, at);
+	if (spki.end > tbs.end) throw new Error("SPKI exceeds certificate");
+	return der.slice(at, spki.end);
 }
 
 /** Resolved keys only: a pending fetch kept across requests would die with its request. */
 const keys = new Map<string, CryptoKey>();
+const MAX_CERT_KEYS = 50;
+
+class CertInvalidError extends Error {}
 
 async function keyOf(url: URL, hash: "SHA-1" | "SHA-256", fetcher: typeof fetch) {
-	const id = `${url.href}|${hash}`;
+	const id = `${url.origin}${url.pathname}|${hash}`;
 	const kept = keys.get(id);
 	if (kept) return kept;
 	const res = await fetcher(url, {
+		redirect: "manual",
 		signal: AbortSignal.timeout(5_000),
 		cf: { cacheTtl: 86_400, cacheEverything: true },
 	} as RequestInit);
-	if (!res.ok) throw new Error(`SNS certificate ${res.status}`);
+	if (!res.ok) {
+		if (res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429)
+			throw new CertInvalidError(`SNS certificate ${res.status}`);
+		throw new Error(`SNS certificate ${res.status}`);
+	}
+	let spki: Uint8Array;
+	try {
+		spki = spkiOfCertificate(pemToDer(await res.text()));
+	} catch (error) {
+		throw new CertInvalidError(error instanceof Error ? error.message : String(error));
+	}
 	const key = await crypto.subtle.importKey(
 		"spki",
-		spkiOfCertificate(pemToDer(await res.text())) as BufferSource,
+		spki as BufferSource,
 		{ name: "RSASSA-PKCS1-v1_5", hash },
 		false,
 		["verify"],
 	);
+	if (keys.size >= MAX_CERT_KEYS) {
+		const oldest = keys.keys().next().value;
+		if (oldest !== undefined) keys.delete(oldest);
+	}
 	keys.set(id, key);
 	return key;
 }
@@ -111,8 +145,9 @@ export async function verifySns(
 	m: SnsMessage,
 	fetcher: typeof fetch = fetch,
 ): Promise<boolean | "unchecked"> {
-	const url = trustedSnsUrl(m.SigningCertURL);
-	if (!url || !m.Signature) return false;
+	if (!m || typeof m !== "object") return false;
+	const url = trustedCertUrl(m.SigningCertURL);
+	if (!url || typeof m.Signature !== "string" || !m.Signature) return false;
 	const hash =
 		m.SignatureVersion === "2" ? "SHA-256" : m.SignatureVersion === "1" ? "SHA-1" : null;
 	if (!hash) return false;
@@ -120,6 +155,7 @@ export async function verifySns(
 	try {
 		key = await keyOf(url, hash, fetcher);
 	} catch (error) {
+		if (error instanceof CertInvalidError) return false;
 		console.warn("sns: certificate not fetched, asking SNS to retry", error);
 		return "unchecked";
 	}

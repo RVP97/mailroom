@@ -77,7 +77,14 @@ export async function signV4(o: {
 	// Every service but S3 encodes the (already encoded) path a second time.
 	const path = o.url.pathname
 		.split("/")
-		.map((segment) => awsEncode(segment))
+		.map((segment) => {
+			if (o.service !== "s3") return awsEncode(segment);
+			try {
+				return awsEncode(decodeURIComponent(segment));
+			} catch {
+				return awsEncode(segment);
+			}
+		})
 		.join("/");
 	const canonical = [
 		o.method,

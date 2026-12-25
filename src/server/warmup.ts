@@ -1,7 +1,8 @@
-import { and, eq, gte, isNotNull, isNull, or, sql } from "drizzle-orm";
+import { and, eq, gte, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { brandIds } from "./brands";
 import { db, schema } from "./db";
+import { retrying } from "./db/retry";
 import type { DomainWarmupConfig } from "./db/schema";
 import { notFound } from "./errors";
 import { forgetOrg } from "./org";
@@ -48,13 +49,17 @@ export function warmupDayLimit(
 			? Math.max(0, Math.floor((todayUtc - startUtc) / 86_400_000))
 			: 0;
 	const day = elapsedDays + 1;
+	const dailyStart =
+		Number.isFinite(cfg.daily_start) && cfg.daily_start > 0 ? cfg.daily_start : 1;
+	const dailyMax =
+		Number.isFinite(cfg.daily_max) && cfg.daily_max >= dailyStart ? cfg.daily_max : dailyStart;
 	if (day >= cfg.ramp_days) {
-		return { day, limit: cfg.daily_max, completed: true };
+		return { day, limit: dailyMax, completed: true };
 	}
-	const ratio = cfg.daily_max / Math.max(cfg.daily_start, 1);
+	const ratio = dailyMax / dailyStart;
 	const progress = (day - 1) / Math.max(cfg.ramp_days - 1, 1);
-	const raw = cfg.daily_start * ratio ** progress;
-	const limit = Math.min(cfg.daily_max, Math.max(cfg.daily_start, Math.round(raw / 10) * 10));
+	const raw = dailyStart * ratio ** progress;
+	const limit = Math.min(dailyMax, Math.max(dailyStart, Math.round(raw / 10) * 10));
 	return { day, limit, completed: false };
 }
 
@@ -71,7 +76,7 @@ export function warmupSchedulePreview(cfg: DomainWarmupConfig) {
 /** `going`: claimed and on their way, not in `sent` yet. They take the day's room too. */
 export type WarmupDailyCounts = { sent: number; bounced: number; going?: number };
 
-/** Count emails actually sent today (by `sent_at`) for an exact sender domain. */
+/** Count emails actually sent today (by `sent_at`) for a sender domain (including its subdomains). */
 export async function countDomainSentToday(
 	organizationId: string,
 	domainName: string,
@@ -92,22 +97,24 @@ export async function countDomainToday(
 	except: string[],
 ): Promise<Required<WarmupDailyCounts>> {
 	const e = schema.emails;
-	const [sent, going] = await db.batch([
-		sentTodayQuery(organizationId, domainName, now),
-		db
-			.select({ n: sql<number>`count(*)` })
-			.from(e)
-			.where(
-				and(
-					// Written out so SQLite reads the small index of claims under way.
-					sql`${e.status} = 'sending'`,
-					eq(e.organization_id, organizationId),
-					isNull(e.sent_at),
-					fromDomain(domainName),
-					sql`${e.id} NOT IN (SELECT value FROM json_each(${JSON.stringify(except)}))`,
+	const [sent, going] = await retrying(() =>
+		db.batch([
+			sentTodayQuery(organizationId, domainName, now),
+			db
+				.select({ n: sql<number>`count(*)` })
+				.from(e)
+				.where(
+					and(
+						// Written out so SQLite reads the small index of claims under way.
+						sql`${e.status} = 'sending'`,
+						eq(e.organization_id, organizationId),
+						isNull(e.sent_at),
+						fromDomain(domainName),
+						sql`${e.id} NOT IN (SELECT value FROM json_each(${JSON.stringify(except)}))`,
+					),
 				),
-			),
-	]);
+		]),
+	);
 	return {
 		sent: Number(sent[0]?.sent ?? 0),
 		bounced: Number(sent[0]?.bounced ?? 0),
@@ -115,16 +122,19 @@ export async function countDomainToday(
 	};
 }
 
+/** Matches the domain itself and its subdomains (consistent with `domainFor`). */
 const fromDomain = (domainName: string) => {
 	const dom = domainName.trim().toLowerCase();
 	return or(
-		sql`lower(${schema.emails.from}) LIKE ${`%@${dom}`}`,
-		sql`lower(${schema.emails.from}) LIKE ${`%@${dom}>`}`,
+		sql`trim(lower(${schema.emails.from})) LIKE ${`%@${dom}`}`,
+		sql`trim(lower(${schema.emails.from})) LIKE ${`%@${dom}>`}`,
+		sql`trim(lower(${schema.emails.from})) LIKE ${`%@%.${dom}`}`,
+		sql`trim(lower(${schema.emails.from})) LIKE ${`%@%.${dom}>`}`,
 	);
 };
 
 function sentTodayQuery(organizationId: string, domainName: string, now: number) {
-	const [dayStart] = dayRange(dayOf(now));
+	const [dayStart, dayEnd] = dayRange(dayOf(now));
 	return db
 		.select({
 			sent: sql<number>`count(*)`,
@@ -136,6 +146,7 @@ function sentTodayQuery(organizationId: string, domainName: string, now: number)
 				eq(schema.emails.organization_id, organizationId),
 				isNotNull(schema.emails.sent_at),
 				gte(schema.emails.sent_at, dayStart),
+				lt(schema.emails.sent_at, dayEnd),
 				fromDomain(domainName),
 			),
 		);

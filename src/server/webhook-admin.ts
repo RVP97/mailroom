@@ -1,5 +1,6 @@
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
+import { isPrivateWebhookHost } from "../lib/safe-url";
 import { orgOf } from "./brands";
 import { db, schema } from "./db";
 import { notFound, validation } from "./errors";
@@ -9,10 +10,14 @@ import { forgetHooks, INBOX_EVENTS, newSecret, WEBHOOK_EVENTS } from "./webhooks
 const url = z
 	.string()
 	.url()
-	.refine(
-		(u) => u.startsWith("https://") || /^http:\/\/(localhost|127\.0\.0\.1)/.test(u),
-		"the URL must use https",
-	);
+	.refine((u) => {
+		try {
+			return new URL(u).protocol === "https:";
+		} catch {
+			return false;
+		}
+	}, "the URL must use https")
+	.refine((u) => !isPrivateWebhookHost(u), "private or local webhook hosts are not allowed");
 
 /** Resend's names work too: `endpoint` for the url, `status` for enabled. */
 export const webhookInput = z.object({

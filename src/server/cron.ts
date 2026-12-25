@@ -2,6 +2,7 @@ import { and, eq, isNull, lt, or, sql } from "drizzle-orm";
 import { runAutomations } from "./automations";
 import { runBroadcasts } from "./broadcasts";
 import { batch, db, raw, schema } from "./db";
+import { retrying } from "./db/retry";
 import { awsConfigured, bodyRetentionDays, logRetentionDays, requestLogRetentionDays } from "./env";
 import { iso } from "./time";
 import { retryDueDeliveries } from "./webhooks";
@@ -122,7 +123,7 @@ export const dueQuery = (now: number) =>
  * if it comes, still moves it on.
  */
 async function settleInterrupted(now: number) {
-	await settleQuery(now);
+	await retrying(() => settleQuery(now));
 }
 
 export function settleQuery(now: number) {
@@ -167,7 +168,13 @@ export async function refreshTenants(
 		)
 		.orderBy(sql`${s.tenant_checked_at} IS NOT NULL, ${s.tenant_checked_at}`)
 		.limit(TENANTS_PER_RUN);
-	for (const r of rows) await refresh(r.id);
+	for (const r of rows) {
+		try {
+			await refresh(r.id);
+		} catch (error) {
+			console.error("cron: tenant refresh failed", r.id, error);
+		}
+	}
 }
 
 /** Rows a statement deletes at most (one touching a huge number goes over D1's limits). */
@@ -291,13 +298,15 @@ export async function purge(
 				);
 				if (!old.length) return true;
 				const ids = JSON.stringify(old.map((r) => r.id));
-				await batch([
-					raw(
-						"DELETE FROM email_events WHERE email_id IN (SELECT value FROM json_each(?))",
-						ids,
-					),
-					raw("DELETE FROM emails WHERE id IN (SELECT value FROM json_each(?))", ids),
-				]);
+				await retrying(() =>
+					batch([
+						raw(
+							"DELETE FROM email_events WHERE email_id IN (SELECT value FROM json_each(?))",
+							ids,
+						),
+						raw("DELETE FROM emails WHERE id IN (SELECT value FROM json_each(?))", ids),
+					]),
+				);
 				if (old.length < PER_DELETE) return true;
 			}
 		},

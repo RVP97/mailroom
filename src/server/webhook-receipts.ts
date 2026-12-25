@@ -33,12 +33,13 @@ export async function once<T>(
 ): Promise<{ state: "done" | "busy" } | { state: "ran"; value: T }> {
 	// Not retried here: a claim that went in before a lost answer would look like someone else's.
 	// It fails the delivery instead, and the provider sends it again.
+	const claimedAt = iso(now);
 	const [mine] = await db
 		.insert(r)
-		.values({ key, claimed_at: iso(now) })
+		.values({ key, claimed_at: claimedAt })
 		.onConflictDoUpdate({
 			target: r.key,
-			set: { claimed_at: iso(now) },
+			set: { claimed_at: claimedAt },
 			setWhere: and(isNull(r.done_at), lt(r.claimed_at, iso(now - STALE_MS))),
 		})
 		.returning({ key: r.key });
@@ -50,7 +51,11 @@ export async function once<T>(
 	try {
 		value = await run();
 	} catch (error) {
-		await retrying(async () => db.delete(r).where(eq(r.key, key))).catch(() => {});
+		// Only release our own claim: if STALE_MS elapsed and another Worker took over (or finished),
+		// never delete its receipt.
+		await retrying(async () =>
+			db.delete(r).where(and(eq(r.key, key), eq(r.claimed_at, claimedAt), isNull(r.done_at))),
+		).catch(() => {});
 		throw error;
 	}
 	// It's handled: failing to write that down must not have it handled again now.
@@ -58,7 +63,7 @@ export async function once<T>(
 		db
 			.update(r)
 			.set({ done_at: iso(now) })
-			.where(eq(r.key, key)),
+			.where(and(eq(r.key, key), isNull(r.done_at))),
 	).catch((error) => console.error("webhooks: event not marked done", key, error));
 	return { state: "ran", value };
 }
