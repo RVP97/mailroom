@@ -165,7 +165,11 @@ export async function inboxReport(actor: InboxActor, o: ReportInput = {}) {
 		.where(
 			and(
 				inArray(a.organization_id, actor.brands.length ? actor.brands : [""]),
-				one ? eq(a.inbox_id, one.id) : undefined,
+				one
+					? eq(a.inbox_id, one.id)
+					: actor.inboxIds
+						? inArray(a.inbox_id, actor.inboxIds)
+						: undefined,
 				eq(a.action, "draft.discarded"),
 				gte(a.created_at, prevStart),
 				lt(a.created_at, end),
@@ -488,9 +492,12 @@ export async function inboxReport(actor: InboxActor, o: ReportInput = {}) {
 		by_channel: byChannel,
 		by_priority: byPriority,
 		/** What people asked the chat or the help center's search that no article answered. */
-		no_article: await import("./help-center").then((m) =>
-			m.helpGaps(actor.brands, Math.max(span, 1), now, 10),
-		),
+		no_article: await import("./help-center").then(async (m) => {
+			const gaps = await m.helpGaps(actor.brands, Math.max(span, 1), now, 10);
+			if (!actor.masked) return gaps;
+			const { maskDigits } = await import("../lib/permissions");
+			return gaps.map((g) => ({ ...g, question: maskDigits(g.question) }));
+		}),
 		/** It read CAP rows of something: older or busier data may be left out. */
 		capped: [started, resolvedRows, replies, inbound].some((r) => r.length >= CAP),
 	};

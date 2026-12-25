@@ -419,13 +419,15 @@ export async function sweepIndex(until = Date.now() + 10_000) {
 		).all<{ id: number }>();
 		if (!gone.results.length) break;
 		const ids = JSON.stringify(gone.results.map((r) => r.id));
-		await batch(removals("id IN (SELECT value FROM json_each(?1))", ids));
+		await retrying(() => batch(removals("id IN (SELECT value FROM json_each(?1))", ids)));
 	}
 	// Replies become messages when they're sent, long after their row was made: the walk up may
 	// have passed them.
 	if ((await indexProgress()).done)
 		await indexRows("reply", await read("reply", `${MISSING} ORDER BY s.rowid DESC LIMIT 200`));
 	// Removed words go from the file as its parts are merged.
-	await raw("INSERT INTO message_search (message_search, rank) VALUES ('merge', 500)").run();
+	await retrying(() =>
+		raw("INSERT INTO message_search (message_search, rank) VALUES ('merge', 500)").run(),
+	);
 	return true;
 }

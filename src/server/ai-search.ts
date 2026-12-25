@@ -386,15 +386,15 @@ export async function syncKnowledge(brandId: string, orgId: string) {
 
 type Row = typeof ac.$inferSelect;
 
-/** What a brand's agent may read: its published articles and saved replies, the org's sources. */
-const readable = (inboxId: string | null) => sql`(
-	(${ac.kind} = 'article' AND EXISTS (SELECT 1 FROM help_articles h JOIN help_centers c
+/** What a brand's agent may read: its own published articles and saved replies, and the org's sources. */
+const readable = (brandId: string, orgId: string, inboxId: string | null) => sql`(
+	(${ac.kind} = 'article' AND ${ac.organization_id} = ${brandId} AND EXISTS (SELECT 1 FROM help_articles h JOIN help_centers c
 		ON c.organization_id = h.organization_id AND c.enabled = 1
-		WHERE h.id = ${ac.ref_id} AND h.organization_id = ${ac.organization_id} AND h.status = 'published'))
-	OR (${ac.kind} = 'source' AND EXISTS (SELECT 1 FROM ai_knowledge_sources k
-		WHERE k.id = ${ac.ref_id} AND k.organization_id = ${ac.organization_id}))
-	OR (${ac.kind} = 'saved' AND EXISTS (SELECT 1 FROM saved_replies s
-		WHERE s.id = ${ac.ref_id} AND s.organization_id = ${ac.organization_id}
+		WHERE h.id = ${ac.ref_id} AND h.organization_id = ${brandId} AND h.status = 'published'))
+	OR (${ac.kind} = 'source' AND ${ac.organization_id} = ${orgId} AND EXISTS (SELECT 1 FROM ai_knowledge_sources k
+		WHERE k.id = ${ac.ref_id} AND k.organization_id = ${orgId}))
+	OR (${ac.kind} = 'saved' AND ${ac.organization_id} = ${brandId} AND EXISTS (SELECT 1 FROM saved_replies s
+		WHERE s.id = ${ac.ref_id} AND s.organization_id = ${brandId}
 		AND (s.inbox_id IS NULL OR s.inbox_id = ${inboxId})))
 )`;
 
@@ -489,7 +489,10 @@ export async function searchKnowledge(
 	const rows = await ranked(
 		[...new Set([brandId, orgId])],
 		words,
-		and(readable(o.inboxId ?? null), o.kinds ? inArray(ac.kind, o.kinds) : undefined),
+		and(
+			readable(brandId, orgId, o.inboxId ?? null),
+			o.kinds ? inArray(ac.kind, o.kinds) : undefined,
+		),
 		limit * 5,
 	);
 	const { articleUrl, helpCenterOf } = await import("./help-center");
@@ -500,20 +503,27 @@ export async function searchKnowledge(
 			? db
 					.select({ id: ha.id, slug: ha.slug, locale: ha.locale })
 					.from(ha)
-					.where(inArray(ha.id, articles.slice(0, 90)))
+					.where(
+						and(eq(ha.organization_id, brandId), inArray(ha.id, articles.slice(0, 90))),
+					)
 			: [],
 		rows.some((r) => r.kind === "source")
 			? db
 					.select({ id: ks.id, kind: ks.kind })
 					.from(ks)
 					.where(
-						inArray(
-							ks.id,
-							[
-								...new Set(
-									rows.filter((r) => r.kind === "source").map((r) => r.ref_id),
-								),
-							].slice(0, 90),
+						and(
+							eq(ks.organization_id, orgId),
+							inArray(
+								ks.id,
+								[
+									...new Set(
+										rows
+											.filter((r) => r.kind === "source")
+											.map((r) => r.ref_id),
+									),
+								].slice(0, 90),
+							),
 						),
 					)
 			: [],
@@ -578,7 +588,7 @@ export async function readKnowledge(
 				eq(ac.ref_id, d.ref),
 				d.locale ? eq(ac.locale, d.locale) : undefined,
 				d.kind === "source" ? sql`${ac.url} IS ${d.url}` : undefined,
-				readable(o.inboxId ?? null),
+				readable(brandId, orgId, o.inboxId ?? null),
 			),
 		)
 		.orderBy(ac.position)

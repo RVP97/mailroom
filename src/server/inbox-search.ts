@@ -228,6 +228,7 @@ function readable(actor: InboxActor, kinds?: readonly MessageKind[] | null) {
 	const all: MessageKind[] = ["email", "reply", "chat", "note"];
 	const notes = actor.type !== "agent" || actor.permissions.has("notes");
 	const may = all.filter((k) => (notes || k !== "note") && (!kinds?.length || kinds.includes(k)));
+	if (!may.length) return sql`0`;
 	return and(
 		may.length === all.length
 			? undefined
@@ -329,9 +330,10 @@ async function conversationsWith(
 		db.all<{ conversation_id: string; id: number }>(
 			sql`SELECT d.conversation_id, max(d.id) id FROM message_index d
 				CROSS JOIN message_search ON message_search.rowid = d.id
+				CROSS JOIN conversations ON conversations.id = d.conversation_id
 				WHERE d.conversation_id IN (SELECT value FROM json_each(${JSON.stringify(ids)}))
 				AND d.id >= ${Math.max(from, upto)} AND d.id < ${before} AND message_search MATCH ${match}
-				AND ${readable(actor) ?? sql`1`}
+				AND ${and(visible(actor), readable(actor)) ?? sql`1`}
 				GROUP BY d.conversation_id`,
 		);
 	let cursor = before;
@@ -518,14 +520,15 @@ export async function receivedMatching(actor: InboxActor, q: string): Promise<SQ
 	const p = await plan(actor, q, { status: "all" });
 	if (!p.conds || !actor.brands.length) return sql`0`;
 	const re = schema.receivedEmails;
-	const { from, before } = span(p.query);
-	const match = matchExpression(p.query, { brands: actor.brands, masked: !!actor.masked });
-	const inIndex = sql`${re.id} IN (SELECT d.ref FROM message_search CROSS JOIN message_index d ON d.id = message_search.rowid
-		WHERE message_search MATCH ${match} AND message_search.rowid >= ${from} AND message_search.rowid < ${before})`;
 	const conds = p.conds.filter((x) => x !== undefined);
 	const inConversation = conds.length
 		? sql`${re.conversation_id} IN (SELECT ${c.id} FROM ${c} WHERE ${and(...conds)})`
 		: undefined;
+	if (!aboutMessages(p.query)) return inConversation ?? sql`1`;
+	const { from, before } = span(p.query);
+	const match = matchExpression(p.query, { brands: actor.brands, masked: !!actor.masked });
+	const inIndex = sql`${re.id} IN (SELECT d.ref FROM message_search CROSS JOIN message_index d ON d.id = message_search.rowid
+		WHERE message_search MATCH ${match} AND message_search.rowid >= ${from} AND message_search.rowid < ${before})`;
 	const words = p.query.terms.map((t) => t.tokens.join(" ")).join(" ");
 	const older = (await indexProgress()).done || !byName(actor, p.query) ? null : words;
 	if (!older) return and(inIndex, inConversation) as SQL;

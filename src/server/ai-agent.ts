@@ -499,9 +499,15 @@ export async function runSupportAgent(o: AgentRun): Promise<AgentAnswer> {
 			if (v.length > 200) return failed(`${p} is too long.`);
 			// Who it's about is Mailroom's to say: someone else's address is never a value.
 			let plain = v;
-			try {
-				plain = decodeURIComponent(v);
-			} catch {}
+			for (let pass = 0; pass < 3; pass++) {
+				try {
+					const next = decodeURIComponent(plain);
+					if (next === plain) break;
+					plain = next;
+				} catch {
+					break;
+				}
+			}
 			if (plain.includes("@") && plain.toLowerCase() !== ctx.identity?.email?.toLowerCase())
 				return failed(`${p} can't be an email address other than the customer's.`);
 			params[p] = v;

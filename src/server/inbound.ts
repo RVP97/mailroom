@@ -631,20 +631,27 @@ export async function ownersOf(recipients: string[]): Promise<Owner[]> {
 	const addresses = [...new Set(recipients.map(lower).filter((r) => r.includes("@")))];
 	const names = [...new Set(addresses.map(domainOfAddress))];
 	const own = inboundDomain();
+	const { chunk } = await import("./db");
 	const domains = names.length
-		? await db
-				.select({
-					id: schema.domains.id,
-					host: schema.domains.receiving_host,
-					organization_id: schema.domains.organization_id,
-				})
-				.from(schema.domains)
-				.where(
-					and(
-						inArray(schema.domains.receiving_host, names),
-						eq(schema.domains.receiving, true),
+		? (
+				await Promise.all(
+					chunk(names, 90).map((part) =>
+						db
+							.select({
+								id: schema.domains.id,
+								host: schema.domains.receiving_host,
+								organization_id: schema.domains.organization_id,
+							})
+							.from(schema.domains)
+							.where(
+								and(
+									inArray(schema.domains.receiving_host, part),
+									eq(schema.domains.receiving, true),
+								),
+							),
 					),
 				)
+			).flat()
 		: [];
 	const slugs = own
 		? [
@@ -656,10 +663,16 @@ export async function ownersOf(recipients: string[]): Promise<Owner[]> {
 			].filter(Boolean)
 		: [];
 	const brands = slugs.length
-		? await db
-				.select({ id: schema.organization.id, slug: schema.organization.slug })
-				.from(schema.organization)
-				.where(inArray(schema.organization.slug, slugs))
+		? (
+				await Promise.all(
+					chunk(slugs, 90).map((part) =>
+						db
+							.select({ id: schema.organization.id, slug: schema.organization.slug })
+							.from(schema.organization)
+							.where(inArray(schema.organization.slug, part)),
+					),
+				)
+			).flat()
 		: [];
 	for (const to of addresses) {
 		const name = domainOfAddress(to);
@@ -1096,7 +1109,12 @@ export async function listReceived(scope: Scope, f: ReceivedFilter = {}, max = 1
 		const d = await db
 			.select({ id: schema.domains.id })
 			.from(schema.domains)
-			.where(eq(schema.domains.name, f.domain.toLowerCase()))
+			.where(
+				and(
+					inScope(schema.domains.organization_id, scope),
+					eq(schema.domains.name, f.domain.toLowerCase()),
+				),
+			)
 			.get();
 		conds.push(eq(re.domain_id, d?.id ?? "-"));
 	}
@@ -1298,6 +1316,8 @@ export async function purgeReceived(now = Date.now(), rounds = 10) {
 }
 
 async function purgeRows(where: ReturnType<typeof and>, rounds: number) {
+	const { chunk } = await import("./db");
+	const { retrying } = await import("./db/retry");
 	for (let i = 0; i < rounds; i++) {
 		const rows = await db
 			.select()
@@ -1314,18 +1334,11 @@ async function purgeRows(where: ReturnType<typeof and>, rounds: number) {
 			if (keep.length) await archiveReceived(bucket, keep, r2());
 		}
 		await r2()?.delete(rows.map((r) => r.object_key));
-		await batch([
-			db.delete(re).where(
-				inArray(
-					re.id,
-					rows.map((r) => r.id),
-				),
-			),
-		]);
-		await forgetMessages(
-			"messages",
-			rows.map((r) => r.id),
+		const ids = rows.map((r) => r.id);
+		await retrying(() =>
+			batch(chunk(ids, 90).map((part) => db.delete(re).where(inArray(re.id, part)))),
 		);
+		await forgetMessages("messages", ids);
 		if (rows.length < (bucket ? 100 : 500)) return;
 	}
 }

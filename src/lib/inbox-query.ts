@@ -61,7 +61,8 @@ export const fold = (s: string) =>
 	s.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().normalize("NFC");
 
 /** The words of a text, in order; only letters and digits, so none can be search syntax. */
-export const tokensOf = (s: string) => plain(s).match(WORD) ?? [];
+export const tokensOf = (s: string) =>
+	(plain(s).match(WORD) ?? []).filter((t) => /[\p{L}\p{N}]/u.test(t));
 
 const term = (s: string, prefix: boolean): Term | null => {
 	const tokens = tokensOf(s).slice(0, 12);

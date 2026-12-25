@@ -792,6 +792,8 @@ export async function triageConversationWithAi(
 	conversationId: string,
 	now = Date.now(),
 ) {
+	const { need } = await import("./inboxes");
+	need(actor, "triage");
 	const cfgRow = await getAiSettings(actor.organizationId);
 	if (!cfgRow?.api_key_encrypted)
 		throw new ApiError(

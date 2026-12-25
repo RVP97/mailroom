@@ -59,6 +59,7 @@ import {
 	listCredentials,
 	listInboxes,
 	logInbox,
+	need,
 	revokeCredential,
 	rotateCredential,
 	updateCredential,
@@ -265,8 +266,10 @@ export const agentRoutes: [string, RegExp, Handler][] = [
 		"GET",
 		/^\/conversations\/(?<id>[^/]+)\/notes$/,
 		async (_req, actor, p) => {
+			if (actor.type === "agent") need(actor, "notes");
 			const { c } = await conversationFor(actor, p.id as string);
-			return json({ object: "list", data: (await listNotes(c.id)).map(noteView) });
+			const notes = await listNotes(c.id);
+			return json({ object: "list", data: notes.map(noteView) });
 		},
 	],
 	[

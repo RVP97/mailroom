@@ -805,15 +805,17 @@ export async function getConversation(
 			};
 		}),
 	);
-	// Internal notes, on the newest page only (they're few).
-	const notes = o.before
-		? []
-		: (await listNotes(id)).map((x) => ({
-				type: "note" as const,
-				at: x.created_at,
-				...noteView(x),
-				text: dots(x.text) ?? "",
-			}));
+	// Internal notes, on the newest page only (they're few); agents see them only with "notes".
+	const canSeeNotes = actor.type !== "agent" || actor.permissions.has("notes");
+	const notes =
+		o.before || !canSeeNotes
+			? []
+			: (await listNotes(id)).map((x) => ({
+					type: "note" as const,
+					at: x.created_at,
+					...noteView(x),
+					text: dots(x.text) ?? "",
+				}));
 	const out = replies.map((r) => {
 		const found = emails.find((x) => x.id === r.email_id);
 		// Held back in the queue (a paused brand) is still waiting, and can still be called back.
@@ -1513,13 +1515,11 @@ export async function getMessage(
 		headers: m ? maskHeaders(v.headers) : v.headers,
 		subject: m ? maskDigits(v.subject) : v.subject,
 		text: m && v.text ? maskDigits(v.text) : v.text,
-		html:
-			m && v.html
-				? v.html.replace(/>([^<]+)</g, (_, t: string) => `>${maskDigits(t)}<`)
-				: v.html,
-		attachments: actor.permissions.has("attachments")
-			? await attachmentsView(row, now)
-			: v.attachments,
+		html: m ? null : v.html,
+		attachments:
+			actor.permissions.has("attachments") && !m
+				? await attachmentsView(row, now)
+				: v.attachments,
 	};
 }
 
@@ -1533,6 +1533,12 @@ export async function getAttachment(
 	o: { content?: boolean; inlineMax?: number; now?: number } = {},
 ) {
 	need(actor, "attachments");
+	if (actor.masked)
+		throw new ApiError(
+			403,
+			"missing_permission",
+			"You don't have permission to see unmasked attachments here",
+		);
 	const row = await messageFor(actor, messageId);
 	const index = (row.attachments ?? []).findIndex((a) => a.id === attachmentId);
 	const meta = row.attachments?.[index];
@@ -1649,6 +1655,12 @@ async function prepareFiles(
 				out.push(kept);
 			} else if ("message_id" in f) {
 				need(actor, "attachments");
+				if (actor.masked)
+					throw new ApiError(
+						403,
+						"missing_permission",
+						"You don't have permission to forward unmasked attachments here",
+					);
 				const m = await messageFor(actor, f.message_id);
 				if (m.conversation_id !== x.id) throw notFound("Message");
 				const meta = m.attachments?.find((a) => a.id === f.attachment_id);
@@ -1860,7 +1872,9 @@ export async function saveDraft(
 				...(v.html !== undefined ? { html: v.html ?? null } : {}),
 				...(v.to ? { to: v.to } : {}),
 				...(v.cc ? { cc: v.cc.length ? v.cc : null } : {}),
-				...(v.subject ? { subject: v.subject } : {}),
+				...(v.subject
+					? { subject: realSubject(actor, v.subject, draft.subject) ?? draft.subject }
+					: {}),
 				...(actor.type !== "agent" && v.from ? { from: v.from } : {}),
 				...(edited ? { review: "edited" } : {}),
 				updated_at: iso(now),
@@ -1875,7 +1889,7 @@ export async function saveDraft(
 			detail: { draft_id: draft.id },
 			now,
 		});
-		return replyView(row as Reply);
+		return replyView(row as Reply, actor.masked);
 	}
 	if (!v.text?.trim()) throw validation("text: write the reply");
 	const attachments = v.attachments?.length
@@ -1920,7 +1934,7 @@ export async function saveDraft(
 		{ draft_id: row.id, author: who(actor), needs_review: !actor.permissions.has("send") },
 		now,
 	);
-	return replyView(row as Reply);
+	return replyView(row as Reply, actor.masked);
 }
 
 /** A stuck "sending" draft (its send's Worker died) is a draft again after this. */
@@ -1983,7 +1997,7 @@ export async function deleteDraft(actor: InboxActor, id: string) {
 	});
 }
 
-export const replyView = (r: Reply) => ({
+export const replyView = (r: Reply, masked = false) => ({
 	object: r.status === "sent" ? "reply" : "draft",
 	id: r.id,
 	conversation_id: r.conversation_id,
@@ -1992,9 +2006,9 @@ export const replyView = (r: Reply) => ({
 	from: r.from,
 	to: r.to,
 	cc: r.cc ?? [],
-	subject: r.subject,
-	text: r.text,
-	html: r.html,
+	subject: masked ? maskDigits(r.subject) : r.subject,
+	text: masked ? maskDigits(r.text) : r.text,
+	html: masked ? null : r.html,
 	attachments: sentFiles(r.attachments ?? []),
 	author: { type: r.author_type, id: r.author_id, name: r.author_name },
 	sent_by: r.sent_by,
@@ -2052,7 +2066,7 @@ export async function sendReply(
 			.from(rp)
 			.where(and(eq(rp.id, o.draftId), eq(rp.conversation_id, x.id), eq(rp.status, "sent")))
 			.get();
-		if (sent) return { ...replyView(sent), scheduled_for: null };
+		if (sent) return { ...replyView(sent, actor.masked), scheduled_for: null };
 	}
 	const draft = o.draftId ? await draftFor(actor, o.draftId) : null;
 	if (draft && draft.conversation_id !== x.id) throw notFound("Draft");
@@ -2323,7 +2337,7 @@ export async function sendReply(
 		conversation_id: x.id,
 		channel: x.channel,
 	});
-	return { ...replyView(row as Reply), scheduled_for: sendAt ? iso(sendAt) : null };
+	return { ...replyView(row as Reply, actor.masked), scheduled_for: sendAt ? iso(sendAt) : null };
 }
 
 /**
@@ -2400,7 +2414,7 @@ export async function unsendReply(actor: InboxActor, replyId: string, now = Date
 		now,
 	});
 	const fresh = await db.select().from(rp).where(eq(rp.id, r.id)).get();
-	return replyView(fresh as Reply);
+	return replyView(fresh as Reply, actor.masked);
 }
 
 /**
