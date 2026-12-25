@@ -25,7 +25,7 @@ const READ = 5000;
 export async function checkUnknownRecipients(now = Date.now()) {
 	const since = iso(now - DAY);
 	// The counters' days are the deployment's time zone's (Mexico's evenings are UTC's next day).
-	const days = [dayOf(now - DAY), dayOf(now)];
+	const days = [...new Set([dayOf(now - DAY), dayOf(now)])];
 	const s = schema.dailyStats;
 	// Cheap first pass: brands with enough hard bounces today and yesterday to matter.
 	const brands = await db
@@ -40,51 +40,64 @@ export async function checkUnknownRecipients(now = Date.now()) {
 		.having(sql`SUM(${s.bounced}) >= ${MIN_UNKNOWN}`);
 	const paused: { brand: string; domain: string; count: number }[] = [];
 	for (const b of brands) {
-		const domains = await db
-			.select()
-			.from(schema.domains)
-			.where(eq(schema.domains.organization_id, b.id));
-		const live = domains.filter((d) => !d.paused_at);
-		if (!live.length) continue;
-		const e = schema.emails;
-		const rows = await db
-			.select({
-				from: e.from,
-				to: e.to,
-				bounce_type: e.bounce_type,
-				error: e.error,
-				bounced_at: e.bounced_at,
-			})
-			.from(e)
-			.where(
-				and(
-					eq(e.organization_id, b.id),
-					gte(e.created_at, iso(now - 2 * DAY)),
-					isNotNull(e.bounced_at),
-				),
-			)
-			.limit(READ);
-		const count = new Map<string, number>();
-		for (const r of rows) {
-			if (!r.bounced_at || r.bounced_at < since) continue;
-			const host = bareAddress(r.from).split("@")[1]?.toLowerCase() ?? "";
-			const d = live
-				.filter((x) => host === x.name || host.endsWith(`.${x.name}`))
-				.sort((x, y) => y.name.length - x.name.length)[0];
-			if (!d || (d.resumed_at && r.bounced_at < d.resumed_at)) continue;
-			const [type, subType] = (r.bounce_type ?? "").split("/");
-			const why = explainBounce({ type, subType, message: r.error, recipient: r.to[0] });
-			if (why.category === "unknown_recipient") count.set(d.id, (count.get(d.id) ?? 0) + 1);
-		}
-		const sent = Math.max(Number(b.sent) || 0, 1);
-		for (const d of live) {
-			const n = count.get(d.id) ?? 0;
-			if (n < MIN_UNKNOWN || n / sent < SHARE) continue;
-			await setDomainPaused(b.id, d.id, true, "unknown_recipients", now);
-			paused.push({ brand: b.id, domain: d.name, count: n });
-			await notify(b.id, d.name, n).catch((error) =>
-				console.error("auto-pause: not emailed", d.name, error),
-			);
+		try {
+			const domains = await db
+				.select()
+				.from(schema.domains)
+				.where(eq(schema.domains.organization_id, b.id));
+			const live = domains.filter((d) => !d.paused_at);
+			if (!live.length) continue;
+			const e = schema.emails;
+			const rows = await db
+				.select({
+					from: e.from,
+					to: e.to,
+					bounce_type: e.bounce_type,
+					error: e.error,
+					bounced_at: e.bounced_at,
+				})
+				.from(e)
+				.where(
+					and(
+						eq(e.organization_id, b.id),
+						gte(e.created_at, iso(now - 2 * DAY)),
+						isNotNull(e.bounced_at),
+					),
+				)
+				.limit(READ);
+			const count = new Map<string, number>();
+			for (const r of rows) {
+				if (!r.bounced_at || r.bounced_at < since) continue;
+				const host = bareAddress(r.from).split("@")[1]?.toLowerCase() ?? "";
+				const d = live
+					.filter((x) => {
+						const name = x.name.toLowerCase();
+						return host === name || host.endsWith(`.${name}`);
+					})
+					.sort((x, y) => y.name.length - x.name.length)[0];
+				if (!d || (d.resumed_at && r.bounced_at < d.resumed_at)) continue;
+				const [type, subType] = (r.bounce_type ?? "").split("/");
+				const why = explainBounce({
+					type,
+					subType,
+					message: r.error,
+					recipient: r.to[0],
+				});
+				if (why.category === "unknown_recipient")
+					count.set(d.id, (count.get(d.id) ?? 0) + 1);
+			}
+			const sent = Math.max(Number(b.sent) || 0, 1);
+			for (const d of live) {
+				const n = count.get(d.id) ?? 0;
+				if (n < MIN_UNKNOWN || n / sent < SHARE) continue;
+				await setDomainPaused(b.id, d.id, true, "unknown_recipients", now);
+				paused.push({ brand: b.id, domain: d.name, count: n });
+				await notify(b.id, d.name, n).catch((error) =>
+					console.error("auto-pause: not emailed", d.name, error),
+				);
+			}
+		} catch (error) {
+			console.error("auto-pause: brand check failed", b.id, error);
 		}
 	}
 	return paused;

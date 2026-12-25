@@ -125,7 +125,7 @@ export async function sesCall<T = Record<string, unknown>>(
 		const type = (res.headers.get("x-amzn-errortype") ?? "").split(":")[0] ?? "";
 		// The rate per second: wait and go again. The day's quota: no use waiting.
 		if (
-			(res.status === 429 || type === "TooManyRequestsException") &&
+			(res.status === 429 || /TooManyRequests|Throttl/.test(type)) &&
 			!/daily|24 hour/i.test(message) &&
 			wait !== undefined
 		) {

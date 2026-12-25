@@ -4,7 +4,7 @@ import { bareAddress } from "./aws/mime";
 import { SesError } from "./aws/ses";
 import { broadcastContent, broadcastReaders, type Reader } from "./broadcasts";
 import { db, schema } from "./db";
-import { isTransient } from "./db/retry";
+import { isTransient, retrying } from "./db/retry";
 import { maxSendRate } from "./env";
 import { domainFor, orgContext } from "./org";
 import { type Pace, paceFor } from "./org-aws";
@@ -229,6 +229,7 @@ export class Dispatcher extends DurableObject {
 			this.running--;
 		}
 		const now = Date.now();
+		for (const [name, at] of this.helpers) if (at < now - HELPER_MS) this.helpers.delete(name);
 		let next = run.more || this.kicked ? now : await nextDue();
 		// What's due is being sent by helpers, or waits for its account's quota.
 		if (next !== null && next <= now && !run.more && !this.kicked)
@@ -270,48 +271,63 @@ export class Dispatcher extends DurableObject {
 			ranOutBefore: this.recovered,
 		});
 		if (!claimed.length) return null;
-		// More is waiting than one batch: one more pair of hands, if the rate has use for them.
-		if (claimed.length === size) await this.recruit(account);
-		const [stopped, left] = await Promise.all([stoppedBroadcasts(claimed), leftSince(claimed)]);
-		const canceled: string[] = [];
-		const paused: string[] = [];
-		const warming: string[] = [];
-		const rows: EmailRow[] = [];
-		const notGoing = new Set(claimed.map((r) => r.id));
-		const counted = new Set<string>();
-		for (const email of claimed) {
-			let row = email;
-			// A broadcast canceled (or deleted) after this email was queued: it doesn't go.
-			if (row.broadcast_id && stopped.has(row.broadcast_id)) {
-				canceled.push(row.id);
-				continue;
+		const claimUntil = iso(now + CLAIM_MS);
+		try {
+			// More is waiting than one batch: one more pair of hands, if the rate has use for them.
+			if (claimed.length === size) await this.recruit(account);
+			const [stopped, left] = await Promise.all([
+				stoppedBroadcasts(claimed),
+				leftSince(claimed),
+			]);
+			const canceled: string[] = [];
+			const paused: string[] = [];
+			const warming: string[] = [];
+			const rows: EmailRow[] = [];
+			const notGoing = new Set(claimed.map((r) => r.id));
+			const counted = new Set<string>();
+			for (const email of claimed) {
+				let row = email;
+				// A broadcast canceled (or deleted) after this email was queued: it doesn't go.
+				if (row.broadcast_id && stopped.has(row.broadcast_id)) {
+					canceled.push(row.id);
+					continue;
+				}
+				// Someone suppressed or unsubscribed since it was queued: it goes without them.
+				const gone = left.get(row.id);
+				if (gone) {
+					const rest = await dropLeft(row, gone, now);
+					if (!rest) continue;
+					row = rest;
+				}
+				const ctx = await orgContext(row.organization_id);
+				const domain = domainFor(ctx, bareAddress(row.from));
+				if (ctx.paused || domain?.paused) paused.push(row.id);
+				else if (
+					domain?.warmup?.enabled &&
+					!(await this.warmupTakes(row.organization_id, domain, now, notGoing, counted))
+				)
+					warming.push(row.id);
+				else {
+					rows.push(row);
+					notGoing.delete(row.id);
+				}
 			}
-			// Someone suppressed or unsubscribed since it was queued: it goes without them.
-			const gone = left.get(row.id);
-			if (gone) {
-				const rest = await dropLeft(row, gone, now);
-				if (!rest) continue;
-				row = rest;
-			}
-			const ctx = await orgContext(row.organization_id);
-			const domain = domainFor(ctx, bareAddress(row.from));
-			if (ctx.paused || domain?.paused) paused.push(row.id);
-			else if (
-				domain?.warmup?.enabled &&
-				!(await this.warmupTakes(row.organization_id, domain, now, notGoing, counted))
-			)
-				warming.push(row.id);
-			else {
-				rows.push(row);
-				notGoing.delete(row.id);
-			}
+			await cancelClaimed(canceled, now, claimUntil);
+			// A paused brand or domain: its queue waits, looked at again every 15 minutes.
+			await hold(paused, now + HOLD_MS, claimUntil);
+			// Over the day's warm-up cap, or its bounce ceiling.
+			await hold(warming, now + WARMUP_HOLD_MS, claimUntil);
+			return { rows, until: now + CLAIM_MS };
+		} catch (error) {
+			// Release any still-claimed rows immediately so a post-claim D1 blip doesn't strand them for CLAIM_MS.
+			await releaseMany(
+				claimed.map((r) => r.id),
+				claimUntil,
+			).catch((e) =>
+				console.warn("dispatcher: claimed batch not released after plan error", e),
+			);
+			throw error;
 		}
-		await cancelClaimed(canceled, now);
-		// A paused brand or domain: its queue waits, looked at again every 15 minutes.
-		await hold(paused, now + HOLD_MS);
-		// Over the day's warm-up cap, or its bounce ceiling.
-		await hold(warming, now + WARMUP_HOLD_MS);
-		return { rows, until: now + CLAIM_MS };
 	}
 
 	/**
@@ -336,6 +352,7 @@ export class Dispatcher extends DurableObject {
 		};
 		let allowed = await check();
 		if (!allowed && !counted.has(key)) {
+			for (const [k, v] of this.warmups) if (v.at < now - WARMUP_MS) this.warmups.delete(k);
 			const counts = await countDomainToday(organizationId, domain.name, now, [...notGoing]);
 			this.warmups.set(key, { ...counts, at: now });
 			counted.add(key);
@@ -477,14 +494,25 @@ export class Dispatcher extends DurableObject {
 		let failure: unknown;
 		let pulling: Promise<void> | null = null;
 		const pull = async () => {
+			let batch: Batch | null = null;
 			try {
-				const batch = this.outOfQuota(key) || this.spent(run) ? null : await next();
+				batch = this.outOfQuota(key) || this.spent(run) ? null : await next();
 				if (!batch) dry = true;
 				else {
+					const jobs = await load(batch);
 					run.taken += batch.rows.length;
-					queue.push(...(await load(batch)));
+					queue.push(...jobs);
 				}
 			} catch (error) {
+				if (batch?.rows.length) {
+					const claim = batch.rows[0]?.locked_until ?? iso(batch.until);
+					await releaseMany(
+						batch.rows.map((r) => r.id),
+						claim,
+					).catch((e) =>
+						console.warn("dispatcher: claimed batch not released after load error", e),
+					);
+				}
 				failure = error;
 				dry = true;
 			}
@@ -566,11 +594,19 @@ export class Dispatcher extends DurableObject {
 			return;
 		}
 		if (error instanceof SesError && error.quota && !transport) {
-			const { key } = await paceFor(row.organization_id);
-			this.spentQuota.set(key, Date.now() + QUOTA_MS);
-			await (this.me ? ask(MAIN, (d) => d.close(key)) : this.close(key)).catch((e) =>
-				console.warn("dispatcher: spent quota not passed on", key, e),
-			);
+			try {
+				const { key } = await paceFor(row.organization_id);
+				this.spentQuota.set(key, Date.now() + QUOTA_MS);
+				await (this.me ? ask(MAIN, (d) => d.close(key)) : this.close(key)).catch((e) =>
+					console.warn("dispatcher: spent quota not passed on", key, e),
+				);
+			} catch (e) {
+				console.warn(
+					"dispatcher: spent quota account lookup failed",
+					row.organization_id,
+					e,
+				);
+			}
 		}
 		// Refused, and D1 won't take that either: its claim runs out and it's tried again.
 		const outcome = await markRefused(row, error, Date.now()).catch((e) => {
@@ -695,33 +731,45 @@ const stillClaimed = (ids: string[], claim?: string | null) =>
  */
 async function hold(ids: string[], until: number, claim?: string | null) {
 	if (!ids.length) return;
-	await db
-		.update(schema.emails)
-		.set({ status: "queued", send_at: iso(until), locked_until: null })
-		.where(stillClaimed(ids, claim));
+	await retrying(() =>
+		db
+			.update(schema.emails)
+			.set({ status: "queued", send_at: iso(until), locked_until: null })
+			.where(stillClaimed(ids, claim)),
+	);
+}
+
+/** Claimed emails that didn't start: queued again where they were, only if still holding `claim`. */
+async function releaseMany(ids: string[], claim?: string | null) {
+	if (!ids.length) return;
+	await retrying(() =>
+		db
+			.update(schema.emails)
+			.set({ status: "queued", locked_until: null })
+			.where(stillClaimed(ids, claim)),
+	);
 }
 
 /** A claimed email that didn't start: queued again where it was. */
 export async function release(row: { id: string; locked_until: string | null }) {
-	await db
-		.update(schema.emails)
-		.set({ status: "queued", locked_until: null })
-		.where(stillClaimed([row.id], row.locked_until));
+	await releaseMany([row.id], row.locked_until);
 }
 
 /** Claimed emails of a stopped broadcast: canceled instead of sent. */
-async function cancelClaimed(ids: string[], now: number) {
+async function cancelClaimed(ids: string[], now: number, claim?: string | null) {
 	if (!ids.length) return;
-	await db
-		.update(schema.emails)
-		.set({
-			status: "canceled",
-			send_at: null,
-			locked_until: null,
-			last_event: "canceled",
-			last_event_at: iso(now),
-		})
-		.where(stillClaimed(ids));
+	await retrying(() =>
+		db
+			.update(schema.emails)
+			.set({
+				status: "canceled",
+				send_at: null,
+				locked_until: null,
+				last_event: "canceled",
+				last_event_at: iso(now),
+			})
+			.where(stillClaimed(ids, claim)),
+	);
 }
 
 /** Of the claimed emails' broadcasts, those canceled or deleted since (read fresh, not cached). */
@@ -823,10 +871,13 @@ async function nextDue(): Promise<number | null> {
 async function dropAttachments(emailId: string, content: { attachments?: unknown }) {
 	const { gzipJson } = await import("./gzip");
 	const { attachments: _sent, ...rest } = content;
-	await db
-		.update(schema.emailBodies)
-		.set({ content: Buffer.from(await gzipJson(rest)) })
-		.where(eq(schema.emailBodies.email_id, emailId));
+	const compressed = Buffer.from(await gzipJson(rest));
+	await retrying(() =>
+		db
+			.update(schema.emailBodies)
+			.set({ content: compressed })
+			.where(eq(schema.emailBodies.email_id, emailId)),
+	);
 }
 
 const objectNamed = (name: string) => {
@@ -864,6 +915,11 @@ export async function kickDispatcher(): Promise<void> {
 export async function rateGate(brandId?: string, other?: Pace, throttled = false) {
 	const pace =
 		other ?? (brandId ? await paceFor(brandId) : { key: "default", perSecond: maxSendRate() });
-	const wait = await objectNamed(MAIN).reserve(pace.key, pace.perSecond, throttled);
+	const wait = await ask(MAIN, (d) => d.reserve(pace.key, pace.perSecond, throttled)).catch(
+		(error) => {
+			console.warn("dispatcher: rateGate failed, continuing without pacer wait", error);
+			return 0;
+		},
+	);
 	if (wait > 0) await sleep(wait);
 }

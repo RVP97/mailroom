@@ -1,5 +1,6 @@
 import { waitUntil } from "cloudflare:workers";
-import { and, asc, eq, gte, inArray, lte, sql } from "drizzle-orm";
+import { and, asc, eq, gt, gte, inArray, isNotNull, lte, or, sql } from "drizzle-orm";
+import { isPrivateWebhookHost } from "../lib/safe-url";
 import { utf8Base64 } from "./aws/mime";
 import { orgOf } from "./brands";
 import { batch, db, raw, schema } from "./db";
@@ -304,6 +305,30 @@ function prepareDeliveries(
 	return { statements, attempt };
 }
 
+/** Outbound webhook retries in flight at once: leaves room under Workers' 6-connection limit for D1. */
+const RETRY_CONCURRENCY = 5;
+
+/** Reads at most `maxChars` of a response body and cancels the rest so huge responses cannot OOM. */
+async function readBoundedText(res: Response, maxChars = 500): Promise<string> {
+	if (!res.body) return (await res.text().catch(() => "")).slice(0, maxChars);
+	const reader = res.body.getReader();
+	const decoder = new TextDecoder();
+	let out = "";
+	try {
+		while (out.length < maxChars) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			out += decoder.decode(value, { stream: true });
+		}
+		out += decoder.decode();
+	} catch {
+		// Best-effort snippet only.
+	} finally {
+		await reader.cancel().catch(() => {});
+	}
+	return out.slice(0, maxChars);
+}
+
 /** Tries one delivery and records how it went. */
 export async function deliverOne(
 	d: { id: string; payload: string; attempts: number },
@@ -313,56 +338,62 @@ export async function deliverOne(
 ) {
 	let status = 0;
 	let body = "";
-	try {
-		const res = await fetcher(hook.url, {
-			method: "POST",
-			headers: await signedHeaders(hook.secret, d.id, d.payload, now),
-			body: d.payload,
-			redirect: "manual",
-			signal: AbortSignal.timeout(10_000),
-		});
-		status = res.status;
-		body = (await res.text().catch(() => "")).slice(0, 500);
-	} catch (error) {
-		body = error instanceof Error ? error.message : String(error);
+	if (isPrivateWebhookHost(hook.url)) {
+		body = "refused: private or local webhook host";
+	} else {
+		try {
+			const res = await fetcher(hook.url, {
+				method: "POST",
+				headers: await signedHeaders(hook.secret, d.id, d.payload, now),
+				body: d.payload,
+				redirect: "manual",
+				signal: AbortSignal.timeout(10_000),
+			});
+			status = res.status;
+			body = await readBoundedText(res, 500);
+		} catch (error) {
+			body = error instanceof Error ? error.message : String(error);
+		}
 	}
 	const attempts = d.attempts + 1;
 	const ok = status >= 200 && status < 300;
 	const wait = RETRY_AFTER_S[attempts - 1];
-	await db
-		.update(schema.webhookDeliveries)
-		.set(
-			ok
-				? {
-						status: "delivered",
-						attempts,
-						response_status: status,
-						response_body: body,
-						delivered_at: iso(now),
-						next_attempt_at: null,
-					}
-				: wait === undefined
+	await retrying(() =>
+		db
+			.update(schema.webhookDeliveries)
+			.set(
+				ok
 					? {
-							status: "failed",
+							status: "delivered",
 							attempts,
-							response_status: status || null,
+							response_status: status,
 							response_body: body,
+							delivered_at: iso(now),
 							next_attempt_at: null,
 						}
-					: {
-							attempts,
-							response_status: status || null,
-							response_body: body,
-							next_attempt_at: iso(now + wait * 1000),
-						},
-		)
-		// A delivery that already went (another try answered first) stays delivered.
-		.where(
-			and(
-				eq(schema.webhookDeliveries.id, d.id),
-				sql`${schema.webhookDeliveries.status} <> 'delivered'`,
+					: wait === undefined
+						? {
+								status: "failed",
+								attempts,
+								response_status: status || null,
+								response_body: body,
+								next_attempt_at: null,
+							}
+						: {
+								attempts,
+								response_status: status || null,
+								response_body: body,
+								next_attempt_at: iso(now + wait * 1000),
+							},
+			)
+			// A delivery that already went (another try answered first) stays delivered.
+			.where(
+				and(
+					eq(schema.webhookDeliveries.id, d.id),
+					sql`${schema.webhookDeliveries.status} <> 'delivered'`,
+				),
 			),
-		);
+	);
 	if (hook.id) await recordHealth(hook.id, ok, now);
 	return ok;
 }
@@ -373,19 +404,27 @@ export async function deliverOne(
  */
 async function recordHealth(webhookId: string, ok: boolean, now: number) {
 	const h = schema.webhooks;
+	if (ok) {
+		// Only write and bust the hooks cache when recovering from prior failures or Down state.
+		const [row] = await retrying(() =>
+			db
+				.update(h)
+				.set({ failures: 0, down_since: null })
+				.where(and(eq(h.id, webhookId), or(gt(h.failures, 0), isNotNull(h.down_since))))
+				.returning({ org: h.organization_id }),
+		);
+		if (row) forgetHooks(row.org);
+		return;
+	}
 	const [row] = await db
 		.update(h)
-		.set(
-			ok
-				? { failures: 0, down_since: null }
-				: {
-						failures: sql`${h.failures} + 1`,
-						down_since: sql`CASE WHEN ${h.down_since} IS NULL AND ${h.failures} + 1 >= ${DOWN_AFTER} THEN ${iso(now)} ELSE ${h.down_since} END`,
-					},
-		)
+		.set({
+			failures: sql`${h.failures} + 1`,
+			down_since: sql`CASE WHEN ${h.down_since} IS NULL AND ${h.failures} + 1 >= ${DOWN_AFTER} THEN ${iso(now)} ELSE ${h.down_since} END`,
+		})
 		.where(eq(h.id, webhookId))
 		.returning({ org: h.organization_id, down: h.down_since, failures: h.failures });
-	if (row && (ok ? row.failures === 0 : row.failures === DOWN_AFTER)) forgetHooks(row.org);
+	if (row && row.failures === DOWN_AFTER) forgetHooks(row.org);
 }
 
 /**
@@ -413,20 +452,22 @@ export async function replayFailed(
 		.orderBy(asc(w.created_at))
 		.limit(1000);
 	for (let i = 0; i < ids.length; i += 90)
-		await db
-			.update(w)
-			.set({
-				status: "pending",
-				// One more try each, then given up again if it still fails.
-				attempts: MAX_DELIVERY_ATTEMPTS - 1,
-				next_attempt_at: iso(now),
-			})
-			.where(
-				inArray(
-					w.id,
-					ids.slice(i, i + 90).map((r) => r.id),
+		await retrying(() =>
+			db
+				.update(w)
+				.set({
+					status: "pending",
+					// One more try each, then given up again if it still fails.
+					attempts: MAX_DELIVERY_ATTEMPTS - 1,
+					next_attempt_at: iso(now),
+				})
+				.where(
+					inArray(
+						w.id,
+						ids.slice(i, i + 90).map((r) => r.id),
+					),
 				),
-			);
+		);
 	return ids.length;
 }
 
@@ -463,25 +504,34 @@ export async function retryDueDeliveries(now = Date.now(), fetcher: typeof fetch
 			)
 			.returning({ id: w.id }))
 			claimed.add(r.id);
+	const work = due.filter((x) => claimed.has(x.d.id));
+	let cursor = 0;
 	let delivered = 0;
-	await Promise.all(
-		due.map(async ({ d, hookId, url, secret, enabled }) => {
-			if (!claimed.has(d.id)) return;
+	const worker = async () => {
+		for (;;) {
+			const item = work[cursor++];
+			if (!item) return;
+			const { d, hookId, url, secret, enabled } = item;
 			if (!enabled) {
-				await db
-					.update(w)
-					.set({
-						status: "failed",
-						response_body: "endpoint disabled",
-						next_attempt_at: null,
-					})
-					.where(eq(w.id, d.id));
-				return;
+				await retrying(() =>
+					db
+						.update(w)
+						.set({
+							status: "failed",
+							response_body: "endpoint disabled",
+							next_attempt_at: null,
+						})
+						.where(eq(w.id, d.id)),
+				);
+				continue;
 			}
 			if (await deliverOne(d, { id: hookId, url, secret }, fetcher, now)) delivered++;
-		}),
+		}
+	};
+	await Promise.all(
+		Array.from({ length: Math.min(RETRY_CONCURRENCY, work.length) }, () => worker()),
 	);
-	return { tried: due.length, delivered };
+	return { tried: work.length, delivered };
 }
 
 /** Sends again a delivery (any state), as a new try. */
@@ -499,8 +549,14 @@ export async function replayDelivery(organizationId: string, deliveryId: string)
 		.where(and(eq(w.id, deliveryId), eq(w.organization_id, organizationId)))
 		.get();
 	if (!row) return null;
-	await db.update(w).set({ status: "pending" }).where(eq(w.id, deliveryId));
-	return deliverOne({ ...row.d, attempts: Math.max(0, row.d.attempts - 1) }, row);
+	const now = Date.now();
+	await retrying(() =>
+		db
+			.update(w)
+			.set({ status: "pending", next_attempt_at: iso(now + IN_FLIGHT_MS) })
+			.where(eq(w.id, deliveryId)),
+	);
+	return deliverOne({ ...row.d, attempts: Math.max(0, row.d.attempts - 1) }, row, fetch, now);
 }
 
 /** A test event to one endpoint. */

@@ -1,4 +1,4 @@
-import { eq, sql } from "drizzle-orm";
+import { eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db, schema } from "./db";
 import { getSetting, setSetting } from "./settings";
@@ -109,34 +109,60 @@ export interface StreamStats {
 const ratio = (part: number, whole: number) => (whole > 0 ? part / whole : 0);
 
 /**
- * Each brand's last WINDOW_DAYS by kind of domain (from the per-domain counters; a domain that's
- * gone counts as transactional). Keyed `<brand>:<stream>`.
+ * Each brand's last WINDOW_DAYS by kind of domain (from the per-domain counters, matching
+ * subdomains to their longest-suffix verified domain just like `domainFor`; a domain that's gone
+ * counts as transactional). Keyed `<brand>:<stream>`.
  */
 export async function streamStats(now = Date.now()) {
-	const from = lastDays(WINDOW_DAYS, now)[0] as string;
+	const days = lastDays(WINDOW_DAYS, now);
+	const from = days[0] as string;
+	const today = days[days.length - 1] as string;
 	const rows = await db.all<{
 		organization_id: string;
-		purpose: string | null;
+		domain: string;
 		sent: number;
 		bounced: number;
 		soft_bounced: number;
 		complained: number;
 	}>(sql`
-		SELECT ds.organization_id, COALESCE(d.purpose, 'transactional') AS purpose,
-			SUM(ds.sent) AS sent, SUM(ds.bounced) AS bounced,
-			SUM(ds.soft_bounced) AS soft_bounced, SUM(ds.complained) AS complained
-		FROM domain_stats ds
-		LEFT JOIN domains d ON d.organization_id = ds.organization_id AND d.name = ds.domain
-		WHERE ds.day >= ${from}
+		SELECT organization_id, domain,
+			SUM(sent) AS sent, SUM(bounced) AS bounced,
+			SUM(soft_bounced) AS soft_bounced, SUM(complained) AS complained
+		FROM domain_stats
+		WHERE day >= ${from} AND day <= ${today}
 		GROUP BY 1, 2`);
+	const orgIds = [...new Set(rows.map((r) => r.organization_id))];
+	const domainsByOrg = new Map<string, { name: string; purpose: string }[]>();
+	for (let i = 0; i < orgIds.length; i += 90) {
+		const chunk = orgIds.slice(i, i + 90);
+		const doms = await db
+			.select({
+				organization_id: schema.domains.organization_id,
+				name: schema.domains.name,
+				purpose: schema.domains.purpose,
+			})
+			.from(schema.domains)
+			.where(inArray(schema.domains.organization_id, chunk));
+		for (const d of doms) {
+			const list = domainsByOrg.get(d.organization_id) ?? [];
+			list.push({ name: d.name.toLowerCase(), purpose: d.purpose });
+			domainsByOrg.set(d.organization_id, list);
+		}
+	}
 	const out = new Map<string, StreamStats>();
 	for (const r of rows) {
-		const stream: Stream = r.purpose === "marketing" ? "marketing" : "transactional";
-		const sent = Number(r.sent) || 0;
-		const bounced = Number(r.bounced) || 0;
-		const softBounced = Number(r.soft_bounced) || 0;
-		const complained = Number(r.complained) || 0;
-		out.set(`${r.organization_id}:${stream}`, {
+		const host = r.domain.trim().toLowerCase();
+		const matched = (domainsByOrg.get(r.organization_id) ?? [])
+			.filter((d) => host === d.name || host.endsWith(`.${d.name}`))
+			.sort((a, b) => b.name.length - a.name.length)[0];
+		const stream: Stream = matched?.purpose === "marketing" ? "marketing" : "transactional";
+		const key = `${r.organization_id}:${stream}`;
+		const prev = out.get(key);
+		const sent = (prev?.sent ?? 0) + (Number(r.sent) || 0);
+		const bounced = (prev?.bounced ?? 0) + (Number(r.bounced) || 0);
+		const softBounced = (prev?.softBounced ?? 0) + (Number(r.soft_bounced) || 0);
+		const complained = (prev?.complained ?? 0) + (Number(r.complained) || 0);
+		out.set(key, {
 			sent,
 			bounced,
 			softBounced,

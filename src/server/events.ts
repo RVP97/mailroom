@@ -405,9 +405,17 @@ export async function applySesEvent(
 		case "Bounce": {
 			const hard = e.bounce?.bounceType === "Permanent";
 			if (hard && !validationBlock) set.bounced_at = sql`COALESCE(${em.bounced_at}, ${at})`;
-			set.bounce_type = `${e.bounce?.bounceType ?? ""}${e.bounce?.bounceSubType ? `/${e.bounce.bounceSubType}` : ""}`;
-			set.error =
+			const bounceType = `${e.bounce?.bounceType ?? ""}${e.bounce?.bounceSubType ? `/${e.bounce.bounceSubType}` : ""}`;
+			const bounceError =
 				((data.bounce as { message?: string }).message || null)?.slice(0, 500) ?? null;
+			if (hard && !validationBlock) {
+				set.bounce_type = bounceType;
+				set.error = bounceError;
+			} else {
+				// Out-of-order soft bounce or validation hold never overwrites a hard bounce's diagnostic.
+				set.bounce_type = sql`CASE WHEN ${em.status} = 'bounced' THEN ${em.bounce_type} ELSE ${bounceType} END`;
+				set.error = sql`CASE WHEN ${em.status} = 'bounced' THEN ${em.error} ELSE ${bounceError} END`;
+			}
 			queries.push(
 				...count(
 					org,
@@ -472,10 +480,15 @@ export async function applySesEvent(
 			set.click_count = sql`${em.click_count} + 1`;
 			break;
 		case "Reject":
-		case "RenderingFailure":
-			set.error = String((data.failed as { reason?: string }).reason ?? kind).slice(0, 500);
+		case "RenderingFailure": {
+			const failError = String((data.failed as { reason?: string }).reason ?? kind).slice(
+				0,
+				500,
+			);
+			set.error = sql`CASE WHEN ${em.status} IN ('bounced', 'complained') THEN ${em.error} ELSE ${failError} END`;
 			queries.push(...count(org, day, from, "failed"));
 			break;
+		}
 	}
 	// By mailbox provider (Gmail, Outlook…), from the event's first recipient.
 	const counter = providerCounter(kind, validationBlock, softBounce);
@@ -532,6 +545,8 @@ export async function handleSns(
 	m: SnsMessage,
 	o: { fetcher?: typeof fetch; now?: number } = {},
 ): Promise<SnsResult> {
+	if (!m || typeof m !== "object" || Array.isArray(m) || typeof m.TopicArn !== "string")
+		return "invalid";
 	const fetcher = o.fetcher ?? fetch;
 	const now = o.now ?? Date.now();
 	const topic = await getSetting("sns_topic_arn");
@@ -558,7 +573,13 @@ export async function handleSns(
 	if (m.Type === "SubscriptionConfirmation") {
 		const url = trustedSnsUrl(m.SubscribeURL);
 		if (!url) return "invalid";
-		const res = await fetcher(url, { signal: AbortSignal.timeout(10_000) });
+		let res: Response;
+		try {
+			res = await fetcher(url, { redirect: "manual", signal: AbortSignal.timeout(10_000) });
+		} catch (error) {
+			console.warn("sns: subscription confirmation failed, asking SNS to retry", error);
+			return "retry";
+		}
 		if (!res.ok) return "retry";
 		if (moving)
 			await retrying(() =>
@@ -578,12 +599,14 @@ export async function handleSns(
 		return "confirmed";
 	}
 	if (m.Type !== "Notification" || moving) return "ignored";
+	if (typeof m.MessageId !== "string" || !m.MessageId) return "invalid";
 	let event: SesEvent & { receipt?: unknown };
 	try {
 		event = JSON.parse(m.Message) as SesEvent;
 	} catch {
 		return "ignored";
 	}
+	if (!event || typeof event !== "object" || Array.isArray(event)) return "ignored";
 	// An organization's own account: sending events about its own brands' emails, nothing else.
 	if (own) {
 		if (event.notificationType === "Received") {

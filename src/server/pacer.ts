@@ -32,17 +32,18 @@ export class Pacer {
 
 	/** The next slot at `perSecond`: how long to wait for it. `throttled`: SES just refused one. */
 	reserve(key: string, perSecond: number, throttled: boolean, now: number): number {
+		const rate = Number.isFinite(perSecond) && perSecond > 0 ? perSecond : 1;
 		const a = this.accounts.get(key) ?? { nextFree: 0, share: 1, since: 0 };
 		let share = this.share(key, now);
 		if (throttled && (a.share === 1 || now - a.since >= SAME_THROTTLE_MS)) {
 			// Never under one a second (or its whole rate, for one that has less).
-			share = Math.max(share / 2, Math.min(1, 1 / perSecond));
+			share = Math.max(share / 2, Math.min(1, 1 / rate));
 			a.share = share;
 			a.since = now;
 			a.nextFree = Math.max(a.nextFree, now + PAUSE_MS);
 		} else if (share === 1) a.share = 1;
 		const at = Math.max(now, a.nextFree);
-		a.nextFree = at + 1000 / (perSecond * share);
+		a.nextFree = at + 1000 / (rate * share);
 		this.accounts.set(key, a);
 		return at - now;
 	}
