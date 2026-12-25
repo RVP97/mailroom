@@ -163,15 +163,13 @@ export function compile(
 				return sql`(${v} IS NULL OR lower(CAST(${v} AS TEXT)) <> lower(${value}))`;
 			if (c.op === "contains")
 				return sql`instr(lower(CAST(${v} AS TEXT)), lower(${value})) > 0`;
-			const n = numericValue(c.key, c.value);
+			// An empty one was saved before checkRules refused it: zero, as it always counted.
+			const n = Number(value.trim());
+			if (!Number.isFinite(n)) throw validation(`${c.key}: "${value}" isn't a number`);
 			// Only compare actual numbers (JSON numbers or clean numeric strings): SQLite casts
 			// empty or non-numeric strings to 0.0, which would falsely match `< 10` or `> -1`.
-			const t = sql`json_type(${ct.properties}, ${path})`;
-			const tr = sql`trim(${v})`;
-			const isNumeric = sql`(${t} IN ('integer', 'real') OR (${t} = 'text' AND ${tr} <> '' AND (${tr} GLOB '[0-9]*' OR ${tr} GLOB '-[0-9]*' OR ${tr} GLOB '+[0-9]*') AND ${tr} NOT GLOB '*[^0-9.+-]*' AND ${tr} NOT GLOB '*.*.*' AND substr(${tr}, 2) NOT GLOB '*[+-]*'))`;
-			return c.op === "gt"
-				? sql`(${isNumeric} AND CAST(${v} AS REAL) > ${n})`
-				: sql`(${isNumeric} AND CAST(${v} AS REAL) < ${n})`;
+			// Read once in a subquery: D1 takes 100 parameters, and a segment has up to 20 rules.
+			return sql`EXISTS (SELECT 1 FROM (SELECT type AS t, trim(atom) AS v FROM json_each(${ct.properties}) WHERE key = ${c.key}) WHERE (t IN ('integer', 'real') OR (t = 'text' AND v <> '' AND (v GLOB '[0-9]*' OR v GLOB '-[0-9]*' OR v GLOB '+[0-9]*') AND v NOT GLOB '*[^0-9.+-]*' AND v NOT GLOB '*.*.*' AND substr(v, 2) NOT GLOB '*[+-]*')) AND CAST(v AS REAL) ${sql.raw(c.op === "gt" ? ">" : "<")} ${n})`;
 		}
 		case "email":
 			return c.op === "ends_with"
@@ -215,7 +213,8 @@ export function compile(
 				c.key && c.value !== undefined
 					? sql`AND lower(CAST(json_extract(data, ${`$."${c.key}"`}) AS TEXT)) = lower(${c.value})`
 					: sql``;
-			const count = sql`(SELECT COUNT(*) FROM contact_events WHERE organization_id = ${brand} AND contact_id = ${ct.id} AND name = ${c.name} ${window} ${data})`;
+			// «+»: by contact, never through all of the brand's events of that name.
+			const count = sql`(SELECT COUNT(*) FROM contact_events WHERE +organization_id = ${brand} AND contact_id = ${ct.id} AND name = ${c.name} ${window} ${data})`;
 			return c.did ? sql`${count} >= ${c.min ?? 1}` : sql`${count} = 0`;
 		}
 		case "poll":

@@ -1955,7 +1955,9 @@ async function callWebhook(
 		if (!lk || FORBIDDEN_WEBHOOK_HEADERS.has(lk) || !/^[a-z0-9!#$%&'*+.^_`|~-]+$/.test(lk))
 			continue;
 		// Strip CR/LF/NUL after template expansion to prevent header injection from contact values.
-		headers[lk] = fill(v, values).replace(/[\r\n\0]+/g, " ");
+		// Named as the customer wrote it; one of the defaults above is replaced, not repeated.
+		const same = Object.keys(headers).find((name) => name.toLowerCase() === lk);
+		headers[same ?? k.trim()] = fill(v, values).replace(/[\r\n\0]+/g, " ");
 	}
 	const payload = s.body?.trim()
 		? fill(s.body, values)
@@ -2134,13 +2136,11 @@ async function advance(x: Automation, run: AutomationRun, at: Visit | null, now:
 			}
 			if (s.type === "send" || s.type === "email") {
 				const blocked = await sendBlockReason(x.organization_id, contact as Contact);
-				if (blocked) {
+				// Someone suppressed isn't emailed either (createEmails), but goes on to what follows.
+				if (blocked === "unsubscribed") {
 					status = "exited";
-					error =
-						blocked === "unsubscribed"
-							? "The contact unsubscribed"
-							: "The contact is suppressed";
-					end = blocked === "unsubscribed" ? "unsubscribed" : "exited";
+					error = "The contact unsubscribed";
+					end = "unsubscribed";
 					trail.leave(end);
 					break;
 				}
@@ -2189,7 +2189,8 @@ async function advance(x: Automation, run: AutomationRun, at: Visit | null, now:
 					.from(schema.contactEvents)
 					.where(
 						and(
-							eq(schema.contactEvents.organization_id, run.organization_id),
+							// «+»: by contact, never through all of the brand's events of that name.
+							sql`+${schema.contactEvents.organization_id} = ${run.organization_id}`,
 							eq(schema.contactEvents.contact_id, run.contact_id),
 							eq(schema.contactEvents.name, s.event),
 							sql`${schema.contactEvents.created_at} >= ${waitingSince}`,
@@ -2444,25 +2445,24 @@ export async function simulateAutomation(
 			continue;
 		}
 		if (s.type === "send" || s.type === "email") {
-			if (blocked) {
+			if (blocked === "unsubscribed") {
 				trace.push({
 					step: n + 1,
 					type: s.type,
 					outcome: "would_exit",
-					detail:
-						blocked === "unsubscribed"
-							? "Exits: contact is unsubscribed"
-							: "Exits: contact is suppressed",
+					detail: "Exits: contact is unsubscribed",
 				});
 				outcome = "exited";
 				break;
 			}
-			if (quiet) {
+			if (blocked || quiet) {
 				trace.push({
 					step: n + 1,
 					type: s.type,
 					outcome: "would_skip",
-					detail: "Skipped: contact is paused or in quiet mode",
+					detail: blocked
+						? "Skipped: contact is suppressed"
+						: "Skipped: contact is paused or in quiet mode",
 				});
 			} else {
 				trace.push({
