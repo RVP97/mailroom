@@ -763,6 +763,8 @@ async function confirm(token: string, now: number) {
 			status: 503,
 			headers: { "retry-after": "5" },
 		});
+	// Pressed again after unsubscribing: the link is spent, and they aren't subscribed.
+	if (out.state === "done" && !(await alreadySubscribed(f, p.e))) return bad;
 	if (f.redirect_url) return Response.redirect(f.redirect_url, 303);
 	return page(
 		"You're subscribed",

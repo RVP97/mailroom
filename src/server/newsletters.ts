@@ -69,7 +69,7 @@ const imageUrl = z
 	.string()
 	.trim()
 	.max(2000)
-	.regex(/^(https?:\/\/|\/media\/)[^\s'"()\\]+$/, "an image's https:// address");
+	.regex(/^(https?:\/\/|\/media\/)\S+$/, "an image's https:// address");
 const hex = z.string().regex(/^#[0-9a-f]{6}$/i, "a color like #1f6feb");
 
 const lookInput = z.object({
