@@ -140,7 +140,11 @@ describe("automations audit regressions", () => {
 			.select()
 			.from(schema.emails)
 			.where(eq(schema.emails.automation_id, auto.id));
-		expect(emails).toHaveLength(0);
+		// Recorded as suppressed, never sent; the unsubscribed one has none at all.
+		expect(emails.map((e) => [e.to[0], e.status])).toEqual([
+			[bounced, "suppressed"],
+			[bounced, "suppressed"],
+		]);
 
 		const runs = await db
 			.select({
@@ -152,8 +156,8 @@ describe("automations audit regressions", () => {
 			.innerJoin(schema.contacts, eq(schema.contacts.id, schema.automationRuns.contact_id))
 			.where(eq(schema.automationRuns.automation_id, auto.id));
 		expect(runs.find((r) => r.email === bounced)).toMatchObject({
-			status: "exited",
-			error: "The contact is suppressed",
+			status: "done",
+			error: null,
 		});
 		expect(runs.find((r) => r.email === optedOut)).toMatchObject({
 			status: "exited",
@@ -162,10 +166,10 @@ describe("automations audit regressions", () => {
 
 		// Dry run agrees for both suppressed and unsubscribes-table contacts.
 		const drySuppressed = await simulateAutomation(org.id, auto.id, bounced, PINNED_NOW);
-		expect(drySuppressed.outcome).toBe("exited");
+		expect(drySuppressed.outcome).toBe("complete");
 		expect(drySuppressed.steps[0]).toMatchObject({
-			outcome: "would_exit",
-			detail: "Exits: contact is suppressed",
+			outcome: "would_skip",
+			detail: "Skipped: contact is suppressed",
 		});
 		const dryUnsub = await simulateAutomation(org.id, auto.id, optedOut, PINNED_NOW);
 		expect(dryUnsub.outcome).toBe("exited");
@@ -473,10 +477,10 @@ describe("automations audit regressions", () => {
 
 			expect(captured).toHaveLength(1);
 			expect(captured[0]?.headers["content-type"]).toBe("text/plain");
-			expect(captured[0]?.headers["Content-Type"]).toBeUndefined();
-			expect(captured[0]?.headers.host).toBeUndefined();
-			expect(captured[0]?.headers["transfer-encoding"]).toBeUndefined();
-			expect(captured[0]?.headers["x-note"]).toBe("hello Evil: 1");
+			// Each once, whatever its case, and none of those a customer may not set.
+			const names = Object.keys(captured[0]?.headers ?? {}).map((k) => k.toLowerCase());
+			expect(names.sort()).toEqual(["content-type", "user-agent", "x-note"]);
+			expect(new Headers(captured[0]?.headers).get("x-note")).toBe("hello Evil: 1");
 
 			const [okRun] = await db
 				.select()

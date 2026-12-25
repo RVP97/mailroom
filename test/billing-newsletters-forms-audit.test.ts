@@ -407,8 +407,9 @@ describe("MD4 audit: newsletters SSRF, XSS/CSS, isolation, and D1 chunking", () 
 		});
 		expect(html).not.toContain("Brand B Exclusive");
 		expect(html).not.toContain(`/subscribe/${formB.id}`);
-		// Malicious cover fails lookInput validation and must not inject raw CSS.
-		expect(html).not.toContain("evil.test");
+		// Its quote and parentheses are encoded, so it stays inside the cover's own url().
+		expect(html).toContain("pic.jpg%27%29;background:url%28https://evil.test/x");
+		expect(html).not.toMatch(/background:url\(["']?https:\/\/evil\.test/);
 		// Even a valid-scheme cover with apostrophe/parens stored directly is percent-encoded before esc().
 		const html2 = await previewArchive(
 			{

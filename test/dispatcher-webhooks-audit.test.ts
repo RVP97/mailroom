@@ -328,7 +328,7 @@ describe("SNS verification & SES event hardening", () => {
 		).toBe(false);
 		expect(fetchCalled).not.toHaveBeenCalled();
 
-		// 404 from SNS cert host is invalid (false), not retried forever ("unchecked").
+		// A 404 from the cert host proves nothing about the message: SNS delivers it again.
 		expect(
 			await verifySns(
 				{
@@ -337,9 +337,9 @@ describe("SNS verification & SES event hardening", () => {
 				},
 				fetchCalled as unknown as typeof fetch,
 			),
-		).toBe(false);
+		).toBe("unchecked");
 
-		// Malformed/truncated DER cert throws cleanly in spkiOfCertificate and returns false in verifySns.
+		// Malformed/truncated DER cert throws cleanly in spkiOfCertificate and is unchecked in verifySns.
 		expect(() => spkiOfCertificate(new Uint8Array([0x30, 0x80, 0x00]))).toThrow();
 		expect(() => spkiOfCertificate(new Uint8Array([0x30, 0x10, 0x01]))).toThrow();
 		const badCertFetch = (async () =>
@@ -354,7 +354,7 @@ describe("SNS verification & SES event hardening", () => {
 				},
 				badCertFetch,
 			),
-		).toBe(false);
+		).toBe("unchecked");
 	});
 
 	it("handles non-object SNS payloads, missing MessageId, and SubscriptionConfirmation network failures cleanly", async () => {
