@@ -48,6 +48,7 @@ All notable changes to Mailroom are documented here.
 - Sign-up forms limit confirmation emails to one per address per form every 24 hours. API sign-ups also have a separate hourly limit per form, configurable with `SIGNUP_API_PER_HOUR` (default 60). Sites can forward the visitor's Turnstile token and IP for verification and rate limiting. (#10 and #11, thanks @fortunto2)
 
 ### Fixed
+- Lemon Squeezy: a subscription's first payment counts once in Revenue. It came as an order and as an invoice, and both were added.
 - Saving an automation in the dashboard keeps its template variables and its poll and survey conditions.
 - Searching Emails and Received for a long subject works.
 - The subject keeps its room in Emails when there are several brands.

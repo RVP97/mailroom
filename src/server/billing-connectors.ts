@@ -471,9 +471,14 @@ function readLemon(payload: Json, now: number): BillingEvent {
 	const orderPaid =
 		type === "order_created" &&
 		(!attrs.status || String(attrs.status).toLowerCase() === "paid");
-	const paid = value !== null && (orderPaid || type === "subscription_payment_success");
-	// An order and its first subscription payment share the same order id: count revenue once.
-	const paidRef = type === "order_created" ? id : str(attrs.order_id);
+	// A subscription's first payment comes twice: as its order, always sent, and as its `initial`
+	// invoice, which names no order. The order counts as revenue; that invoice says the amount only.
+	const firstInvoice =
+		type === "subscription_payment_success" && attrs.billing_reason === "initial";
+	const paid =
+		value !== null && (orderPaid || (type === "subscription_payment_success" && !firstInvoice));
+	// Orders and invoices are numbered apart: an invoice's own number can be some order's too.
+	const paidRef = type === "order_created" ? id : id && `invoice:${id}`;
 	return {
 		event: LEMON_EVENTS[type] ?? eventName(type),
 		at: timeOf(attrs.updated_at, now),
@@ -499,7 +504,9 @@ function readLemon(payload: Json, now: number): BillingEvent {
 			provider: "lemonsqueezy",
 			ls_type: type,
 			...(plan ? { plan } : {}),
-			...(type === "subscription_payment_failed" && value ? { amount: value, currency } : {}),
+			...((type === "subscription_payment_failed" || firstInvoice) && value
+				? { amount: value, currency }
+				: {}),
 		},
 	};
 }

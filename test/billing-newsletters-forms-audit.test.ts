@@ -178,7 +178,7 @@ describe("MD4 audit: billing connectors & revenue", () => {
 			total: 5000,
 			currency: "JPY",
 		});
-		// Paid JPY order + its subscription_payment_success sharing order_id: counted once at ¥5000 (not ¥50).
+		// Paid JPY order + its subscription's initial invoice, which names no order: counted once at ¥5000 (not ¥50).
 		await post("order_created", "ord_jpy_1", {
 			status: "paid",
 			total: 5000,
@@ -186,7 +186,7 @@ describe("MD4 audit: billing connectors & revenue", () => {
 		});
 		await post("subscription_payment_success", "inv_jpy_1", {
 			subscription_id: "sub_jpy",
-			order_id: "ord_jpy_1",
+			billing_reason: "initial",
 			status: "paid",
 			total: 5000,
 			currency: "JPY",

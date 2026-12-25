@@ -563,4 +563,57 @@ describe("Lemon Squeezy", () => {
 		expect(values).toHaveLength(3);
 		expect(values.filter((v) => v !== null)).toEqual([19]);
 	});
+
+	it("counts a subscription's first payment once, and each renewal, whatever order they come in", async () => {
+		const secret = "lemon-secret";
+		const { org, id } = await connect("lemonsqueezy", secret);
+		const post = async (event_name: string, dataId: string, attributes: object) => {
+			const body = JSON.stringify({
+				meta: { event_name },
+				data: {
+					id: dataId,
+					attributes: {
+						customer_id: 43,
+						user_email: "b@initech.dev",
+						currency: "USD",
+						status: "paid",
+						total: 1900,
+						...attributes,
+					},
+				},
+			});
+			const res = await handleBillingWebhook(
+				id,
+				new Request("https://mail.test/", {
+					method: "POST",
+					headers: { "x-signature": hex(await hmac(secret, body)) },
+					body,
+				}),
+				NOW,
+			);
+			expect(res.status).toBe(200);
+		};
+		const invoice = { subscription_id: 8, updated_at: "2026-12-10T12:00:01.000000Z" };
+		await post("subscription_payment_success", "90", { ...invoice, billing_reason: "initial" });
+		expect((await companyForEmail(org.id, "b@initech.dev"))?.mrr).toBe(19);
+		await post("order_created", "91", { updated_at: "2026-12-10T12:00:00.000000Z" });
+		// The renewal's invoice has the number of that order, and it is told twice.
+		for (const second of ["01", "02"])
+			await post("subscription_payment_success", "91", {
+				subscription_id: 8,
+				billing_reason: "renewal",
+				updated_at: `2027-01-10T12:00:${second}.000000Z`,
+			});
+		const events = await eventsOf(org, "b@initech.dev");
+		expect(events).toHaveLength(4);
+		expect(
+			events
+				.filter((e) => e.value !== null)
+				.map((e) => [e.name, e.value])
+				.sort(),
+		).toEqual([
+			["billing.checkout_completed", 19],
+			["billing.payment_succeeded", 19],
+		]);
+	});
 });
