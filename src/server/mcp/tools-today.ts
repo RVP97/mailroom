@@ -1,3 +1,4 @@
+import { maskDigits } from "../../lib/permissions";
 import { viewScope } from "../brands";
 import { today } from "../today";
 import { brand, brandsOf, dashboardUrl, orgAt, organization, type Tool } from "./kit";
@@ -24,7 +25,42 @@ export const TODAY_TOOLS: Tool[] = [
 				canReply: org.access.can("inbox:reply"),
 				names: new Map(scope.brands.map((b) => [b.id, b.name])),
 			});
-			return withUrls(found, (path) => dashboardUrl(org, path));
+			const masked = org.masked
+				? {
+						...found,
+						sla: found.sla.map((x) => ({
+							...x,
+							subject: maskDigits(x.subject),
+							contact: maskDigits(x.contact),
+						})),
+						mine: {
+							...found.mine,
+							conversations: found.mine.conversations.map((x) => ({
+								...x,
+								subject: maskDigits(x.subject),
+								contact: maskDigits(x.contact),
+							})),
+						},
+						follow_ups: found.follow_ups.map((f) => ({
+							...f,
+							text: maskDigits(f.text),
+							contact: f.contact
+								? { ...f.contact, email: maskDigits(f.contact.email) }
+								: f.contact,
+						})),
+						mentions: found.mentions.map((m) => ({
+							...m,
+							subject: maskDigits(m.subject),
+							text: maskDigits(m.text),
+						})),
+						unhappy: found.unhappy.map((u) => ({
+							...u,
+							email: u.email ? maskDigits(u.email) : u.email,
+							comment: u.comment ? maskDigits(u.comment) : u.comment,
+						})),
+					}
+				: found;
+			return withUrls(masked, (path) => dashboardUrl(org, path));
 		},
 	},
 ];

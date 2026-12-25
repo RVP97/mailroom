@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { maskDigits } from "../../lib/permissions";
 import { getContact } from "../contacts";
 import {
 	contactLeadScore,
@@ -35,6 +36,9 @@ export const LEAD_TOOLS: Tool[] = [
 			});
 			return {
 				...top,
+				leads: org.masked
+					? top.leads.map((l) => ({ ...l, email: maskDigits(l.email) }))
+					: top.leads,
 				scoring: { ...top.scoring, labels: top.scoring.rules.map(ruleLabel) },
 			};
 		},
@@ -50,7 +54,11 @@ export const LEAD_TOOLS: Tool[] = [
 			const org = orgAt(ctx, a.organization);
 			const brand = await brandOf(org.id, a.brand);
 			const c = await getContact(brand, a.contact as string);
-			return { contact_id: c.id, email: c.email, ...(await contactLeadScore(brand, c.id)) };
+			return {
+				contact_id: c.id,
+				email: org.masked ? maskDigits(c.email) : c.email,
+				...(await contactLeadScore(brand, c.id)),
+			};
 		},
 	},
 	{

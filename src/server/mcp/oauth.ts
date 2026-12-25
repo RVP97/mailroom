@@ -1,5 +1,6 @@
 import { env } from "cloudflare:workers";
 import {
+	insufficientScope,
 	OAuthAuthorizationServer,
 	type OAuthHelpers,
 	OAuthResourceServer,
@@ -19,6 +20,12 @@ import { AUTHORIZE_PATH, MCP_PATH, REGISTER_PATH, TOKEN_PATH, WELL_KNOWN_RESOURC
 
 export const MCP_SCOPES = ["mailroom"] as const;
 
+/** Whether an OAuth token's granted scopes satisfy every required MCP scope. */
+export function hasRequiredMcpScope(scopes: readonly string[] | undefined): boolean {
+	if (!scopes?.length) return false;
+	return MCP_SCOPES.every((s) => scopes.includes(s));
+}
+
 /** What the consent page stores with the grant; every /mcp call gets it back. */
 export interface McpGrantProps {
 	userId: string;
@@ -29,13 +36,14 @@ export interface McpGrantProps {
 export const issuer = () => new URL(baseUrl() || "http://localhost:3000").origin;
 
 let servers: {
+	iss: string;
 	as: OAuthAuthorizationServer<Env>;
 	resource: OAuthResourceServer<Env, McpGrantProps>;
 } | null = null;
 
 function oauthServers() {
-	if (servers) return servers;
 	const iss = issuer();
+	if (servers && servers.iss === iss) return servers;
 	const resource = `${iss}${MCP_PATH}`;
 	const as = new OAuthAuthorizationServer<Env>({
 		issuer: iss,
@@ -44,6 +52,7 @@ function oauthServers() {
 		tokenEndpoint: TOKEN_PATH,
 		clientRegistrationEndpoint: REGISTER_PATH,
 		scopesSupported: [...MCP_SCOPES],
+		allowPrivateUseRedirectUris: false,
 		clientIdMetadataDocumentEnabled: true,
 		accessTokenTTL: 60 * 60,
 		// A connection lives while it's used: 30 days from its last refresh.
@@ -58,6 +67,7 @@ function oauthServers() {
 			bearer_methods_supported: ["header"],
 			resource_name: "Mailroom",
 		},
+		requiredScopes: [...MCP_SCOPES],
 		validateToken: (e) => async (res, token) => {
 			const v = await as.validateToken<McpGrantProps>(res, token, e);
 			if (!v) return null;
@@ -70,11 +80,19 @@ function oauthServers() {
 			return user ? { ...v, props: { ...v.props, email: user.email } } : null;
 		},
 		handler: {
-			fetch: async (request, _e, ctx) =>
-				(await import("./server")).mcpFetch(request, ctx.props),
+			fetch: async (request, _e, ctx) => {
+				if (!hasRequiredMcpScope(ctx.auth?.scope)) {
+					return insufficientScope(
+						ctx.auth,
+						[...MCP_SCOPES],
+						"Token lacks required mailroom scope",
+					);
+				}
+				return (await import("./server")).mcpFetch(request, ctx.props);
+			},
 		},
 	});
-	servers = { as, resource: rs };
+	servers = { iss, as, resource: rs };
 	return servers;
 }
 
@@ -86,10 +104,10 @@ export function oauthApi(): OAuthHelpers {
 /** /mcp and its metadata, the token, registration and metadata endpoints. */
 export async function handleOAuth(request: Request, e: Env, ctx: ExecutionContext) {
 	const url = new URL(request.url);
-	// An agent inbox's credential is its own grant: no OAuth for it.
+	// An agent inbox's credential is its own grant: no OAuth for it (RFC 6750 Bearer is case-insensitive).
 	if (
 		(url.pathname === MCP_PATH || url.pathname.startsWith(`${MCP_PATH}/`)) &&
-		/^Bearer\s+mri_/.test(request.headers.get("authorization") ?? "")
+		/^Bearer\s+mri_/i.test(request.headers.get("authorization") ?? "")
 	)
 		return (await import("./server")).agentMcpFetch(request);
 	const { as, resource } = oauthServers();

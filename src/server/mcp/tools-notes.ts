@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { maskDigits } from "../../lib/permissions";
 import {
 	addContactNote,
 	contactNotes,
@@ -45,7 +46,19 @@ export const NOTE_TOOLS: Tool[] = [
 			const org = orgAt(ctx, a.organization);
 			const brand = await brandOf(org.id, a.brand);
 			const c = await getContact(brand, a.contact as string);
-			return { contact_id: c.id, email: c.email, ...(await contactNotes(brand, c)) };
+			const found = await contactNotes(brand, c);
+			if (!org.masked) return { contact_id: c.id, email: c.email, ...found };
+			return {
+				contact_id: c.id,
+				email: maskDigits(c.email),
+				follow_ups: found.follow_ups.map((x) => ({ ...x, text: maskDigits(x.text) })),
+				notes: found.notes.map((x) => ({ ...x, text: maskDigits(x.text) })),
+				conversation_notes: found.conversation_notes.map((x) => ({
+					...x,
+					text: maskDigits(x.text),
+					subject: maskDigits(x.subject),
+				})),
+			};
 		},
 	},
 	{
@@ -149,13 +162,22 @@ export const NOTE_TOOLS: Tool[] = [
 		readOnly: true,
 		run: async (a, ctx) => {
 			const org = orgAt(ctx, a.organization);
+			const rows = await openFollowUps({
+				brands: await brandsOf(org.id, a.brand),
+				assignee: a.mine === false ? null : ctx.userId,
+				dueBy: (a.due_by as string | undefined) ?? null,
+				limit: a.limit as number | undefined,
+			});
 			return {
-				follow_ups: await openFollowUps({
-					brands: await brandsOf(org.id, a.brand),
-					assignee: a.mine === false ? null : ctx.userId,
-					dueBy: (a.due_by as string | undefined) ?? null,
-					limit: a.limit as number | undefined,
-				}),
+				follow_ups: org.masked
+					? rows.map((f) => ({
+							...f,
+							text: maskDigits(f.text),
+							contact: f.contact
+								? { ...f.contact, email: maskDigits(f.contact.email) }
+								: f.contact,
+						}))
+					: rows,
 			};
 		},
 	},

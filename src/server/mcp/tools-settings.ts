@@ -631,19 +631,30 @@ export const SETTINGS_TOOLS: Tool[] = [
 					(!e.recipient || e.recipient === s.address),
 			);
 			const names = await brandNames(all.map((r) => r.organization_id));
+			const mask = (v: string | null) => (org.masked && v ? maskDigits(v) : v);
 			return {
-				suppression: { ...s, brand: names.get(s.organization_id) ?? null },
+				suppression: {
+					...s,
+					address: org.masked ? maskDigits(s.address) : s.address,
+					detail: mask(s.detail),
+					brand: names.get(s.organization_id) ?? null,
+				},
 				also: all
 					.filter((r) => r !== s)
-					.map((r) => ({ ...r, brand: names.get(r.organization_id) ?? null })),
+					.map((r) => ({
+						...r,
+						address: org.masked ? maskDigits(r.address) : r.address,
+						detail: mask(r.detail),
+						brand: names.get(r.organization_id) ?? null,
+					})),
 				email: email
 					? {
 							id: email.id,
 							subject: org.masked ? maskDigits(email.subject) : email.subject,
-							from: email.from,
+							from: org.masked ? maskDigits(email.from) : email.from,
 							status: email.status,
 							bounce_type: email.bounce_type,
-							error: email.error,
+							error: mask(email.error),
 							created_at: email.created_at,
 						}
 					: null,
@@ -653,8 +664,8 @@ export const SETTINGS_TOOLS: Tool[] = [
 						? explainBounce({
 								type: "Permanent",
 								subType: email?.bounce_type?.split("/")[1] ?? null,
-								message: s.detail,
-								recipient: s.address,
+								message: mask(s.detail),
+								recipient: org.masked ? maskDigits(s.address) : s.address,
 							})
 						: null,
 			};
@@ -758,13 +769,21 @@ export const SETTINGS_TOOLS: Tool[] = [
 					return w ? m.chatWidgetView(w) : null;
 				}),
 			]);
+			const activityRows = activity.map(activityView);
 			return {
 				...inboxView(inbox),
 				retention_days: inbox.retention_days,
 				credentials: credentials.map(credentialView),
 				webhooks: hooks.map(({ secret: _s, ...h }) => h),
 				chat,
-				activity: activity.map(activityView),
+				activity: org.masked
+					? activityRows.map((r) => {
+							if (!r.detail || typeof r.detail !== "object") return r;
+							const d = r.detail as Record<string, unknown>;
+							if (typeof d.subject !== "string") return r;
+							return { ...r, detail: { ...d, subject: maskDigits(d.subject) } };
+						})
+					: activityRows,
 			};
 		},
 	},
@@ -823,13 +842,13 @@ export const SETTINGS_TOOLS: Tool[] = [
 		name: "update_inbox_credential",
 		title: "Change or revoke an inbox credential",
 		description:
-			"Changes what an agent's credential may do: permissions (read, attachments, triage, draft, send), send_scope (replies: only people already in the conversation; anyone), scope (inbox, inboxes: inbox_ids, brand: every inbox of the brand). revoke: true stops it at once. New credentials and their tokens are made in the dashboard.",
+			"Changes what an agent's credential may do: permissions (read, attachments, triage, notes, draft, send), send_scope (replies: only people already in the conversation; anyone), scope (inbox, inboxes: inbox_ids, brand: every inbox of the brand). revoke: true stops it at once. New credentials and their tokens are made in the dashboard.",
 		input: {
 			organization,
 			inbox: z.string(),
 			credential: z.string(),
 			permissions: z
-				.array(z.enum(["read", "attachments", "triage", "draft", "send"]))
+				.array(z.enum(["read", "attachments", "triage", "notes", "draft", "send"]))
 				.optional(),
 			send_scope: z.enum(["replies", "anyone"]).optional(),
 			scope: z.enum(["inbox", "inboxes", "brand"]).optional(),

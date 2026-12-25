@@ -3,6 +3,7 @@ import { z } from "zod";
 import {
 	ALL_PERMISSIONS,
 	CATALOG,
+	maskDigits,
 	parsePermissions,
 	REQUIRES,
 	SENSITIVE,
@@ -20,7 +21,7 @@ import {
 	listComments,
 	resolveComment,
 } from "../comments";
-import { db, schema } from "../db";
+import { chunk, db, schema } from "../db";
 import {
 	combineDigestsEnabled,
 	digestEnabled,
@@ -473,7 +474,15 @@ export const TEAM_TOOLS: Tool[] = [
 		readOnly: true,
 		run: async (a, ctx) => {
 			const org = orgAt(ctx, a.organization);
-			if (!a.id) requires(org, "activity:view");
+			const isSingleContentItem =
+				typeof a.id === "string" &&
+				a.id.trim().length > 0 &&
+				(a.type === "broadcast" || a.type === "template");
+			if (isSingleContentItem) {
+				await own(org, a.type as CommentSubject, a.id as string);
+			} else {
+				requires(org, "activity:view");
+			}
 			const rows = await listActivity(org.id, {
 				subject: a.type
 					? { type: a.type as string, id: a.id as string | undefined }
@@ -495,15 +504,17 @@ export const TEAM_TOOLS: Tool[] = [
 			const org = orgAt(ctx, a.organization);
 			const rows = await listAccessLog(org.id, 200);
 			const ids = [...new Set(rows.map((r) => r.user_id).filter(Boolean))] as string[];
-			const people = ids.length
-				? await db
-						.select({ id: schema.user.id, name: schema.user.name })
-						.from(schema.user)
-						.where(inArray(schema.user.id, ids.slice(0, 90)))
-				: [];
-			const byId = new Map(people.map((p) => [p.id, p.name]));
+			const byId = new Map<string, string>();
+			for (const part of chunk(ids)) {
+				const people = await db
+					.select({ id: schema.user.id, name: schema.user.name })
+					.from(schema.user)
+					.where(inArray(schema.user.id, part));
+				for (const p of people) byId.set(p.id, p.name);
+			}
 			return rows.map((r) => ({
 				...r,
+				subject: org.masked ? maskDigits(r.subject) : r.subject,
 				who: (r.user_id && byId.get(r.user_id)) || r.actor || "Someone",
 			}));
 		},
@@ -560,6 +571,12 @@ export const TEAM_TOOLS: Tool[] = [
 		input: { organization, comment: z.string(), resolved: z.boolean() },
 		run: async (a, ctx) => {
 			const org = orgAt(ctx, a.organization);
+			if (
+				!org.access.can("broadcasts:edit") &&
+				!org.access.can("templates:edit") &&
+				!org.access.can("broadcasts:approve")
+			)
+				throw forbidden(org, "broadcasts:edit");
 			await resolveComment({
 				organizationId: org.id,
 				id: a.comment as string,

@@ -1,4 +1,4 @@
-import { desc, eq, inArray } from "drizzle-orm";
+import { desc, eq } from "drizzle-orm";
 import { z } from "zod";
 import { checkContent } from "../../lib/content-check";
 import { EMAIL_FILTERS } from "../../lib/email-status";
@@ -79,7 +79,7 @@ import {
 	setUpReceiving,
 } from "../inbound";
 import { createRule, deleteRule, getRule, listRules, ruleView, updateRule } from "../inbound-rules";
-import { createInbox, inboxView, logInbox } from "../inboxes";
+import { createInbox, inboxView, logInbox, need } from "../inboxes";
 import { statsByStream, statsByTag, statsByTemplate, timeToInbox } from "../insights";
 import { lookupRecipient } from "../lookup";
 import { getNewsletter, webUrl } from "../newsletters";
@@ -134,6 +134,9 @@ import { createWebhook, deleteWebhook, updateWebhook } from "../webhook-admin";
 import { INBOX_EVENTS, replayFailed, sendTestEvent, WEBHOOK_EVENTS } from "../webhooks";
 import { INBOX_TOOLS, personActor } from "./inbox-tools";
 import {
+	assertNoCrlf,
+	assertNoCrlfList,
+	assertSafePublicUrl,
 	brand,
 	brandOf,
 	DESIGN_HELP,
@@ -141,6 +144,7 @@ import {
 	domainOf,
 	domainView,
 	logged,
+	maskHtml,
 	oneBrand,
 	orgAt,
 	organization,
@@ -158,6 +162,7 @@ import { LEAD_TOOLS } from "./tools-leads";
 import { NOTE_TOOLS } from "./tools-notes";
 import { PERSON_TOOLS } from "./tools-person";
 import { PLATFORM_TOOLS } from "./tools-platform";
+import { REPUTATION_TOOLS } from "./tools-reputation";
 import { SEARCH_TOOLS } from "./tools-search";
 import { SETTINGS_TOOLS } from "./tools-settings";
 import { SURVEY_TOOLS } from "./tools-surveys";
@@ -222,6 +227,7 @@ const TOOL_NEEDS: Record<string, Permission> = {
 	update_brand: "brands:edit",
 	update_unsubscribe_page: "brands:edit",
 	set_domain_receiving: "domains:manage",
+	set_inbound_address: "domains:manage",
 	set_up_sending: "domains:manage",
 	add_domain: "domains:manage",
 	delete_domain: "domains:manage",
@@ -642,11 +648,10 @@ export const TOOLS: Tool[] = [
 				content = {
 					kept: !!stored,
 					text: org.masked && text ? maskDigits(text) : text,
-					html:
-						org.masked && html
-							? html.replace(/>([^<]+)</g, (_, t: string) => `>${maskDigits(t)}<`)
-							: html,
-					headers: stored?.content.headers ?? null,
+					html: org.masked && html ? maskHtml(html) : html,
+					headers: org.masked
+						? maskHeaders(stored?.content.headers ?? null)
+						: (stored?.content.headers ?? null),
 					attachments: (stored?.attachments ?? []).map((x) => ({
 						filename: x.filename,
 						size: x.size,
@@ -656,7 +661,12 @@ export const TOOLS: Tool[] = [
 			return {
 				...rest,
 				...personTimes(row),
-				...(org.masked ? { subject: maskDigits(row.subject) } : {}),
+				...(org.masked
+					? {
+							subject: maskDigits(row.subject),
+							error: rest.error ? maskDigits(rest.error) : rest.error,
+						}
+					: {}),
 				...(content ? { content } : {}),
 				events: evs.map((e) => ({
 					type: e.type,
@@ -721,9 +731,7 @@ export const TOOLS: Tool[] = [
 				headers: maskHeaders(v.headers),
 				subject: maskDigits(v.subject),
 				text: v.text ? maskDigits(v.text) : v.text,
-				html: v.html
-					? v.html.replace(/>([^<]+)</g, (_, t: string) => `>${maskDigits(t)}<`)
-					: v.html,
+				html: v.html ? maskHtml(v.html) : v.html,
 			};
 		},
 	},
@@ -738,9 +746,9 @@ export const TOOLS: Tool[] = [
 			const org = orgFor(ctx, a.organization);
 			const row = await getReceived({ org: org.id }, a.id as string);
 			if (!row) throw notFound("Email");
-			return testReport({
+			const report = await testReport({
 				from: row.from,
-				subject: row.subject,
+				subject: org.masked ? maskDigits(row.subject) : row.subject,
 				verdicts: {
 					spam: row.spam,
 					virus: row.virus,
@@ -750,6 +758,15 @@ export const TOOLS: Tool[] = [
 				},
 				parsed: await parsedMessage(row).catch(() => null),
 			});
+			if (!org.masked) return report;
+			return {
+				...report,
+				checks: report.checks.map((c) => ({
+					...c,
+					title: maskDigits(c.title),
+					detail: maskDigits(c.detail),
+				})),
+			};
 		},
 	},
 	{
@@ -886,6 +903,25 @@ export const TOOLS: Tool[] = [
 		openWorld: true,
 		run: async (a, ctx) => {
 			const org = orgFor(ctx, a.organization, "manage");
+			assertNoCrlf(a.from, "from");
+			assertNoCrlf(a.subject, "subject");
+			assertNoCrlf(a.reply_to, "reply_to");
+			assertNoCrlfList(a.to, "to");
+			assertNoCrlfList(a.cc, "cc");
+			assertNoCrlfList(a.bcc, "bcc");
+			if (a.headers && typeof a.headers === "object") {
+				for (const [k, v] of Object.entries(a.headers as Record<string, string>)) {
+					assertNoCrlf(k, "headers");
+					assertNoCrlf(v, `headers.${k}`);
+				}
+			}
+			if (Array.isArray(a.attachments)) {
+				for (const att of a.attachments as { path?: string }[]) {
+					if (typeof att?.path === "string" && att.path.trim()) {
+						assertSafePublicUrl(att.path, "attachments.path");
+					}
+				}
+			}
 			const input = parseSend(
 				await applyTemplate(org.id, {
 					from: a.from,
@@ -1190,6 +1226,7 @@ export const TOOLS: Tool[] = [
 		},
 		run: async (a, ctx) => {
 			const org = orgFor(ctx, a.organization, "manage");
+			assertSafePublicUrl(a.url as string, "url", { httpsOnly: true });
 			const { secret: _secret, ...hook } = await createWebhook(org.id, {
 				url: a.url,
 				events:
@@ -1214,6 +1251,9 @@ export const TOOLS: Tool[] = [
 		},
 		run: async (a, ctx) => {
 			const org = orgFor(ctx, a.organization, "manage");
+			if (typeof a.url === "string") {
+				assertSafePublicUrl(a.url, "url", { httpsOnly: true });
+			}
 			return updateWebhook(org.id, a.id as string, {
 				...(a.url !== undefined ? { url: a.url } : {}),
 				...(a.events !== undefined ? { events: a.events } : {}),
@@ -1768,7 +1808,19 @@ export const TOOLS: Tool[] = [
 				polls,
 				did_not_open: nonOpeners,
 				replies: went
-					? await import("../conversations").then((m) => m.broadcastReplies(x.id))
+					? await import("../conversations").then(async (m) => {
+							const r = await m.broadcastReplies(x.id);
+							if (!org.masked) return r;
+							return {
+								count: r.count,
+								latest: r.latest.map((l) => ({
+									...l,
+									from: maskDigits(l.from),
+									subject: maskDigits(l.subject),
+									snippet: l.snippet ? maskDigits(l.snippet) : l.snippet,
+								})),
+							};
+						})
 					: undefined,
 				revenue: went
 					? await import("../revenue").then((m) => m.revenueOf("broadcast", x.id))
@@ -2268,14 +2320,7 @@ export const TOOLS: Tool[] = [
 			const org = orgFor(ctx, a.organization);
 			const out: Record<string, unknown> = {};
 			if (a.domain) {
-				const ids = await brandIds(org.id);
-				const d = (
-					await db
-						.select()
-						.from(schema.domains)
-						.where(inArray(schema.domains.organization_id, ids))
-				).find((x) => x.id === a.domain || x.name === String(a.domain).toLowerCase());
-				if (!d) throw notFound("Domain");
+				const d = await domainOf(org.id, a.domain as string);
 				out.domain = {
 					name: d.name,
 					...healthView(await checkDomainHealth(d, { notify: false })),
@@ -2363,7 +2408,11 @@ export const TOOLS: Tool[] = [
 			readOnly: t.readOnly,
 			destructive: t.destructive,
 			openWorld: t.openWorld,
-			run: async (a, ctx) => t.run(a, await personActor(orgFor(ctx, a.organization), ctx)),
+			run: async (a, ctx) => {
+				const actor = await personActor(orgFor(ctx, a.organization), ctx);
+				need(actor, t.needs);
+				return t.run(a, actor);
+			},
 		}),
 	),
 	// Everything else the dashboard does, by area (each tool checks its own permission).
@@ -2382,4 +2431,5 @@ export const TOOLS: Tool[] = [
 	...ANSWER_TOOLS,
 	...AI_TOOLS,
 	...PLATFORM_TOOLS,
+	...REPUTATION_TOOLS,
 ];

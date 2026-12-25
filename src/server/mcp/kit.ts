@@ -1,11 +1,17 @@
 import { z } from "zod";
 import { inOrg } from "../../lib/org-path";
-import { NO_PERMISSION_MESSAGE, PERMISSION_LABEL, type Permission } from "../../lib/permissions";
+import {
+	maskDigits,
+	NO_PERMISSION_MESSAGE,
+	PERMISSION_LABEL,
+	type Permission,
+} from "../../lib/permissions";
+import { isPrivateWebhookHost } from "../../lib/safe-url";
 import { logActivity } from "../activity";
 import { brandIds, brandIn } from "../brands";
 import { db, schema } from "../db";
 import { baseUrl } from "../env";
-import { ApiError, notFound } from "../errors";
+import { ApiError, notFound, validation } from "../errors";
 import { bimiLogoUrl, dnsRecords } from "../provision";
 import { inScope, type Scope } from "../queries";
 import type { McpContext, Membership } from "./tools";
@@ -171,3 +177,75 @@ export const addressList = (v: unknown): string[] =>
 /** Only the keys given (undefined left out), for partial updates. */
 export const defined = (o: Record<string, unknown>, omit: string[] = []) =>
 	Object.fromEntries(Object.entries(o).filter(([k, v]) => v !== undefined && !omit.includes(k)));
+
+/** Refuses CR, LF, or NUL bytes in headers, addresses, subjects, or URLs. */
+export function assertNoCrlf(value: unknown, field: string): void {
+	if (typeof value === "string" && /[\r\n\0]/.test(value)) {
+		throw validation(`${field}: cannot contain line breaks or control characters`);
+	}
+}
+
+/** Refuses CRLF across a string, string array, or string record. */
+export function assertNoCrlfList(value: unknown, field: string): void {
+	if (typeof value === "string") {
+		assertNoCrlf(value, field);
+	} else if (Array.isArray(value)) {
+		for (const item of value) assertNoCrlf(item, field);
+	}
+}
+
+/** Refuses non-http(s) schemes (javascript:, data:, file:, etc.) and CRLF for stored links. */
+export function assertHttpUrl(raw: string, field: string): void {
+	assertNoCrlf(raw, field);
+	let parsed: URL;
+	try {
+		parsed = new URL(raw.trim());
+	} catch {
+		throw validation(`${field}: enter a valid http(s) URL`);
+	}
+	if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+		throw validation(`${field}: URL must use http:// or https://`);
+	}
+}
+
+/**
+ * SSRF guard for server-fetched URLs (webhooks, AI base_url, RSS feeds, attachment URLs,
+ * knowledge crawlers, custom AI actions): blocks private/loopback/link-local/metadata hosts.
+ */
+export function assertSafePublicUrl(
+	raw: string,
+	field: string,
+	opts: { httpsOnly?: boolean; allowTemplatePlaceholders?: boolean } = {},
+): void {
+	assertNoCrlf(raw, field);
+	const trimmed = raw.trim();
+	const candidate = opts.allowTemplatePlaceholders
+		? trimmed.replace(/\{\{\s*[a-zA-Z0-9_.-]+\s*\}\}/g, "placeholder")
+		: trimmed;
+	let parsed: URL;
+	try {
+		parsed = new URL(candidate);
+	} catch {
+		throw validation(`${field}: enter a valid URL`);
+	}
+	if (opts.httpsOnly && parsed.protocol !== "https:") {
+		throw validation(`${field}: URL must use https://`);
+	}
+	if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+		throw validation(`${field}: URL must use http:// or https://`);
+	}
+	if (isPrivateWebhookHost(parsed.toString())) {
+		throw validation(`${field}: private, loopback, or internal URLs are not allowed`);
+	}
+}
+
+/**
+ * Masks runs of 4+ digits across ALL text nodes in HTML (including text before the first `<`
+ * or after the last `>`, which a `>([^<]+)<` regex misses) without breaking tag attributes.
+ */
+export function maskHtml(html: string): string {
+	return html
+		.split(/(<[^>]*>)/g)
+		.map((part, i) => (i % 2 === 0 ? maskDigits(part) : part))
+		.join("");
+}
