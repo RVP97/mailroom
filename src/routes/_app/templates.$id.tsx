@@ -726,7 +726,7 @@ function TemplatePage() {
 					<ContentChecks
 						subject={previewSubject}
 						html={preview}
-						text={form.text}
+						text={form.text || null}
 					/>
 				</Card>
 			</div>

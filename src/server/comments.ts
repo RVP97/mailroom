@@ -1,5 +1,5 @@
 import { and, asc, eq, inArray } from "drizzle-orm";
-import { db, schema } from "./db";
+import { chunk, db, schema } from "./db";
 import { ApiError } from "./errors";
 import { iso } from "./time";
 
@@ -116,19 +116,22 @@ export async function deleteComment(o: { organizationId: string; id: string; use
 
 /** How many open comments each of these has (lists show them). */
 export async function openComments(organizationId: string, type: CommentSubject, ids: string[]) {
-	if (!ids.length) return new Map<string, number>();
-	const rows = await db
-		.select({ id: c.subject_id, resolved: c.resolved_at, kind: c.kind })
-		.from(c)
-		.where(
-			and(
-				eq(c.organization_id, organizationId),
-				eq(c.subject_type, type),
-				inArray(c.subject_id, ids.slice(0, 100)),
-			),
-		);
+	const unique = [...new Set(ids)];
 	const out = new Map<string, number>();
-	for (const r of rows)
-		if (!r.resolved && r.kind === "comment") out.set(r.id, (out.get(r.id) ?? 0) + 1);
+	if (!unique.length) return out;
+	for (const part of chunk(unique)) {
+		const rows = await db
+			.select({ id: c.subject_id, resolved: c.resolved_at, kind: c.kind })
+			.from(c)
+			.where(
+				and(
+					eq(c.organization_id, organizationId),
+					eq(c.subject_type, type),
+					inArray(c.subject_id, part),
+				),
+			);
+		for (const r of rows)
+			if (!r.resolved && r.kind === "comment") out.set(r.id, (out.get(r.id) ?? 0) + 1);
+	}
 	return out;
 }

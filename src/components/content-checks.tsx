@@ -3,10 +3,10 @@ import { useMemo } from "react";
 import { type ContentInput, checkContent } from "@/lib/content-check";
 
 /** What the content check finds, under an editor's preview. */
-export function ContentChecks({ subject, html, text, marketing }: ContentInput) {
+export function ContentChecks({ subject, html, text, marketing, preview_text }: ContentInput) {
 	const findings = useMemo(
-		() => checkContent({ subject, html, text, marketing }),
-		[subject, html, text, marketing],
+		() => checkContent({ subject, html, text, marketing, preview_text }),
+		[subject, html, text, marketing, preview_text],
 	);
 	return (
 		<div className="border-t border-border/70 px-5 py-3 text-xs">

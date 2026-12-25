@@ -1516,8 +1516,9 @@ function Preview({ form, email }: { form: Form; email: string }) {
 			<InboxNotes html={form.html} />
 			<ContentChecks
 				subject={form.subject}
+				preview_text={form.preview_text}
 				html={form.html}
-				text={form.text}
+				text={form.text || null}
 				marketing
 			/>
 		</Card>
@@ -2039,6 +2040,7 @@ function Checklist({
 	}, [x.id]);
 	const findings = checkContent({
 		subject: x.subject,
+		preview_text: x.preview_text,
 		html: x.html,
 		text: x.text,
 		marketing: true,

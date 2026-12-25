@@ -1,13 +1,20 @@
+/** Formats one CSV cell, neutralizing spreadsheet formula prefixes (Checklist #13). */
+export function formatCsvCell(v: string | number | null | undefined): string {
+	let s = v == null ? "" : String(v);
+	// Text a spreadsheet would run as a formula (a subject or name starting "=HYPERLINK(…",
+	// even with leading spaces/newlines), kept as text with a leading apostrophe. Numbers stay numbers.
+	if (typeof v === "string" && /^(\s*[=+\-@]|[\t\r\n])/.test(s)) s = `'${s}`;
+	return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+/** Turns rows into an RFC 4180 CSV string with CRLF line endings. */
+export function toCsv(rows: (string | number | null | undefined)[][]): string {
+	return rows.map((r) => r.map(formatCsvCell).join(",")).join("\r\n");
+}
+
 /** Saves rows as a CSV file in the browser: the first row is the header. */
 export function downloadCsv(filename: string, rows: (string | number | null | undefined)[][]) {
-	const cell = (v: string | number | null | undefined) => {
-		let s = v == null ? "" : String(v);
-		// Text a spreadsheet would run as a formula (a subject or name starting "=HYPERLINK(…"),
-		// kept as text with a leading apostrophe. Numbers stay numbers.
-		if (typeof v === "string" && /^[=+\-@\t\r]/.test(s)) s = `'${s}`;
-		return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-	};
-	const csv = rows.map((r) => r.map(cell).join(",")).join("\r\n");
+	const csv = toCsv(rows);
 	const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
 	const a = document.createElement("a");
 	a.href = url;

@@ -4,7 +4,10 @@
  * mailto:/tel: links are left out; a site that turns away robots (401, 403, 429) is a maybe.
  */
 
+import { isPrivateWebhookHost } from "../lib/safe-url";
+
 const MAX_LINKS = 40;
+const MAX_REDIRECTS = 5;
 const TIMEOUT_MS = 6000;
 
 export type LinkResult = {
@@ -24,17 +27,37 @@ export function linksIn(html: string) {
 	return [...out];
 }
 
-async function open(url: string, method: "HEAD" | "GET") {
-	return fetch(url, {
-		method,
-		redirect: "follow",
-		signal: AbortSignal.timeout(TIMEOUT_MS),
-		headers: {
-			"user-agent":
-				"Mozilla/5.0 (compatible; MailroomLinkCheck/1.0; +https://github.com/RVP97/mailroom)",
-			accept: "text/html,*/*;q=0.8",
-		},
-	});
+class PrivateLinkError extends Error {
+	constructor() {
+		super("Private or local link");
+	}
+}
+
+async function open(url: string, method: "HEAD" | "GET"): Promise<Response> {
+	let current = url;
+	for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+		if (isPrivateWebhookHost(current)) throw new PrivateLinkError();
+		const res = await fetch(current, {
+			method,
+			redirect: "manual",
+			signal: AbortSignal.timeout(TIMEOUT_MS),
+			headers: {
+				"user-agent":
+					"Mozilla/5.0 (compatible; MailroomLinkCheck/1.0; +https://github.com/RVP97/mailroom)",
+				accept: "text/html,*/*;q=0.8",
+			},
+		});
+		if (res.status >= 300 && res.status < 400) {
+			const loc = res.headers.get("location");
+			res.body?.cancel().catch(() => {});
+			if (!loc) return res;
+			if (hop === MAX_REDIRECTS) throw new Error("Too many redirects");
+			current = new URL(loc, current).toString();
+			continue;
+		}
+		return res;
+	}
+	throw new Error("Too many redirects");
 }
 
 async function checkOne(url: string): Promise<LinkResult> {
@@ -42,6 +65,7 @@ async function checkOne(url: string): Promise<LinkResult> {
 		let res = await open(url, "HEAD");
 		// Many servers don't do HEAD: ask for the page itself.
 		if (res.status === 405 || res.status === 404 || res.status === 403 || res.status >= 500) {
+			res.body?.cancel().catch(() => {});
 			res = await open(url, "GET");
 			res.body?.cancel().catch(() => {});
 		}
@@ -57,6 +81,14 @@ async function checkOne(url: string): Promise<LinkResult> {
 						: "broken",
 		};
 	} catch (error) {
+		if (error instanceof PrivateLinkError) {
+			return {
+				url,
+				status: null,
+				state: "broken",
+				error: "Private or local link (recipients can't open it)",
+			};
+		}
 		const timeout =
 			error instanceof Error && /timeout|abort/i.test(`${error.name} ${error.message}`);
 		return {

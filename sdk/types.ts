@@ -1032,6 +1032,7 @@ export type CheckEmailRequest = {
 	text?: string | null;
 	/** Judge it as a newsletter, which also needs an unsubscribe link. */
 	marketing?: boolean;
+	preview_text?: string | null;
 };
 
 export type ClaimRequest = {
