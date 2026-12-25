@@ -23,7 +23,12 @@ export type IssueLinkRow = typeof schema.conversationIssues.$inferSelect;
 export type IntegrationKind = "github" | "linear" | "slack" | "whatsapp";
 
 const linkInput = z.object({
-	url: z.string().trim().url("url: paste a valid GitHub, Linear, or issue URL").max(500),
+	url: z
+		.string()
+		.trim()
+		.url("url: paste a valid GitHub, Linear, or issue URL")
+		.refine((u) => /^https?:\/\//i.test(u), "url: must start with http:// or https://")
+		.max(500),
 	title: z.string().trim().max(200).optional(),
 	reopen_on_close: z.boolean().optional(),
 });
@@ -301,10 +306,17 @@ export async function handleIssueWebhook(
 
 	const { notifyInboxChange } = await import("./inbox-live");
 	for (const link of matching) {
-		await db
+		const [closedLink] = await db
 			.update(schema.conversationIssues)
 			.set({ status: "closed", updated_at: iso(now) })
-			.where(eq(schema.conversationIssues.id, link.id));
+			.where(
+				and(
+					eq(schema.conversationIssues.id, link.id),
+					eq(schema.conversationIssues.status, "open"),
+				),
+			)
+			.returning({ id: schema.conversationIssues.id });
+		if (!closedLink) continue;
 
 		await db.insert(schema.conversationNotes).values({
 			id: `nt_${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`,

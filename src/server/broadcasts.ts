@@ -564,7 +564,7 @@ export async function sendBroadcast(
 export async function resendBroadcast(
 	brand: string,
 	id: string,
-	o: { subject?: string | null; name?: string | null } = {},
+	o: { subject?: string | null; name?: string | null; by?: string | null } = {},
 	now = Date.now(),
 ) {
 	const x = await getBroadcast(brand, id);
@@ -578,6 +578,15 @@ export async function resendBroadcast(
 		id: crypto.randomUUID(),
 		name: (o.name?.trim() || `${x.name} (to those who didn't open)`).slice(0, 200),
 		subject,
+		// A resend is a new send and must pass approval again when the organization requires it.
+		review: null,
+		review_requested_by: null,
+		review_requested_at: null,
+		reviewed_by: null,
+		reviewed_at: null,
+		review_hash: null,
+		created_by: o.by ?? null,
+		updated_by: o.by ?? null,
 		status: "draft",
 		planned_on: null,
 		scheduled_at: null,
@@ -643,10 +652,17 @@ export async function cancelBroadcast(brand: string, id: string, now = Date.now(
 /** A canceled (or deleted) broadcast's emails still waiting: canceled. */
 async function cancelQueued(id: string, now: number) {
 	const e = schema.emails;
-	await db
-		.update(e)
-		.set({ status: "canceled", send_at: null, last_event: "canceled", last_event_at: iso(now) })
-		.where(and(eq(e.broadcast_id, id), inArray(e.status, ["queued", "scheduled"])));
+	await retrying(() =>
+		db
+			.update(e)
+			.set({
+				status: "canceled",
+				send_at: null,
+				last_event: "canceled",
+				last_event_at: iso(now),
+			})
+			.where(and(eq(e.broadcast_id, id), inArray(e.status, ["queued", "scheduled"]))),
+	);
 }
 
 /** The next contacts it goes to, after `cursor` in id order. */
@@ -654,6 +670,10 @@ async function nextRecipients(x: Broadcast, limit: number) {
 	const cs = schema.contactSegments;
 	const ctp = schema.contactTopics;
 	const s = schema.suppressions;
+	const u = schema.unsubscribes;
+	const groups = x.topic_id
+		? [ALL_BROADCASTS_GROUP, topicGroup(x.topic_id)]
+		: [ALL_BROADCASTS_GROUP];
 	const where = [
 		eq(cs.segment_id, x.segment_id ?? ""),
 		eq(ct.organization_id, x.organization_id),
@@ -663,6 +683,19 @@ async function nextRecipients(x: Broadcast, limit: number) {
 				.select({ a: s.address })
 				.from(s)
 				.where(and(eq(s.organization_id, x.organization_id), eq(s.address, ct.email))),
+		),
+		// Also honor unsubscribe rows recorded before the contact existed (or added via /unsubscribes).
+		notExists(
+			db
+				.select({ a: u.address })
+				.from(u)
+				.where(
+					and(
+						eq(u.organization_id, x.organization_id),
+						inArray(u.group, groups),
+						eq(u.address, ct.email),
+					),
+				),
 		),
 	];
 	if (x.cursor) where.push(gt(cs.contact_id, x.cursor));
@@ -684,7 +717,12 @@ async function nextRecipients(x: Broadcast, limit: number) {
 		const topic = await db
 			.select()
 			.from(schema.topics)
-			.where(eq(schema.topics.id, x.topic_id))
+			.where(
+				and(
+					eq(schema.topics.id, x.topic_id),
+					eq(schema.topics.organization_id, x.organization_id),
+				),
+			)
 			.get();
 		const choice = (sub: "opt_in" | "opt_out") =>
 			db
@@ -902,15 +940,17 @@ async function decideTests(now: number) {
 				winner = v;
 			}
 		}
-		await db
-			.update(b)
-			.set({
-				ab_test: { ...ab, winner },
-				status: "sending",
-				cursor: null,
-				updated_at: iso(now),
-			})
-			.where(and(eq(b.id, x.id), eq(b.status, "testing")));
+		await retrying(() =>
+			db
+				.update(b)
+				.set({
+					ab_test: { ...ab, winner },
+					status: "sending",
+					cursor: null,
+					updated_at: iso(now),
+				})
+				.where(and(eq(b.id, x.id), eq(b.status, "testing"))),
+		);
 	}
 }
 

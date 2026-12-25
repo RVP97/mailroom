@@ -1,5 +1,6 @@
 import { and, desc, eq, gte, inArray } from "drizzle-orm";
-import { db, schema } from "./db";
+import { chunk, db, schema } from "./db";
+import { retrying } from "./db/retry";
 import { baseUrl, cfg } from "./env";
 import { getSetting, setSetting } from "./settings";
 import { iso, lastDays } from "./time";
@@ -70,6 +71,13 @@ const key = () => {
 const hex = (b: ArrayBuffer) =>
 	[...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, "0")).join("");
 
+function same(a: string, b: string) {
+	if (a.length !== b.length) return false;
+	let diff = 0;
+	for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+	return diff === 0;
+}
+
 async function signState(expires: number) {
 	const mac = await crypto.subtle.sign(
 		"HMAC",
@@ -80,9 +88,12 @@ async function signState(expires: number) {
 }
 
 async function stateValid(state: string, now = Date.now()) {
-	const [expires, mac] = state.split(".");
-	if (!expires || !mac || Number(expires) < now) return false;
-	return (await signState(Number(expires))) === state;
+	const parts = state.split(".");
+	if (parts.length !== 2) return false;
+	const [expires, mac] = parts as [string, string];
+	const ts = Number(expires);
+	if (!expires || !mac || !Number.isFinite(ts) || ts < now) return false;
+	return same(await signState(ts), state);
 }
 
 /** Google's consent page for the admin to connect. */
@@ -352,19 +363,11 @@ export async function syncPostmaster(now = Date.now()) {
 		.from(d)
 		.where(and(eq(d.status, "verified"), eq(d.sending, true)));
 	if (!domains.length) return;
-	const known = new Map(
-		(
-			await db
-				.select()
-				.from(pm)
-				.where(
-					inArray(
-						pm.domain_id,
-						domains.map((x) => x.id),
-					),
-				)
-		).map((r) => [r.domain_id, r]),
-	);
+	const known = new Map<string, PmRow>();
+	for (const part of chunk(domains.map((x) => x.id))) {
+		for (const r of await db.select().from(pm).where(inArray(pm.domain_id, part)))
+			known.set(r.domain_id, r);
+	}
 	// What Google already has, verified or not.
 	const listed = new Map<string, Verification>();
 	try {
@@ -404,10 +407,12 @@ async function upsert(
 	now: number,
 ) {
 	const row = { ...set, checked_at: iso(now) };
-	await db
-		.insert(schema.postmasterDomains)
-		.values({ domain_id: domain.id, organization_id: domain.organization_id, ...row })
-		.onConflictDoUpdate({ target: schema.postmasterDomains.domain_id, set: row });
+	await retrying(() =>
+		db
+			.insert(schema.postmasterDomains)
+			.values({ domain_id: domain.id, organization_id: domain.organization_id, ...row })
+			.onConflictDoUpdate({ target: schema.postmasterDomains.domain_id, set: row }),
+	);
 }
 
 async function syncDomain(
@@ -447,7 +452,10 @@ async function syncDomain(
 	}
 	const [stats, compliance] = await Promise.all([
 		queryStats(domain.name, now),
-		complianceOf(domain.name).catch(() => null),
+		complianceOf(domain.name).catch((error) => {
+			report(`postmaster: compliance ${domain.name}`, error);
+			return null;
+		}),
 	]);
 	await upsert(domain, { status: "verified", compliance, error: null }, now);
 	for (const [day, s] of stats) {
@@ -459,18 +467,20 @@ async function syncDomain(
 			tls_rate: s.tls_rate ?? null,
 			delivery_error_rate: s.delivery_error_rate ?? null,
 		};
-		await db
-			.insert(schema.postmasterStats)
-			.values({
-				domain: domain.name,
-				organization_id: domain.organization_id,
-				day,
-				...values,
-			})
-			.onConflictDoUpdate({
-				target: [schema.postmasterStats.domain, schema.postmasterStats.day],
-				set: values,
-			});
+		await retrying(() =>
+			db
+				.insert(schema.postmasterStats)
+				.values({
+					domain: domain.name,
+					organization_id: domain.organization_id,
+					day,
+					...values,
+				})
+				.onConflictDoUpdate({
+					target: [schema.postmasterStats.domain, schema.postmasterStats.day],
+					set: values,
+				}),
+		);
 	}
 }
 
@@ -490,41 +500,42 @@ export async function postmasterView(brandIds: string[], days = 30, now = Date.n
 	if (!brandIds.length) return [];
 	const d = schema.domains;
 	const pm = schema.postmasterDomains;
-	const rows = await db
-		.select({
-			id: d.id,
-			name: d.name,
-			status: pm.status,
-			token: pm.token,
-			compliance: pm.compliance,
-			error: pm.error,
-			checked_at: pm.checked_at,
-		})
-		.from(d)
-		.leftJoin(pm, eq(pm.domain_id, d.id))
-		.where(
-			and(
-				inArray(d.organization_id, brandIds),
-				eq(d.status, "verified"),
-				eq(d.sending, true),
-			),
+	const rows = [];
+	for (const part of chunk(brandIds))
+		rows.push(
+			...(await db
+				.select({
+					id: d.id,
+					name: d.name,
+					status: pm.status,
+					token: pm.token,
+					compliance: pm.compliance,
+					error: pm.error,
+					checked_at: pm.checked_at,
+				})
+				.from(d)
+				.leftJoin(pm, eq(pm.domain_id, d.id))
+				.where(
+					and(
+						inArray(d.organization_id, part),
+						eq(d.status, "verified"),
+						eq(d.sending, true),
+					),
+				)),
 		);
 	if (!rows.length) return [];
 	const from = lastDays(days, now)[0] as string;
 	const s = schema.postmasterStats;
-	const stats = await db
-		.select()
-		.from(s)
-		.where(
-			and(
-				inArray(
-					s.domain,
-					rows.map((r) => r.name),
-				),
-				gte(s.day, from),
-			),
-		)
-		.orderBy(desc(s.day));
+	const stats: (typeof s.$inferSelect)[] = [];
+	for (const part of chunk(rows.map((r) => r.name)))
+		stats.push(
+			...(await db
+				.select()
+				.from(s)
+				.where(and(inArray(s.domain, part), gte(s.day, from)))
+				.orderBy(desc(s.day))),
+		);
+	stats.sort((a, b) => b.day.localeCompare(a.day));
 	return rows
 		.map((r) => {
 			const mine = stats.filter((x) => x.domain === r.name);

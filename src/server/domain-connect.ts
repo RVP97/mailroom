@@ -1,5 +1,6 @@
 import { orgDomain } from "../lib/dmarc";
 import { type DnsHelp, dnsHostFromNameservers } from "../lib/dns-hosts";
+import { isPrivateWebhookHost } from "../lib/safe-url";
 import type { schema } from "./db";
 import { cfg } from "./env";
 import { trackingTarget } from "./tracking";
@@ -22,9 +23,25 @@ const providerId = () => cfg().DOMAIN_CONNECT_PROVIDER_ID?.trim() ?? "";
 
 const TIMEOUT_MS = 3000;
 const DNS_TYPES = { NS: 2, TXT: 16 } as const;
+const PUBLIC_HOSTNAME =
+	/^(?=.{4,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i;
+
+/** Public https:// endpoint with no userinfo, no custom port, no traversal, and no private/loopback/metadata host. */
+function safeHttpsUrl(raw: string, allowQuery = false): string | null {
+	try {
+		const u = new URL(raw);
+		if (u.protocol !== "https:" || u.username || u.password || u.port || u.hash) return null;
+		if (!allowQuery && u.search) return null;
+		if (!PUBLIC_HOSTNAME.test(u.hostname) || isPrivateWebhookHost(u.toString())) return null;
+		if (u.pathname.split("/").some((s) => s === ".." || s === ".")) return null;
+		return u.toString();
+	} catch {
+		return null;
+	}
+}
 
 const get = (url: string, init?: RequestInit) =>
-	fetch(url, { ...init, signal: AbortSignal.timeout(TIMEOUT_MS) });
+	fetch(url, { ...init, redirect: "manual", signal: AbortSignal.timeout(TIMEOUT_MS) });
 
 /** Answers for one name and type, over DNS-over-HTTPS. Empty on any failure. */
 async function lookup(name: string, type: keyof typeof DNS_TYPES): Promise<string[]> {
@@ -53,19 +70,26 @@ interface Provider {
 /** The DNS host's Domain Connect settings for this zone, if it has Mailroom's template. */
 async function discover(root: string): Promise<(Provider & { urlSyncUX: string }) | null> {
 	if (!providerId()) return null;
-	const [apiHost] = await lookup(`_domainconnect.${root}`, "TXT");
-	if (!apiHost) return null;
+	const [rawHost] = await lookup(`_domainconnect.${root}`, "TXT");
+	const cleanHost = rawHost?.trim().replace(/\.$/, "");
+	if (!cleanHost || /^https?:\/\//i.test(cleanHost)) return null;
+	const apiBase = safeHttpsUrl(`https://${cleanHost}`);
+	if (!apiBase) return null;
+	const settingsUrl = `${apiBase.replace(/\/$/, "")}/v2/${encodeURIComponent(root)}/settings`;
 	try {
-		const settings = await get(`https://${apiHost}/v2/${encodeURIComponent(root)}/settings`);
+		const settings = await get(settingsUrl);
 		if (!settings.ok) return null;
 		const p = (await settings.json()) as Provider;
 		if (!p.urlSyncUX || !p.urlAPI) return null;
+		const safeApi = safeHttpsUrl(p.urlAPI);
+		const safeUx = safeHttpsUrl(p.urlSyncUX, true);
+		if (!safeApi || !safeUx) return null;
 		// A 404 here: the host hasn't onboarded the template (yet).
 		const template = await get(
-			`${p.urlAPI.replace(/\/$/, "")}/v2/domainTemplates/providers/${providerId()}/services/${DOMAIN_CONNECT.serviceId}`,
+			`${safeApi.replace(/\/$/, "")}/v2/domainTemplates/providers/${providerId()}/services/${DOMAIN_CONNECT.serviceId}`,
 		);
 		if (!template.ok) return null;
-		return { ...p, urlSyncUX: p.urlSyncUX };
+		return { ...p, urlAPI: safeApi, urlSyncUX: safeUx };
 	} catch {
 		return null;
 	}

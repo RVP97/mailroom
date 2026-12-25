@@ -1,4 +1,4 @@
-import { and, eq, ne } from "drizzle-orm";
+import { and, eq, isNull, ne } from "drizzle-orm";
 import type { AwsConfig } from "./aws/ses";
 import { queryCall, tag } from "./aws/sns";
 import { db, schema } from "./db";
@@ -56,21 +56,29 @@ export async function smtpPassword(secretAccessKey: string, smtpRegion: string) 
 }
 
 /**
- * What the user may send: any address at the organization's verified domains or their
- * subdomains. Only verified ones: a pending domain proves nothing, and its subdomains could be
- * another brand's.
+ * What the user may send: any address at the organization's verified, unpaused domains or their
+ * subdomains, while the brand itself isn't paused. Only verified ones: a pending domain proves
+ * nothing, and its subdomains could be another brand's.
  */
 export async function smtpPolicy(organizationId: string) {
-	const domains = await db
-		.select({ name: schema.domains.name })
-		.from(schema.domains)
-		.where(
-			and(
-				eq(schema.domains.organization_id, organizationId),
-				eq(schema.domains.sending, true),
-				eq(schema.domains.status, "verified"),
-			),
-		);
+	const sending = await db
+		.select({ paused_at: schema.orgSending.paused_at })
+		.from(schema.orgSending)
+		.where(eq(schema.orgSending.organization_id, organizationId))
+		.get();
+	const domains = sending?.paused_at
+		? []
+		: await db
+				.select({ name: schema.domains.name })
+				.from(schema.domains)
+				.where(
+					and(
+						eq(schema.domains.organization_id, organizationId),
+						eq(schema.domains.sending, true),
+						eq(schema.domains.status, "verified"),
+						isNull(schema.domains.paused_at),
+					),
+				);
 	const from = domains.flatMap((d) => [`*@${d.name}`, `*@*.${d.name}`]);
 	return JSON.stringify({
 		Version: "2012-10-17",
@@ -79,7 +87,7 @@ export async function smtpPolicy(organizationId: string) {
 				Effect: "Allow",
 				Action: "ses:SendRawEmail",
 				Resource: "*",
-				// No domains yet: a condition nothing matches, so the user can't send at all.
+				// No domains yet (or paused): a condition nothing matches, so the user can't send at all.
 				Condition: { StringLike: { "ses:FromAddress": from.length ? from : ["-"] } },
 			},
 		],

@@ -3,6 +3,7 @@ import { z } from "zod";
 import { bareAddress } from "./aws/mime";
 import { companyIdFor } from "./companies";
 import { batch, db, schema } from "./db";
+import { retrying } from "./db/retry";
 import { ApiError, notFound, validation } from "./errors";
 import { iso } from "./time";
 
@@ -233,7 +234,13 @@ export const contactView = (c: Contact) => ({
 
 /** A brand's contact by id or address. */
 export async function getContact(brand: string, ref: string): Promise<Contact> {
-	const r = decodeURIComponent(ref).trim();
+	let decoded: string;
+	try {
+		decoded = decodeURIComponent(ref);
+	} catch {
+		throw notFound("Contact");
+	}
+	const r = decoded.trim();
 	const row = await db
 		.select()
 		.from(ct)
@@ -558,37 +565,44 @@ export async function importContacts(
 				})
 				.returning({ id: ct.id, created_at: ct.created_at }),
 		);
-		const results = (await batch(statements)) as D1Result<{ id: string; created_at: string }>[];
+		const results = (await retrying(() => batch(statements))) as D1Result<{
+			id: string;
+			created_at: string;
+		}>[];
 		const made = results.flatMap((r) => r.results ?? []);
 		added += made.filter((m) => m.created_at === now).length;
 		if (o.segment && made.length)
-			await batch(
-				made.map((m) =>
-					db
-						.insert(cs)
-						.values({
-							contact_id: m.id,
-							segment_id: o.segment as string,
-							created_at: now,
-						})
-						.onConflictDoNothing(),
+			await retrying(() =>
+				batch(
+					made.map((m) =>
+						db
+							.insert(cs)
+							.values({
+								contact_id: m.id,
+								segment_id: o.segment as string,
+								created_at: now,
+							})
+							.onConflictDoNothing(),
+					),
 				),
 			);
 		// Imported contacts marked unsubscribed are out of every broadcast email too, the same
 		// as one who used the link (existing opted-out contacts stay opted out).
 		const out = chunk.filter((r) => r.unsubscribed === true);
 		if (out.length)
-			await batch(
-				out.map((r) =>
-					db
-						.insert(u)
-						.values({
-							organization_id: brand,
-							group: ALL_BROADCASTS_GROUP,
-							address: r.email,
-							created_at: now,
-						})
-						.onConflictDoNothing(),
+			await retrying(() =>
+				batch(
+					out.map((r) =>
+						db
+							.insert(u)
+							.values({
+								organization_id: brand,
+								group: ALL_BROADCASTS_GROUP,
+								address: r.email,
+								created_at: now,
+							})
+							.onConflictDoNothing(),
+					),
 				),
 			);
 	}

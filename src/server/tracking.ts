@@ -9,6 +9,7 @@ import { ApiError, validation } from "./errors";
 import { applySesEvent } from "./events";
 import { classify } from "./human";
 import { forgetOrg } from "./org";
+import { forgetHosts } from "./public-host";
 import { getSetting } from "./settings";
 import { iso } from "./time";
 
@@ -121,6 +122,7 @@ export async function trackHtml(html: string, emailId: string, t: Tracking): Pro
 			if (
 				!href ||
 				!url ||
+				/[\r\n\0]/.test(url) ||
 				UNTRACKED.test(url) ||
 				!/^https?:\/\//i.test(url) ||
 				owns.some((own) => url.startsWith(own)) ||
@@ -176,6 +178,7 @@ export async function handleTracking(request: Request, ctx?: ExecutionContext) {
 		if (
 			!UUID.test(emailId) ||
 			!/^https?:\/\//i.test(target) ||
+			/[\r\n\0]/.test(target) ||
 			!same(sig, await sign(`c:${emailId}:${target}`))
 		)
 			return new Response("This link isn't valid.", { status: 404 });
@@ -383,6 +386,26 @@ export async function addTrackingHost(organizationId: string, id: string, prefix
 		);
 	const hostname = `${prefix}.${d.name}`;
 	if (hostname.length > 253) throw validation("This domain is too long for a tracking host");
+	const ownHost = (() => {
+		try {
+			return baseUrl() ? new URL(baseUrl()).hostname.toLowerCase() : "";
+		} catch {
+			return "";
+		}
+	})();
+	if (ownHost && hostname === ownHost)
+		throw new ApiError(409, "tracking_host_taken", "That hostname is Mailroom's own address");
+	const taken = await db
+		.select({ id: schema.domains.id })
+		.from(schema.domains)
+		.where(and(eq(schema.domains.tracking_host, hostname), ne(schema.domains.id, d.id)))
+		.get();
+	if (taken)
+		throw new ApiError(
+			409,
+			"tracking_host_taken",
+			`${hostname} is already used by another domain`,
+		);
 	let ch: CustomHostname;
 	try {
 		ch = await cf<CustomHostname>("POST", "/custom_hostnames", {
@@ -428,6 +451,7 @@ export async function addTrackingHost(organizationId: string, id: string, prefix
 		})
 		.where(eq(schema.domains.id, id));
 	forgetOrg(organizationId);
+	forgetHosts();
 	return checkTrackingHost(organizationId, id);
 }
 
@@ -446,7 +470,10 @@ export async function checkTrackingHost(organizationId: string, id: string) {
 		.update(schema.domains)
 		.set({ tracking_status: status, tracking_checked_at: iso() })
 		.where(eq(schema.domains.id, id));
-	if (status !== d.tracking_status) forgetOrg(organizationId);
+	if (status !== d.tracking_status) {
+		forgetOrg(organizationId);
+		forgetHosts();
+	}
 	return { ...d, tracking_status: status, tracking_checked_at: iso() };
 }
 
@@ -465,6 +492,7 @@ export async function removeTrackingHost(organizationId: string, id: string) {
 		})
 		.where(eq(schema.domains.id, id));
 	forgetOrg(organizationId);
+	forgetHosts();
 }
 
 /** Removes a domain's custom hostname and route at Cloudflare (gone already is fine). */

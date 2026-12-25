@@ -187,6 +187,14 @@ type Handler = (
 
 const json = (data: unknown, status = 200) => Response.json(data, { status });
 
+function decodeParam(raw: string | undefined): string {
+	try {
+		return decodeURIComponent(raw ?? "");
+	} catch {
+		throw validation("Malformed URL parameter");
+	}
+}
+
 async function body<T = unknown>(req: Request): Promise<T> {
 	try {
 		return (await req.json()) as T;
@@ -1669,6 +1677,7 @@ const routes: [string, RegExp, Handler][] = [
 		async (req, auth) => {
 			full(auth);
 			const input = apiKeyInput.parse(await body(req));
+			if (input.domain_id) await domainOf(auth, input.domain_id);
 			const key = await createKey({
 				organizationId: auth.organizationId,
 				name: input.name,
@@ -1790,10 +1799,7 @@ const routes: [string, RegExp, Handler][] = [
 		async (_req, auth, p, url) => {
 			full(auth);
 			// One a brand: the newest, unless `brand` picks one.
-			const [row] = await suppressionsOf(
-				await readScope(auth, url),
-				decodeURIComponent(p.email as string),
-			);
+			const [row] = await suppressionsOf(await readScope(auth, url), decodeParam(p.email));
 			if (!row) throw notFound("Suppression");
 			return json(suppressionView(row));
 		},
@@ -1803,7 +1809,7 @@ const routes: [string, RegExp, Handler][] = [
 		/^\/suppressions\/(?<email>[^/]+)$/,
 		async (_req, auth, p, url) => {
 			full(auth);
-			const email = decodeURIComponent(p.email as string);
+			const email = decodeParam(p.email);
 			// Without a brand: off every brand's list (the person asked to get emails again).
 			const pick = url.searchParams.get("brand");
 			const ids = auth.brandId
@@ -1867,8 +1873,8 @@ const routes: [string, RegExp, Handler][] = [
 		/^\/unsubscribes\/(?<group>[^/]+)\/(?<email>[^/]+)$/,
 		async (_req, auth, p, url) => {
 			full(auth);
-			const group = decodeURIComponent(p.group as string);
-			const email = decodeURIComponent(p.email as string);
+			const group = decodeParam(p.group);
+			const email = decodeParam(p.email);
 			const pick = url.searchParams.get("brand");
 			const ids = auth.brandId
 				? [auth.brandId]
@@ -1892,7 +1898,7 @@ const routes: [string, RegExp, Handler][] = [
 		async (_req, auth, p) => {
 			full(auth);
 			return json(
-				await lookupRecipient(auth.organizationId, decodeURIComponent(p.email as string), {
+				await lookupRecipient(auth.organizationId, decodeParam(p.email), {
 					channel: "api",
 					actor: await keyName(auth.id),
 				}),
@@ -1959,11 +1965,7 @@ const routes: [string, RegExp, Handler][] = [
 		/^\/templates\/(?<id>[^/]+)$/,
 		async (_req, auth, p) => {
 			full(auth);
-			return json(
-				templateView(
-					await getTemplate(auth.organizationId, decodeURIComponent(p.id as string)),
-				),
-			);
+			return json(templateView(await getTemplate(auth.organizationId, decodeParam(p.id))));
 		},
 	],
 	[
@@ -1971,11 +1973,7 @@ const routes: [string, RegExp, Handler][] = [
 		/^\/templates\/(?<id>[^/]+)$/,
 		async (req, auth, p) => {
 			full(auth);
-			const t = await updateTemplate(
-				auth.organizationId,
-				decodeURIComponent(p.id as string),
-				await body(req),
-			);
+			const t = await updateTemplate(auth.organizationId, decodeParam(p.id), await body(req));
 			return json({ id: t.id, object: "template" });
 		},
 	],
@@ -1984,10 +1982,7 @@ const routes: [string, RegExp, Handler][] = [
 		/^\/templates\/(?<id>[^/]+)\/publish$/,
 		async (_req, auth, p) => {
 			full(auth);
-			const t = await publishTemplate(
-				auth.organizationId,
-				decodeURIComponent(p.id as string),
-			);
+			const t = await publishTemplate(auth.organizationId, decodeParam(p.id));
 			return json({ id: t.id, object: "template" });
 		},
 	],
@@ -1996,10 +1991,7 @@ const routes: [string, RegExp, Handler][] = [
 		/^\/templates\/(?<id>[^/]+)\/duplicate$/,
 		async (_req, auth, p) => {
 			full(auth);
-			const t = await duplicateTemplate(
-				auth.organizationId,
-				decodeURIComponent(p.id as string),
-			);
+			const t = await duplicateTemplate(auth.organizationId, decodeParam(p.id));
 			return json({ id: t.id, object: "template" }, 201);
 		},
 	],
@@ -2008,7 +2000,7 @@ const routes: [string, RegExp, Handler][] = [
 		/^\/templates\/(?<id>[^/]+)$/,
 		async (_req, auth, p) => {
 			full(auth);
-			const t = await deleteTemplate(auth.organizationId, decodeURIComponent(p.id as string));
+			const t = await deleteTemplate(auth.organizationId, decodeParam(p.id));
 			return json({ object: "template", id: t.id, deleted: true });
 		},
 	],
@@ -2037,10 +2029,7 @@ const routes: [string, RegExp, Handler][] = [
 		"GET",
 		/^\/companies\/(?<id>[^/]+)$/,
 		async (_req, auth, p, url) => {
-			const detail = await getCompany(
-				await broadcastBrands(auth, url),
-				decodeURIComponent(p.id as string),
-			);
+			const detail = await getCompany(await broadcastBrands(auth, url), decodeParam(p.id));
 			return json(detail);
 		},
 	],
@@ -2050,7 +2039,7 @@ const routes: [string, RegExp, Handler][] = [
 		async (req, auth, p, url) => {
 			const raw = (await body<Record<string, unknown>>(req)) ?? {};
 			const brand = await listBrand(auth, url, raw.brand);
-			const id = decodeURIComponent(p.id as string);
+			const id = decodeParam(p.id);
 			const now = await db
 				.select({ name: schema.companies.name })
 				.from(schema.companies)
@@ -2067,10 +2056,7 @@ const routes: [string, RegExp, Handler][] = [
 		"DELETE",
 		/^\/companies\/(?<id>[^/]+)$/,
 		async (_req, auth, p, url) => {
-			const gone = await deleteCompany(
-				await broadcastBrands(auth, url),
-				decodeURIComponent(p.id as string),
-			);
+			const gone = await deleteCompany(await broadcastBrands(auth, url), decodeParam(p.id));
 			return json({ object: "company", ...gone });
 		},
 	],

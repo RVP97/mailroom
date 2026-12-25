@@ -266,7 +266,7 @@ export async function checkAddress(brandId: string, address: string) {
  * the old list when the fetch fails or comes back suspiciously short.
  */
 export async function refreshDisposableDomains(fetcher: typeof fetch = fetch) {
-	const res = await fetcher(DISPOSABLE_LIST_URL);
+	const res = await fetcher(DISPOSABLE_LIST_URL, { signal: AbortSignal.timeout(15_000) });
 	if (!res.ok) throw new Error(`disposable list: HTTP ${res.status}`);
 	const domains = [
 		...new Set(

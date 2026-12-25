@@ -300,12 +300,29 @@ function mergeTranslations(
 			delete next[loc];
 			continue;
 		}
-		const html = (entry.html ?? "").replace(/\{\{\{?[^{}]*\}?\}\}/g, "");
+		const prev = next[loc];
+		let design: EmailDoc | null = prev?.design ?? null;
+		let html = prev?.html ?? "";
+		if (entry.design !== undefined) {
+			design = entry.design === null ? null : parseDoc(entry.design);
+			if (entry.design !== null && !design)
+				throw validation(`translations.${loc}.design: not a design from the editor`);
+			if (design)
+				html = renderEmail({
+					...design,
+					blocks: design.blocks.filter((b) => b.type !== "footer"),
+				});
+		}
+		if (entry.html !== undefined && entry.design === undefined) {
+			html = entry.html;
+			design = null;
+		}
+		html = html.replace(/\{\{\{?[^{}]*\}?\}\}/g, "");
 		next[loc] = {
 			title: entry.title,
 			description: entry.description || null,
 			category: entry.category || null,
-			design: entry.design ? (parseDoc(entry.design) ?? null) : (next[loc]?.design ?? null),
+			design,
 			html,
 			text: htmlToText(html).replace(/\s+/g, " ").trim().slice(0, 20_000),
 			updated_at: iso(now),
@@ -525,6 +542,7 @@ export async function helpGaps(brands: string[], days = 30, now = Date.now(), li
 
 /** A question answered after all (an article was written for it): off the list. */
 export async function dismissGap(brands: string[], question: string) {
+	if (!brands.length) return;
 	const query = wordsOf(question).join(" ").slice(0, 200);
 	await db
 		.delete(schema.helpGaps)

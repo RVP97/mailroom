@@ -1,5 +1,6 @@
 import { and, desc, eq } from "drizzle-orm";
 import { z } from "zod";
+import { isPrivateWebhookHost } from "../lib/safe-url";
 import {
 	ALERT_EVENT_LABELS,
 	ALERT_EVENTS,
@@ -41,27 +42,24 @@ function validateWebhookUrl(raw: string): URL {
 	}
 	if (parsed.protocol !== "https:" && parsed.protocol !== "http:")
 		throw validation("webhook_url: must use https://");
-	const host = parsed.hostname.toLowerCase();
-	if (
-		host === "localhost" ||
-		host === "127.0.0.1" ||
-		host === "::1" ||
-		host === "0.0.0.0" ||
-		host.endsWith(".local") ||
-		/^10\./.test(host) ||
-		/^192\.168\./.test(host) ||
-		/^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
-		/^169\.254\./.test(host)
-	)
+	if (isPrivateWebhookHost(parsed.toString()))
 		throw validation("webhook_url: private or local addresses are not allowed");
 	return parsed;
 }
 
 export function detectAlertKind(url: string): AlertChannelKind {
-	const lower = url.toLowerCase();
-	if (lower.includes("hooks.slack.com") || lower.includes("hooks.slack-gov.com")) return "slack";
-	if (lower.includes("discord.com/api/webhooks") || lower.includes("discordapp.com/api/webhooks"))
-		return "discord";
+	try {
+		const u = new URL(url);
+		const host = u.hostname.toLowerCase();
+		if (host === "hooks.slack.com" || host === "hooks.slack-gov.com") return "slack";
+		if (
+			(host === "discord.com" || host === "discordapp.com") &&
+			u.pathname.toLowerCase().startsWith("/api/webhooks")
+		)
+			return "discord";
+	} catch {
+		// fall through
+	}
 	return "webhook";
 }
 
@@ -276,9 +274,19 @@ async function sendToChannel(
 	now = Date.now(),
 ) {
 	const url = await decryptSecret(row.webhook_url_encrypted);
+	if (isPrivateWebhookHost(url)) {
+		const msg = "Blocked private or local webhook address";
+		await db
+			.update(schema.orgAlertChannels)
+			.set({ last_error: msg, updated_at: iso(now) })
+			.where(eq(schema.orgAlertChannels.id, row.id));
+		throw new Error(msg);
+	}
 	const body = formatChannelPayload(row.kind as AlertChannelKind, event, payload, link);
 	const res = await fetch(url, {
 		method: "POST",
+		redirect: "manual",
+		signal: AbortSignal.timeout(10_000),
 		headers: { "content-type": "application/json", "user-agent": "Mailroom-Alerts/1.0" },
 		body: JSON.stringify(body),
 	});
@@ -372,7 +380,8 @@ export async function dispatchTeamAlert(
 			}),
 		);
 		return sent;
-	} catch {
+	} catch (err) {
+		console.error("team-alerts: dispatch failed", brandOrOrgId, event, err);
 		return 0;
 	}
 }

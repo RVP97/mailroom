@@ -10,6 +10,7 @@ import {
 import { bareAddress } from "./aws/mime";
 import { unsubscribeSync } from "./contacts";
 import { db, schema } from "./db";
+import { retrying } from "./db/retry";
 import { validation } from "./errors";
 import { publicUrl } from "./public-host";
 import { inScope, type Scope } from "./queries";
@@ -144,38 +145,45 @@ export async function unsubscribe(
 	ref: { organizationId: string; group: string; address: string; emailId: string },
 	now = Date.now(),
 ) {
-	const [row] = await db
-		.insert(u)
-		.values({
-			organization_id: ref.organizationId,
-			group: ref.group,
-			address: ref.address,
-			email_id: ref.emailId,
-			created_at: iso(now),
-		})
-		.onConflictDoNothing()
-		.returning({ address: u.address });
-	await unsubscribeSync(ref.organizationId, ref.group, ref.address, true);
+	const address = ref.address.trim().toLowerCase();
+	const [row] = await retrying(() =>
+		db
+			.insert(u)
+			.values({
+				organization_id: ref.organizationId,
+				group: ref.group,
+				address,
+				email_id: ref.emailId,
+				created_at: iso(now),
+			})
+			.onConflictDoNothing()
+			.returning({ address: u.address }),
+	);
+	await unsubscribeSync(ref.organizationId, ref.group, address, true);
 	if (row) {
 		// On the email's timeline too.
-		await db
-			.insert(schema.emailEvents)
-			.values({
-				id: `unsubscribe:${ref.emailId}:${ref.address}`,
-				email_id: ref.emailId,
-				organization_id: ref.organizationId,
-				type: "email.unsubscribed",
-				at: iso(now),
-				recipient: ref.address,
-				data: { group: ref.group },
-			})
-			.onConflictDoNothing();
+		await retrying(() =>
+			db
+				.insert(schema.emailEvents)
+				.values({
+					id: `unsubscribe:${ref.emailId}:${address}`,
+					email_id: ref.emailId,
+					organization_id: ref.organizationId,
+					type: "email.unsubscribed",
+					at: iso(now),
+					recipient: address,
+					data: { group: ref.group },
+				})
+				.onConflictDoNothing(),
+		);
 		await emitEvent(
 			ref.organizationId,
 			"email.unsubscribed",
 			ref.emailId,
-			{ unsubscribed: { email: ref.address, group: ref.group } },
+			{ unsubscribed: { email: address, group: ref.group } },
 			now,
+		).catch((error) =>
+			console.error("unsubscribes: webhook event not queued", ref.emailId, error),
 		);
 	}
 	return !!row;

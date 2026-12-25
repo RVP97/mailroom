@@ -40,7 +40,15 @@ export async function uploadMedia(organizationId: string, dataUrl: string) {
 	else if (/woff/.test(type)) type = "font/woff";
 	const kind = TYPES[type];
 	if (!m || !kind) throw validation("Upload a PNG, JPEG, GIF or WebP image, or a WOFF2 font.");
-	const bytes = Uint8Array.from(atob(m[2] as string), (c) => c.charCodeAt(0));
+	const b64 = (m[2] as string).replace(/\s+/g, "");
+	if (Math.floor((b64.length * 3) / 4) > MEDIA_MAX_BYTES + 2)
+		throw validation("Files can be up to 3 MB.");
+	let bytes: Uint8Array;
+	try {
+		bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+	} catch {
+		throw validation("The file couldn't be read.");
+	}
 	if (bytes.byteLength > MEDIA_MAX_BYTES) throw validation("Files can be up to 3 MB.");
 	// What it really is (a program called .png is refused), and no image of a billion pixels.
 	const refused = refuseContent(type, bytes, { verb: "uploaded" });
