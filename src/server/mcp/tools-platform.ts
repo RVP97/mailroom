@@ -19,7 +19,7 @@ import {
 	setCompanyPortal,
 	upsertCompany,
 } from "../companies";
-import { importContactsBundle, importHelpArticlesBundle } from "../importers";
+import { IMPORT_PROVIDERS, importContactsBundle, importHelpArticlesBundle } from "../importers";
 import {
 	linkConversationIssue,
 	listConversationIssues,
@@ -259,21 +259,25 @@ export const PLATFORM_TOOLS: Tool[] = [
 		name: "import_contacts_bundle",
 		title: "Import contacts & companies from CSV or JSON",
 		description:
-			"Bulk import contacts from a CSV or JSON export (Mailchimp, Beehiiv, Loops, Resend, Intercom), auto-creating custom properties and syncing B2B companies.",
+			"Bulk import or dry-run preview contacts from CSV/JSON exports (Mailchimp, Beehiiv, Loops, Resend, Intercom, Zendesk, Substack, Kit, SendGrid, Postmark), auto-detecting the provider, preserving unsubscribes/suppressions, auto-creating properties and syncing B2B companies.",
 		input: {
 			organization,
 			brand: oneBrand,
-			source: z.enum(["csv", "json"]),
+			source: z.enum(["auto", "csv", "json"]).optional(),
+			provider: z.enum(["auto", ...IMPORT_PROVIDERS]).optional(),
 			content: z.string().min(1).max(200_000),
 			segment_id: z.string().optional(),
+			dry_run: z.boolean().optional(),
 		},
 		run: async (a, ctx) => {
 			const org = orgFor(ctx, a.organization as string | undefined, "contacts:edit");
 			const brandId = await resolveBrand(org.id, a.brand as string | undefined);
 			return importContactsBundle(brandId, {
-				source: a.source as "csv" | "json",
+				source: (a.source as "auto" | "csv" | "json" | undefined) ?? "auto",
+				provider: a.provider as "auto" | (typeof IMPORT_PROVIDERS)[number] | undefined,
 				content: a.content as string,
 				segment_id: a.segment_id as string | undefined,
+				dryRun: a.dry_run as boolean | undefined,
 			});
 		},
 	},
@@ -281,12 +285,14 @@ export const PLATFORM_TOOLS: Tool[] = [
 		name: "import_help_articles_bundle",
 		title: "Import Help Center articles from JSON",
 		description:
-			"Bulk import Help Center articles from an Intercom, Zendesk or Crisp JSON export.",
+			"Bulk import or dry-run preview Help Center articles from an Intercom, Zendesk or Crisp JSON export.",
 		input: {
 			organization,
 			brand: oneBrand,
+			provider: z.enum(["auto", ...IMPORT_PROVIDERS]).optional(),
 			content: z.string().min(1).max(500_000),
 			publish: z.boolean().optional(),
+			dry_run: z.boolean().optional(),
 		},
 		run: async (a, ctx) => {
 			const org = orgFor(ctx, a.organization as string | undefined, "help:edit");
@@ -294,8 +300,10 @@ export const PLATFORM_TOOLS: Tool[] = [
 			return importHelpArticlesBundle(
 				brandId,
 				{
+					provider: a.provider as "auto" | (typeof IMPORT_PROVIDERS)[number] | undefined,
 					content: a.content as string,
 					publish: a.publish as boolean | undefined,
+					dryRun: a.dry_run as boolean | undefined,
 				},
 				ctx.userId,
 			);

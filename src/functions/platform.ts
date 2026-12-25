@@ -2,10 +2,16 @@ import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { TRANSPORT_PROVIDERS } from "@/lib/transports";
 import { brandIn } from "@/server/brands";
-import { importContactsBundle, importHelpArticlesBundle } from "@/server/importers";
+import {
+	IMPORT_PROVIDERS,
+	importContactsBundle,
+	importHelpArticlesBundle,
+} from "@/server/importers";
 import { can, orgMiddleware } from "@/server/middleware";
 import { getBrandTransport, saveBrandTransport, transportView } from "@/server/transports";
 import { call } from "./call";
+
+const providerOption = z.enum(["auto", ...IMPORT_PROVIDERS]);
 
 export const getBrandTransportFn = createServerFn({ method: "GET" })
 	.middleware([orgMiddleware])
@@ -45,9 +51,11 @@ export const importContactsBundleFn = createServerFn({ method: "POST" })
 	.validator(
 		z.object({
 			brand: z.string().optional(),
-			source: z.enum(["csv", "json"]),
+			source: z.enum(["auto", "csv", "json"]).default("auto"),
+			provider: providerOption.optional(),
 			content: z.string().min(1).max(2_000_000),
 			segment_id: z.string().nullable().optional(),
+			dry_run: z.boolean().optional(),
 		}),
 	)
 	.handler(({ data, context }) =>
@@ -55,7 +63,13 @@ export const importContactsBundleFn = createServerFn({ method: "POST" })
 			const brand = data.brand
 				? await brandIn(context.organizationId, data.brand)
 				: context.organizationId;
-			return importContactsBundle(brand, data);
+			return importContactsBundle(brand, {
+				source: data.source,
+				provider: data.provider,
+				content: data.content,
+				segment_id: data.segment_id,
+				dryRun: data.dry_run,
+			});
 		}),
 	);
 
@@ -64,8 +78,10 @@ export const importHelpArticlesBundleFn = createServerFn({ method: "POST" })
 	.validator(
 		z.object({
 			brand: z.string().optional(),
+			provider: providerOption.optional(),
 			content: z.string().min(1).max(2_000_000),
 			publish: z.boolean().optional(),
+			dry_run: z.boolean().optional(),
 		}),
 	)
 	.handler(({ data, context }) =>
@@ -73,6 +89,15 @@ export const importHelpArticlesBundleFn = createServerFn({ method: "POST" })
 			const brand = data.brand
 				? await brandIn(context.organizationId, data.brand)
 				: context.organizationId;
-			return importHelpArticlesBundle(brand, data, context.userId);
+			return importHelpArticlesBundle(
+				brand,
+				{
+					provider: data.provider,
+					content: data.content,
+					publish: data.publish,
+					dryRun: data.dry_run,
+				},
+				context.userId,
+			);
 		}),
 	);

@@ -1134,13 +1134,19 @@ bun run mailroom send --from hola@hotel.mx --to ana@example.com --template welco
 bun run mailroom emails --status bounced
 bun run mailroom tail                 # new emails and their events as they happen (--received)
 bun run mailroom import guests.csv --segment <id>
+bun run mailroom migrate mailchimp-export.csv --dry-run
+bun run mailroom migrate export.csv --source auto --segment <id>
 bun run mailroom check --subject "Your booking" --html email.html
 ```
 
 Also `email <id>`, `received`, `templates`, `contacts`, `broadcasts`, `status` and `archive`;
 `--json` prints the API's answer and `--brand` acts on one brand. `import` reads a CSV whose
 first row names the columns (email, first_name, last_name, unsubscribed, and any other becomes a
-contact property, added when it's missing). `npm link` puts `mailroom` on the PATH.
+contact property, added when it's missing). `migrate` auto-detects exports from Mailchimp, Beehiiv,
+Loops, Resend, Intercom, Zendesk, Substack, Kit, SendGrid and Postmark (CSV or JSON, with BOM and
+semicolon detection), preserves unsubscribes and suppressions (strictest status wins on duplicates),
+syncs B2B companies, and supports offline `--dry-run` previews. `npm link` puts `mailroom` on the
+PATH.
 
 ### MCP (Claude and other assistants)
 
