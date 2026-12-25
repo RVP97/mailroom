@@ -114,6 +114,14 @@ describe("CLI migrate & CSV reader", () => {
 		expect(formatted).toContain("row 5 (not-valid): invalid email address");
 	});
 
+	it("doesn't suppress an address for a temporary bounce or block", () => {
+		const plan = parseMigrationFile(
+			"email,status\nsoft@tmp.co,soft_bounce\nblock@tmp.co,blocked\nhard@tmp.co,hard_bounce",
+		);
+		expect(plan.suppressions.map((s: { email: string }) => s.email)).toEqual(["hard@tmp.co"]);
+		expect(plan.unsubscribed).toBe(1);
+	});
+
 	it("rejects unknown --source, empty files, invalid JSON, and CSVs missing an email column", () => {
 		expect(() => parseMigrationFile("email\na@b.co", { source: "unknown_esp" })).toThrow(
 			/unknown --source/,

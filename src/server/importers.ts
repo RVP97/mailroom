@@ -298,10 +298,8 @@ const BOUNCE_STATUS_VALUES = new Set([
 	"bounced",
 	"hard_bounced",
 	"hard_bounce",
-	"soft_bounce",
 	"invalid",
 	"dropped",
-	"blocked",
 ]);
 const COMPLAINT_STATUS_VALUES = new Set([
 	"complained",

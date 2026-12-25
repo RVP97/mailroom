@@ -189,6 +189,22 @@ describe("migration importers", () => {
 			]);
 		});
 
+		it("doesn't suppress an address for a temporary bounce or block", async () => {
+			const org = await seedOrg();
+			const res = await importContactsBundle(org.id, {
+				content: [
+					"email,first_name,status",
+					"soft@tmp.co,Ana,soft_bounce",
+					"block@tmp.co,Luis,blocked",
+					"hard@tmp.co,Eva,hard_bounce",
+				].join("\n"),
+				now: FIXED_NOW,
+			});
+			expect(res).toMatchObject({ imported: 3, unsubscribed: 1, suppressions_synced: 1 });
+			expect((await getContact(org.id, "soft@tmp.co")).unsubscribed).toBe(false);
+			expect((await getContact(org.id, "block@tmp.co")).unsubscribed).toBe(false);
+		});
+
 		it("imports Beehiiv, Loops JSON, Resend, and Intercom exports accurately", async () => {
 			const org = await seedOrg();
 
