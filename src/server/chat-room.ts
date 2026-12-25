@@ -30,12 +30,14 @@ interface Attached {
 
 const dots = (s: string) => s.replace(/\d{4,}/g, (m) => "•".repeat(m.length));
 
-/** The event as a masked member gets it: the message's and the typing preview's text dotted. */
-function maskedEvent(event: unknown): unknown {
+/** The event as a masked member gets it: the message's, subject's, snippet's and typing preview's text dotted. */
+export function maskedEvent(event: unknown): unknown {
 	if (!event || typeof event !== "object") return event;
 	const e = event as Record<string, unknown>;
 	const out: Record<string, unknown> = { ...e };
 	if (typeof e.text === "string") out.text = dots(e.text);
+	if (typeof e.subject === "string") out.subject = dots(e.subject);
+	if (typeof e.snippet === "string") out.snippet = dots(e.snippet);
 	if (e.message && typeof e.message === "object") {
 		const m = { ...(e.message as Record<string, unknown>) };
 		if (typeof m.text === "string") m.text = dots(m.text);

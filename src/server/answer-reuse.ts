@@ -1,5 +1,6 @@
 import { and, desc, eq, inArray, lt } from "drizzle-orm";
 import { esc } from "../lib/email-doc";
+import { maskDigits } from "../lib/permissions";
 import { displayName } from "../lib/reply-variables";
 import { db, schema } from "./db";
 import { ApiError } from "./errors";
@@ -29,7 +30,8 @@ export interface AnswerSource {
 
 /** The reply (or chat line) by id, from a conversation the actor can see. */
 export async function answerSource(actor: InboxActor, messageId: string): Promise<AnswerSource> {
-	if (!actor.brands.length) throw notFound();
+	if (!actor.brands.length || actor.inboxIds?.length === 0) throw notFound();
+	const dots = (s: string) => (actor.masked ? maskDigits(s) : s);
 	const visible = and(
 		inArray(c.organization_id, actor.brands),
 		actor.inboxIds ? inArray(c.inbox_id, actor.inboxIds) : undefined,
@@ -46,9 +48,9 @@ export async function answerSource(actor: InboxActor, messageId: string): Promis
 			brand: reply.c.organization_id,
 			conversationId: reply.c.id,
 			inboxId: reply.c.inbox_id,
-			subject: reply.c.subject,
+			subject: dots(reply.c.subject),
 			question: null,
-			text: withoutQuote(reply.r.text),
+			text: dots(withoutQuote(reply.r.text)),
 			firstName: firstNameOf(reply.c.contact),
 		};
 	}
@@ -77,9 +79,9 @@ export async function answerSource(actor: InboxActor, messageId: string): Promis
 		brand: line.c.organization_id,
 		conversationId: line.c.id,
 		inboxId: line.c.inbox_id,
-		subject: line.c.subject,
-		question: asked?.text.trim() || null,
-		text: line.m.text,
+		subject: dots(line.c.subject),
+		question: asked?.text.trim() ? dots(asked.text.trim()) : null,
+		text: dots(line.m.text),
 		firstName: firstNameOf(line.c.visitor_name ?? line.c.contact),
 	};
 }

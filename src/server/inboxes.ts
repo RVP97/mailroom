@@ -427,15 +427,22 @@ async function scopeOf(
 	if (scope !== "inboxes" && !(scope === undefined && ids?.length))
 		return { scope: "inbox", inbox_ids: null };
 	const wanted = [...new Set([home.id, ...(ids ?? [])])];
-	const found = await db
-		.select({ id: schema.inboxes.id })
-		.from(schema.inboxes)
-		.where(
-			and(
-				inArray(schema.inboxes.id, wanted),
-				eq(schema.inboxes.organization_id, home.organization_id),
+	const { chunk } = await import("./db");
+	const found = (
+		await Promise.all(
+			chunk(wanted, 90).map((part) =>
+				db
+					.select({ id: schema.inboxes.id })
+					.from(schema.inboxes)
+					.where(
+						and(
+							inArray(schema.inboxes.id, part),
+							eq(schema.inboxes.organization_id, home.organization_id),
+						),
+					),
 			),
-		);
+		)
+	).flat();
 	const missing = wanted.find((id) => !found.some((f) => f.id === id));
 	if (missing) throw notFound("Inbox");
 	return { scope: "inboxes", inbox_ids: wanted };
@@ -614,25 +621,37 @@ export async function authenticateInbox(
 		.get();
 	if (!row) return null;
 	// Its inboxes, as they are now (a brand-wide credential reaches inboxes made after it).
-	const inboxIds =
-		row.c.scope === "inbox"
-			? [row.c.inbox_id]
-			: (
-					await db
+	let inboxIds: string[];
+	if (row.c.scope === "inbox") {
+		inboxIds = [row.c.inbox_id];
+	} else if (row.c.scope === "inboxes") {
+		const { chunk } = await import("./db");
+		const wanted = row.c.inbox_ids ?? [row.c.inbox_id];
+		inboxIds = (
+			await Promise.all(
+				chunk(wanted, 90).map((part) =>
+					db
 						.select({ id: schema.inboxes.id })
 						.from(schema.inboxes)
 						.where(
 							and(
 								eq(schema.inboxes.organization_id, row.brand),
-								row.c.scope === "inboxes"
-									? inArray(
-											schema.inboxes.id,
-											row.c.inbox_ids ?? [row.c.inbox_id],
-										)
-									: undefined,
+								inArray(schema.inboxes.id, part),
 							),
-						)
-				).map((i) => i.id);
+						),
+				),
+			)
+		)
+			.flat()
+			.map((i) => i.id);
+	} else {
+		inboxIds = (
+			await db
+				.select({ id: schema.inboxes.id })
+				.from(schema.inboxes)
+				.where(eq(schema.inboxes.organization_id, row.brand))
+		).map((i) => i.id);
+	}
 	if ((touched.get(row.c.id) ?? 0) < now - TOUCH_MS) {
 		touched.set(row.c.id, now);
 		await db

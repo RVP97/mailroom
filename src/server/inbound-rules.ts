@@ -227,7 +227,8 @@ export async function forward(m: Incoming, rule: InboundRule, to: string, receiv
 		return "Not forwarded: this brand has no verified sending domain";
 	const fromAddress = own ? to : `forwarding@${fallback?.name}`;
 	const name = (/^\s*"?([^"<]+?)"?\s*</.exec(m.from)?.[1] ?? bareAddress(m.from))
-		.replace(/["\\]/g, "")
+		.replace(/[\r\n"\\<>]/g, "")
+		.trim()
 		.slice(0, 80);
 	let size = 0;
 	const attachments = [];

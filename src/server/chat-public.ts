@@ -323,6 +323,7 @@ export async function handleChat(request: Request, now = Date.now()): Promise<Re
 						helpCenterOf(w.inbox.organization_id),
 						listArticles([w.inbox.organization_id], { status: "published" }),
 					]);
+					if (!center?.enabled) return json({ articles: [] }, { headers });
 					return json(
 						{
 							articles: rows.slice(0, max).map((raw) => {
@@ -462,8 +463,21 @@ export async function handleChat(request: Request, now = Date.now()): Promise<Re
 				const at = new Date(now).toISOString();
 				const prev = chat.conversation.visitor_context ?? {};
 				const prevTrail = Array.isArray(prev.trail) ? prev.trail : [];
-				const page =
-					typeof body.page === "string" ? body.page.trim().slice(0, 500) : prev.page;
+				const rawPage = typeof body.page === "string" ? body.page.trim().slice(0, 500) : "";
+				const safePage = (() => {
+					if (!rawPage) return prev.page;
+					if (/^\/(?!\/)/.test(rawPage)) return rawPage;
+					try {
+						const u = new URL(rawPage);
+						return /^https?:$/.test(u.protocol)
+							? u.toString().slice(0, 500)
+							: prev.page;
+					} catch {
+						return prev.page;
+					}
+				})();
+				const page = safePage;
+				const safeAbsolutePage = page && /^https?:\/\//i.test(page) ? page : undefined;
 				const title =
 					typeof body.title === "string" ? body.title.trim().slice(0, 160) : prev.title;
 				const nextTrail =
@@ -489,7 +503,10 @@ export async function handleChat(request: Request, now = Date.now()): Promise<Re
 				};
 				await db
 					.update(schema.conversations)
-					.set({ visitor_context: nextCtx, ...(page ? { page_url: page } : {}) })
+					.set({
+						visitor_context: nextCtx,
+						...(safeAbsolutePage ? { page_url: safeAbsolutePage } : {}),
+					})
 					.where(eq(schema.conversations.id, chat.conversation.id));
 				return json({ ok: true }, { headers });
 			}
@@ -500,6 +517,9 @@ export async function handleChat(request: Request, now = Date.now()): Promise<Re
 					return fail(422, "invalid_reaction", "Pick a valid reaction", headers);
 				const { and, eq, sql } = await import("drizzle-orm");
 				const { db, schema } = await import("./db");
+				const rawNl = (w.widget.design as { newsletter_id?: unknown }).newsletter_id;
+				const newsletterId = typeof rawNl === "string" && rawNl ? rawNl : null;
+				if (!newsletterId) return fail(404, "not_found", "Update not found", headers);
 				const exists = await db
 					.select({ id: schema.broadcasts.id })
 					.from(schema.broadcasts)
@@ -507,6 +527,8 @@ export async function handleChat(request: Request, now = Date.now()): Promise<Re
 						and(
 							eq(schema.broadcasts.id, body.id),
 							eq(schema.broadcasts.organization_id, w.inbox.organization_id),
+							eq(schema.broadcasts.newsletter_id, newsletterId),
+							eq(schema.broadcasts.status, "sent"),
 							eq(schema.broadcasts.web, true),
 						),
 					)

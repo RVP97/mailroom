@@ -149,7 +149,10 @@ export async function updateSettings(inbox: Inbox, patch: unknown, now = Date.no
 	const merge = (was: unknown, v: unknown): unknown => {
 		if (!plain(v) || !plain(was)) return v;
 		const out: Record<string, unknown> = { ...was };
-		for (const [k, x] of Object.entries(v)) out[k] = merge(was[k], x);
+		for (const [k, x] of Object.entries(v)) {
+			if (k === "__proto__" || k === "constructor" || k === "prototype") continue;
+			out[k] = merge(was[k], x);
+		}
 		return out;
 	};
 	const next = inboxSettings.parse(merge(current, patch ?? {}));
@@ -841,6 +844,7 @@ export async function savedReplyText(
 	const r = await savedReplyFor(actor, id);
 	if (r.inbox_id && r.inbox_id !== x.inbox_id) throw notFound("Saved reply");
 	const inbox = await inboxOf(x.inbox_id);
+	const { maskDigits } = await import("../lib/permissions");
 	const text = fillVariables(r.text, {
 		contact:
 			x.channel === "chat" || x.channel === "whatsapp" || x.channel === "telegram"
@@ -848,7 +852,7 @@ export async function savedReplyText(
 				: x.contact,
 		agent: actor.name,
 		inbox: inbox?.name ?? null,
-		subject: x.subject,
+		subject: actor.masked ? maskDigits(x.subject) : x.subject,
 	});
 	if (o.count !== false)
 		await db
@@ -1271,6 +1275,7 @@ export async function orderRules(inbox: Inbox, ids: string[]) {
 		...ids.filter((id) => rules.some((r) => r.id === id)),
 		...rules.map((r) => r.id).filter((id) => !ids.includes(id)),
 	];
+	if (!order.length) return;
 	await db.batch(
 		order.map((id, i) => db.update(ir).set({ position: i }).where(eq(ir.id, id))) as never,
 	);

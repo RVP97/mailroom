@@ -78,6 +78,7 @@ export async function searchEverything(o: {
 	if (q.length < 2) return { query: q, hits: [] as SearchHit[] };
 	const per = Math.min(Math.max(o.per ?? 5, 1), 20);
 	const p = pattern(q);
+	if (p === "%%") return { query: q, hits: [] as SearchHit[] };
 	const want = new Set(o.kinds?.length ? o.kinds : SEARCH_KINDS);
 	const brands = o.brands.length ? o.brands : [o.organizationId];
 	const many = brands.length > 1;
@@ -133,32 +134,34 @@ export async function searchEverything(o: {
 		: none;
 
 	const conversations = want.has("conversation")
-		? listConversations({ ...o.actor, brands }, { search: q, status: "all", limit: per }).then(
-				(page) =>
-					page.data.map(
-						(c): SearchHit => ({
-							kind: "conversation",
-							id: c.id,
-							title: c.subject || "(no subject)",
-							detail: [dots(c.contact), c.status === "open" ? "Open" : "Resolved"]
-								.filter(Boolean)
-								.join(" · "),
-							brand: brandName(c.brand_id),
-							// At the message that matched, with its words marked.
-							path: c.match
-								? `/received/${c.id}?${new URLSearchParams({ q, m: c.match.id })}`
-								: `/received/${c.id}`,
-							...(c.match
-								? {
-										match: {
-											from: c.match.from,
-											snippet: c.match.snippet,
-											highlights: c.match.highlights,
-										},
-									}
-								: {}),
-						}),
-					),
+		? listConversations(
+				{ ...o.actor, brands, masked: o.masked || o.actor.masked },
+				{ search: q, status: "all", limit: per },
+			).then((page) =>
+				page.data.map(
+					(c): SearchHit => ({
+						kind: "conversation",
+						id: c.id,
+						title: c.subject || "(no subject)",
+						detail: [dots(c.contact), c.status === "open" ? "Open" : "Resolved"]
+							.filter(Boolean)
+							.join(" · "),
+						brand: brandName(c.brand_id),
+						// At the message that matched, with its words marked.
+						path: c.match
+							? `/received/${c.id}?${new URLSearchParams({ q, m: c.match.id })}`
+							: `/received/${c.id}`,
+						...(c.match
+							? {
+									match: {
+										from: c.match.from,
+										snippet: c.match.snippet,
+										highlights: c.match.highlights,
+									},
+								}
+							: {}),
+					}),
+				),
 			)
 		: none;
 

@@ -51,7 +51,23 @@ const actionInput = z.object({
 		.url()
 		.max(1000)
 		.refine((u) => u.startsWith("https://"), "Action URL must use https://"),
-	headers: z.record(z.string().trim().min(1).max(64), z.string().max(1000)).optional(),
+	headers: z
+		.record(
+			z
+				.string()
+				.trim()
+				.min(1)
+				.max(64)
+				.refine(
+					(k) => !/[\r\n:]/.test(k) && k.toLowerCase() !== "host",
+					"Header name is invalid",
+				),
+			z
+				.string()
+				.max(1000)
+				.refine((v) => !/[\r\n]/.test(v), "Header values can't contain line breaks"),
+		)
+		.optional(),
 	body_template: z.string().max(8000).nullable().optional(),
 	enabled: z.boolean().optional(),
 	run_alone: z.boolean().optional(),
@@ -533,10 +549,7 @@ export async function executeAiAction(
 	if (!action) throw notFound("AI action");
 
 	const templateUrl = assertSafeActionUrlTemplate(action.url);
-	const originPrefix = action.url.slice(
-		0,
-		action.url.indexOf("/", 8) === -1 ? action.url.length : action.url.indexOf("/", 8),
-	);
+	const originPrefix = /^https:\/\/[^/?#]*/i.exec(action.url)?.[0] ?? action.url;
 	const restTemplate = action.url.slice(originPrefix.length);
 
 	const substitutedRest = restTemplate.replace(
@@ -556,7 +569,10 @@ export async function executeAiAction(
 			string,
 			string
 		>;
-		for (const [k, v] of Object.entries(rawHeaders)) headers[k] = v;
+		for (const [k, v] of Object.entries(rawHeaders)) {
+			if (k.toLowerCase() === "host" || /[\r\n:]/.test(k) || /[\r\n]/.test(v)) continue;
+			headers[k] = v;
+		}
 	}
 	// The same change asked for twice for one message is one change, where the endpoint honors it.
 	if (action.method !== "GET" && o.idempotencyKey) headers["idempotency-key"] = o.idempotencyKey;

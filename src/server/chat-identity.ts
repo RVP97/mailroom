@@ -61,7 +61,7 @@ function cleanAttributes(raw: Record<string, unknown> | null | undefined) {
 	for (const [k, v] of Object.entries(raw)) {
 		if (Object.keys(out).length >= IDENTITY_LIMITS.attributes) break;
 		const key = k.trim().slice(0, IDENTITY_LIMITS.attributeKey);
-		if (!key || key === "__proto__") continue;
+		if (!key || key === "__proto__" || key === "constructor" || key === "prototype") continue;
 		if (typeof v === "string") {
 			const t = v.trim();
 			if (t) out[key] = t.slice(0, IDENTITY_LIMITS.attributeValue);
@@ -82,7 +82,7 @@ export async function verifyIdentity(
 	const parts = token.split(".");
 	if (parts.length !== 3) throw invalid("Not an identity token");
 	const [h, p, sig] = parts as [string, string, string];
-	let header: { alg?: string };
+	let header: unknown;
 	let payload: unknown;
 	let signature: Uint8Array;
 	try {
@@ -92,7 +92,13 @@ export async function verifyIdentity(
 	} catch {
 		throw invalid("Not an identity token");
 	}
-	if (header.alg !== "HS256") throw invalid("Identity tokens are signed with HS256");
+	if (
+		!header ||
+		typeof header !== "object" ||
+		Array.isArray(header) ||
+		(header as { alg?: unknown }).alg !== "HS256"
+	)
+		throw invalid("Identity tokens are signed with HS256");
 	const key = await crypto.subtle.importKey(
 		"raw",
 		new TextEncoder().encode(secret),
