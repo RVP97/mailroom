@@ -1587,11 +1587,13 @@ async function facesFor(lines: Pick<ChatLine, "author" | "author_id">[]) {
 	];
 	const out = new Map<string, string>();
 	if (!ids.length) return out;
-	const rows = await db
-		.select({ id: schema.user.id, image: schema.user.image })
-		.from(schema.user)
-		.where(inArray(schema.user.id, ids));
-	for (const r of rows) if (r.image && /^https:\/\//.test(r.image)) out.set(r.id, r.image);
+	for (const part of chunk(ids)) {
+		const rows = await db
+			.select({ id: schema.user.id, image: schema.user.image })
+			.from(schema.user)
+			.where(inArray(schema.user.id, part));
+		for (const r of rows) if (r.image && /^https:\/\//.test(r.image)) out.set(r.id, r.image);
+	}
 	return out;
 }
 

@@ -1,6 +1,7 @@
 import { and, eq, inArray, type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 import { refuseFile } from "../lib/file-safety";
+import { isPrivateWebhookHost } from "../lib/safe-url";
 import { parseWhen, WHEN_HELP } from "../lib/schedule-time";
 import { suppressedAmong, undeliverable } from "./address-checks";
 import { bareAddress, buildMime, encodeAddress, utf8Base64 } from "./aws/mime";
@@ -81,15 +82,25 @@ const content = z
 			: utf8Base64(Uint8Array.from(Array.isArray(v) ? v : v.data)),
 	);
 
+const noLineBreak = (s: string) => !/[\r\n\0]/.test(s);
+const headerToken = z
+	.string()
+	.max(255)
+	.refine(noLineBreak, "may not contain line breaks or NUL bytes");
+
 const attachment = z
 	.object({
-		filename: z.string().min(1).max(255),
+		filename: z
+			.string()
+			.min(1)
+			.max(255)
+			.refine(noLineBreak, "filename may not contain line breaks"),
 		content: content.optional(),
 		path: z.string().url().optional(),
-		content_type: z.string().optional(),
-		contentType: z.string().optional(),
-		content_id: z.string().optional(),
-		contentId: z.string().optional(),
+		content_type: headerToken.optional(),
+		contentType: headerToken.optional(),
+		content_id: headerToken.optional(),
+		contentId: headerToken.optional(),
 	})
 	.refine((a) => a.content || a.path, "an attachment needs content or path");
 
@@ -200,9 +211,32 @@ const b64Size = (b64: string) =>
 /** SES takes messages up to 40 MB; an attachment fetched by its path can't be bigger. */
 const MAX_FETCHED = 40 * 1024 * 1024;
 
+const MAX_ATTACHMENT_REDIRECTS = 5;
+
 async function fetchAttachment(path: string): Promise<string> {
 	if (!/^https?:\/\//i.test(path)) throw validation("attachment path must be an http(s) URL");
-	const res = await fetch(path, { signal: AbortSignal.timeout(15_000) });
+	let current = path;
+	let res: Response | null = null;
+	for (let hop = 0; hop <= MAX_ATTACHMENT_REDIRECTS; hop++) {
+		if (isPrivateWebhookHost(current))
+			throw validation("attachment path must not point to a private or local address");
+		const r = await fetch(current, {
+			redirect: "manual",
+			signal: AbortSignal.timeout(15_000),
+		});
+		if (r.status >= 300 && r.status < 400) {
+			const loc = r.headers.get("location");
+			r.body?.cancel().catch(() => {});
+			if (!loc) throw validation(`attachment ${path} redirected with no Location header`);
+			if (hop === MAX_ATTACHMENT_REDIRECTS)
+				throw validation(`attachment ${path} redirected too many times`);
+			current = new URL(loc, current).toString();
+			continue;
+		}
+		res = r;
+		break;
+	}
+	if (!res) throw validation(`attachment ${path} could not be fetched`);
 	if (!res.ok) throw validation(`attachment ${path} answered ${res.status}`);
 	const tooBig = () => validation(`attachment ${path} is over 40 MB`);
 	if (Number(res.headers.get("content-length") ?? 0) > MAX_FETCHED) throw tooBig();

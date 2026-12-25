@@ -108,11 +108,15 @@ const boundary = (tag: string) => `=_${tag}_${crypto.randomUUID().replace(/-/g, 
 
 /** The filename parameter, RFC 2231-encoded when it isn't plain ASCII. */
 function filenameParam(name: string) {
-	const clean = name.replace(/["\\\r\n]/g, "");
+	const clean = name.replace(/["\\\r\n\0]/g, "");
 	return /^[\x20-\x7e]*$/.test(clean)
 		? `filename="${clean}"`
 		: `filename*=UTF-8''${encodeURIComponent(clean)}`;
 }
+
+/** Single-line header token sanitization (no CR/LF/NUL header injection). */
+const singleLine = (s: string) => s.replace(/[\r\n\0]+/g, " ").trim();
+const angleId = (s: string) => s.replace(/[\r\n\0<>]+/g, "").trim();
 
 function part(headers: string[], body: string) {
 	return `${headers.join("\r\n")}\r\n\r\n${body}`;
@@ -172,9 +176,9 @@ export function buildMime(m: MimeMessage): string {
 			...inline.map((a) =>
 				part(
 					[
-						`Content-Type: ${a.contentType ?? typeOf(a.filename)}`,
+						`Content-Type: ${singleLine(a.contentType ?? typeOf(a.filename))}`,
 						"Content-Transfer-Encoding: base64",
-						`Content-ID: <${a.contentId}>`,
+						`Content-ID: <${angleId(a.contentId as string)}>`,
 						`Content-Disposition: inline; ${filenameParam(a.filename)}`,
 					],
 					wrap(a.content),
@@ -187,7 +191,7 @@ export function buildMime(m: MimeMessage): string {
 			...files.map((a) =>
 				part(
 					[
-						`Content-Type: ${a.contentType ?? typeOf(a.filename)}; name="${a.filename.replace(/["\\\r\n]/g, "")}"`,
+						`Content-Type: ${singleLine(a.contentType ?? typeOf(a.filename))}; name="${a.filename.replace(/["\\\r\n\0]/g, "")}"`,
 						"Content-Transfer-Encoding: base64",
 						`Content-Disposition: attachment; ${filenameParam(a.filename)}`,
 					],
@@ -202,7 +206,7 @@ export function buildMime(m: MimeMessage): string {
 		...(m.replyTo?.length ? [`Reply-To: ${m.replyTo.map(encodeAddress).join(", ")}`] : []),
 		`Subject: ${encodeHeader(m.subject)}`,
 		`Date: ${(m.date ?? new Date()).toUTCString().replace("GMT", "+0000")}`,
-		...(m.messageId ? [`Message-ID: <${m.messageId}>`] : []),
+		...(m.messageId ? [`Message-ID: <${angleId(m.messageId)}>`] : []),
 		"MIME-Version: 1.0",
 		...Object.entries(m.headers ?? {})
 			.filter(([k]) => /^[!-9;-~]+$/.test(k) && !RESERVED.test(k))

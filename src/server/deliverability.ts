@@ -2,6 +2,7 @@ import { and, asc, eq, isNull, lt, or } from "drizzle-orm";
 import { recipients } from "./alerts";
 import { orgOf } from "./brands";
 import { db, schema } from "./db";
+import { retrying } from "./db/retry";
 import { appLink } from "./org-handles";
 import { dnsRecords } from "./provision";
 import { sendSystemEmail, systemLayout } from "./system-email";
@@ -161,7 +162,9 @@ export async function checkDomainHealth(
 		checked_at: iso(now),
 		alerted,
 	};
-	await db.insert(h).values(row).onConflictDoUpdate({ target: h.domain_id, set: row });
+	await retrying(() =>
+		db.insert(h).values(row).onConflictDoUpdate({ target: h.domain_id, set: row }),
+	);
 	return row;
 }
 

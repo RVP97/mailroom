@@ -237,13 +237,14 @@ export async function testReport(
 				: "People who don't load images still see what they are.",
 		});
 	for (const f of checkContent({ subject: m.subject, html, text }))
-		add({
-			id: f.code,
-			group: "content",
-			status: f.level === "warning" ? "warn" : "info",
-			title: f.message,
-			detail: "",
-		});
+		if (f.code !== "no_plain_text")
+			add({
+				id: f.code,
+				group: "content",
+				status: f.level === "warning" ? "warn" : "info",
+				title: f.message,
+				detail: "",
+			});
 
 	const score =
 		10 -

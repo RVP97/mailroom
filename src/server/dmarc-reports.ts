@@ -2,7 +2,7 @@ import { and, desc, eq, gte, inArray, sql } from "drizzle-orm";
 import { XMLParser } from "fast-xml-parser";
 import { Gunzip, strFromU8, unzipSync } from "fflate";
 import PostalMime from "postal-mime";
-import { db, schema } from "./db";
+import { chunk, db, schema } from "./db";
 import { retrying } from "./db/retry";
 import { dmarcReportsAddress } from "./dmarc-address";
 
@@ -181,11 +181,14 @@ function isDuplicateReport(error: unknown): boolean {
  */
 export async function storeReport(r: AggregateReport, now = Date.now()): Promise<boolean> {
 	const names = [...new Set([r.domain, ...r.rows.map((x) => x.header_from)])];
-	const known = await db
-		.select({ name: schema.domains.name })
-		.from(schema.domains)
-		.where(inArray(schema.domains.name, names.slice(0, 90)));
-	const ours = new Set(known.map((k) => k.name));
+	const ours = new Set<string>();
+	for (const part of chunk(names)) {
+		const known = await db
+			.select({ name: schema.domains.name })
+			.from(schema.domains)
+			.where(inArray(schema.domains.name, part));
+		for (const k of known) ours.add(k.name);
+	}
 	// A report for the parent domain (acme.com) still covers a sending subdomain's rows.
 	const rows = r.rows.filter((x) => ours.has(x.header_from) || ours.has(r.domain));
 	if (!rows.length) return false;

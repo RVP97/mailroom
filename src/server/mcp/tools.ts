@@ -2247,11 +2247,18 @@ export const TOOLS: Tool[] = [
 		name: "check_deliverability",
 		title: "Check deliverability",
 		description:
-			"Checks a domain's DNS against what SES needs (DKIM, MAIL FROM, receiving MX, DMARC) and the domain blocklists, now; and/or an email's content (subject, html, text, marketing) for what inboxes hold against it (Gmail clipping, all-caps subject, image-only, URL shorteners…).",
+			"Checks a domain's DNS against what SES needs (DKIM, MAIL FROM, receiving MX, DMARC) and the domain blocklists, now; and/or an email's content (directly with subject, preview_text, html, text, marketing, or for a saved broadcast by id) for deliverability, merge-tag syntax/fallbacks, Outlook/Gmail HTML/CSS hazards (SVG, data:image/ URIs, flexbox/grid, unsafe URIs, embeds), dark-mode/accessibility, and Gmail clipping.",
 		input: {
 			organization,
 			domain: z.string().optional().describe("A domain's name or id"),
+			broadcast: z
+				.string()
+				.optional()
+				.describe(
+					"A saved broadcast's id to audit its subject, preview text, html and text",
+				),
 			subject: z.string().optional(),
+			preview_text: z.string().optional(),
 			html: z.string().optional(),
 			text: z.string().optional(),
 			marketing: z.boolean().optional(),
@@ -2274,13 +2281,34 @@ export const TOOLS: Tool[] = [
 					...healthView(await checkDomainHealth(d, { notify: false })),
 				};
 			}
-			if (a.subject !== undefined || a.html !== undefined || a.text !== undefined)
-				out.content = checkContent({
+			if (a.broadcast) {
+				const x = await getBroadcast(await brandIds(org.id), a.broadcast as string);
+				const findings = checkContent({
+					subject: x.subject,
+					preview_text: x.preview_text,
+					html: x.html,
+					text: x.text,
+					marketing: true,
+				});
+				out.broadcast = x.id;
+				out.content = findings;
+				out.content_ok = !findings.some((f) => f.level === "warning");
+			} else if (
+				a.subject !== undefined ||
+				a.preview_text !== undefined ||
+				a.html !== undefined ||
+				a.text !== undefined
+			) {
+				const findings = checkContent({
 					subject: (a.subject as string) ?? "",
+					preview_text: a.preview_text as string | undefined,
 					html: a.html as string | undefined,
 					text: a.text as string | undefined,
 					marketing: a.marketing as boolean | undefined,
 				});
+				out.content = findings;
+				out.content_ok = !findings.some((f) => f.level === "warning");
+			}
 			return out;
 		},
 	},

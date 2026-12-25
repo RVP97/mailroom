@@ -22,6 +22,7 @@ export const contentCheckInput = z.object({
 	html: z.string().max(2_000_000).nullish(),
 	text: z.string().max(2_000_000).nullish(),
 	marketing: z.boolean().optional(),
+	preview_text: z.string().max(500).nullish(),
 });
 
 export const contactTopicsInput = z
