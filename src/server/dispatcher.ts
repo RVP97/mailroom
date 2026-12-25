@@ -319,13 +319,15 @@ export class Dispatcher extends DurableObject {
 			await hold(warming, now + WARMUP_HOLD_MS, claimUntil);
 			return { rows, until: now + CLAIM_MS };
 		} catch (error) {
-			// Release any still-claimed rows immediately so a post-claim D1 blip doesn't strand them for CLAIM_MS.
-			await releaseMany(
-				claimed.map((r) => r.id),
-				claimUntil,
-			).catch((e) =>
-				console.warn("dispatcher: claimed batch not released after plan error", e),
-			);
+			// A D1 blip: back in the queue now, not once the claim runs out. Any other error would
+			// happen again, and this same batch would come first for ever, ahead of everyone else's.
+			if (isTransient(error))
+				await releaseMany(
+					claimed.map((r) => r.id),
+					claimUntil,
+				).catch((e) =>
+					console.warn("dispatcher: claimed batch not released after plan error", e),
+				);
 			throw error;
 		}
 	}
@@ -504,7 +506,7 @@ export class Dispatcher extends DurableObject {
 					queue.push(...jobs);
 				}
 			} catch (error) {
-				if (batch?.rows.length) {
+				if (batch?.rows.length && isTransient(error)) {
 					const claim = batch.rows[0]?.locked_until ?? iso(batch.until);
 					await releaseMany(
 						batch.rows.map((r) => r.id),

@@ -99,8 +99,6 @@ export function spkiOfCertificate(der: Uint8Array): Uint8Array {
 const keys = new Map<string, CryptoKey>();
 const MAX_CERT_KEYS = 50;
 
-class CertInvalidError extends Error {}
-
 async function keyOf(url: URL, hash: "SHA-1" | "SHA-256", fetcher: typeof fetch) {
 	const id = `${url.origin}${url.pathname}|${hash}`;
 	const kept = keys.get(id);
@@ -110,17 +108,8 @@ async function keyOf(url: URL, hash: "SHA-1" | "SHA-256", fetcher: typeof fetch)
 		signal: AbortSignal.timeout(5_000),
 		cf: { cacheTtl: 86_400, cacheEverything: true },
 	} as RequestInit);
-	if (!res.ok) {
-		if (res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429)
-			throw new CertInvalidError(`SNS certificate ${res.status}`);
-		throw new Error(`SNS certificate ${res.status}`);
-	}
-	let spki: Uint8Array;
-	try {
-		spki = spkiOfCertificate(pemToDer(await res.text()));
-	} catch (error) {
-		throw new CertInvalidError(error instanceof Error ? error.message : String(error));
-	}
+	if (!res.ok) throw new Error(`SNS certificate ${res.status}`);
+	const spki = spkiOfCertificate(pemToDer(await res.text()));
 	const key = await crypto.subtle.importKey(
 		"spki",
 		spki as BufferSource,
@@ -155,7 +144,6 @@ export async function verifySns(
 	try {
 		key = await keyOf(url, hash, fetcher);
 	} catch (error) {
-		if (error instanceof CertInvalidError) return false;
 		console.warn("sns: certificate not fetched, asking SNS to retry", error);
 		return "unchecked";
 	}

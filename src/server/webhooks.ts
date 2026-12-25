@@ -307,6 +307,8 @@ function prepareDeliveries(
 
 /** Outbound webhook retries in flight at once: leaves room under Workers' 6-connection limit for D1. */
 const RETRY_CONCURRENCY = 5;
+/** No try starts this close to the end of its claim: one takes up to 10 s, and its writes. */
+const LAST_TRY_MS = 15_000;
 
 /** Reads at most `maxChars` of a response body and cancels the rest so huge responses cannot OOM. */
 async function readBoundedText(res: Response, maxChars = 500): Promise<string> {
@@ -474,6 +476,7 @@ export async function replayFailed(
 /** Cron: deliveries due for another try. */
 export async function retryDueDeliveries(now = Date.now(), fetcher: typeof fetch = fetch) {
 	const w = schema.webhookDeliveries;
+	const started = Date.now();
 	const due = await db
 		.select({
 			d: w,
@@ -506,11 +509,15 @@ export async function retryDueDeliveries(now = Date.now(), fetcher: typeof fetch
 			claimed.add(r.id);
 	const work = due.filter((x) => claimed.has(x.d.id));
 	let cursor = 0;
+	let tried = 0;
 	let delivered = 0;
 	const worker = async () => {
-		for (;;) {
+		// With slow endpoints the claims would run out before the list does, and the next cron would
+		// post the rest at the same time as this one: they're left for it instead.
+		while (Date.now() - started < IN_FLIGHT_MS - LAST_TRY_MS) {
 			const item = work[cursor++];
 			if (!item) return;
+			tried++;
 			const { d, hookId, url, secret, enabled } = item;
 			if (!enabled) {
 				await retrying(() =>
@@ -531,7 +538,7 @@ export async function retryDueDeliveries(now = Date.now(), fetcher: typeof fetch
 	await Promise.all(
 		Array.from({ length: Math.min(RETRY_CONCURRENCY, work.length) }, () => worker()),
 	);
-	return { tried: work.length, delivered };
+	return { tried, delivered };
 }
 
 /** Sends again a delivery (any state), as a new try. */

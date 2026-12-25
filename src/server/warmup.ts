@@ -1,4 +1,4 @@
-import { and, eq, gte, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
+import { and, eq, gte, isNotNull, isNull, lt, type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 import { brandIds } from "./brands";
 import { db, schema } from "./db";
@@ -122,14 +122,18 @@ export async function countDomainToday(
 	};
 }
 
-/** Matches the domain itself and its subdomains (consistent with `domainFor`). */
+/**
+ * Sent from the domain or a subdomain of it, unless that subdomain is a sending domain of its own
+ * (the one `domainFor` picks). By suffix, not LIKE: D1 refuses patterns over 50 bytes.
+ */
 const fromDomain = (domainName: string) => {
-	const dom = domainName.trim().toLowerCase();
-	return or(
-		sql`trim(lower(${schema.emails.from})) LIKE ${`%@${dom}`}`,
-		sql`trim(lower(${schema.emails.from})) LIKE ${`%@${dom}>`}`,
-		sql`trim(lower(${schema.emails.from})) LIKE ${`%@%.${dom}`}`,
-		sql`trim(lower(${schema.emails.from})) LIKE ${`%@%.${dom}>`}`,
+	const sender = sql`rtrim(trim(lower(${schema.emails.from})), '> ')`;
+	const under = (name: SQL) =>
+		sql`substr(${sender}, -length(${name}) - 1) IN ('@' || ${name}, '.' || ${name})`;
+	const dom = sql`${domainName.trim().toLowerCase()}`;
+	return and(
+		under(dom),
+		sql`NOT EXISTS (SELECT 1 FROM domains own WHERE own.organization_id = ${schema.emails.organization_id} AND own.sending = 1 AND length(own.name) > length(${dom}) AND ${under(sql`own.name`)})`,
 	);
 };
 
