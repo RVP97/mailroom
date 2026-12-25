@@ -1,5 +1,6 @@
 import { and, eq, isNotNull } from "drizzle-orm";
 import { db, schema } from "./db";
+import { retrying } from "./db/retry";
 import { baseUrl, cfg } from "./env";
 import { iso } from "./time";
 
@@ -87,6 +88,8 @@ export async function syncTurnstile(brand: string, brandName: string, now = Date
 	if (!turnstileConfigured())
 		return "Turnstile isn't set up (CLOUDFLARE_ACCOUNT_ID and an API token with Turnstile: Edit).";
 	const domains = await wantedDomains(brand);
+	if (!domains.length)
+		return "Turnstile needs at least one public hostname (APP_URL or a form's website).";
 	const existing = await db.select().from(w).where(eq(w.organization_id, brand)).get();
 	const over = domains.length > MAX_HOSTNAMES;
 	const kept = domains.slice(0, MAX_HOSTNAMES);
@@ -121,16 +124,22 @@ export async function syncTurnstile(brand: string, brandName: string, now = Date
 			error,
 			updated_at: iso(now),
 		};
-		await db.insert(w).values(row).onConflictDoUpdate({ target: w.organization_id, set: row });
+		await retrying(async () =>
+			db.insert(w).values(row).onConflictDoUpdate({ target: w.organization_id, set: row }),
+		);
 		return error;
 	} catch (e) {
 		const error = `Cloudflare didn't set up Turnstile: ${e instanceof Error ? e.message : String(e)}`;
 		if (existing)
-			await db
-				.update(w)
-				.set({ error, updated_at: iso(now) })
-				.where(eq(w.organization_id, brand));
+			await retrying(async () =>
+				db
+					.update(w)
+					.set({ error, updated_at: iso(now) })
+					.where(eq(w.organization_id, brand)),
+			).catch(() => {});
 		console.error("turnstile:", brand, error);
+		const { reportError } = await import("./sentry");
+		await reportError(e).catch(() => {});
 		return error;
 	}
 }
@@ -161,13 +170,23 @@ export async function verifyTurnstile(
 			}),
 			signal: AbortSignal.timeout(5000),
 		});
+		if (!r.ok) {
+			const { reportError } = await import("./sentry");
+			await reportError(
+				new Error(`Cloudflare Turnstile siteverify answered ${r.status}`),
+			).catch(() => {});
+			return false;
+		}
 		const out = (await r.json()) as { success?: boolean; hostname?: string };
 		const host = out.hostname?.toLowerCase();
 		return (
 			out.success === true &&
 			(!host || widget.domains.some((d) => host === d || host.endsWith(`.${d}`)))
 		);
-	} catch {
+	} catch (e) {
+		console.error("turnstile: siteverify failed", brand, e);
+		const { reportError } = await import("./sentry");
+		await reportError(e).catch(() => {});
 		return false;
 	}
 }

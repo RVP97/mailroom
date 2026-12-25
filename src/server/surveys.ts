@@ -4,8 +4,9 @@ import { resolvePublicLocale, type SurveyWords, surveyWords } from "../lib/publi
 import { esc } from "../lib/signup-form-render";
 import { npsGroup, scaleOf } from "../lib/survey-scale";
 import { chunk, db, schema } from "./db";
+import { retrying } from "./db/retry";
 import { ApiError, notFound, validation } from "./errors";
-import { publicUrl } from "./public-host";
+import { publicUrl, shownHere } from "./public-host";
 import { iso } from "./time";
 
 /**
@@ -179,7 +180,7 @@ export async function updateSurvey(brand: string, id: string, raw: unknown, now 
 			...(v.enabled !== undefined ? { enabled: v.enabled } : {}),
 			updated_at: iso(now),
 		})
-		.where(eq(sv.id, s.id))
+		.where(and(eq(sv.id, s.id), eq(sv.organization_id, brand)))
 		.returning();
 	return row as Survey;
 }
@@ -187,8 +188,8 @@ export async function updateSurvey(brand: string, id: string, raw: unknown, now 
 /** Deletes a survey and its answers (the contacts' events stay). */
 export async function deleteSurvey(brand: string, id: string) {
 	const s = await getSurvey(brand, id);
-	await db.delete(sr).where(eq(sr.survey_id, s.id));
-	await db.delete(sv).where(eq(sv.id, s.id));
+	await db.delete(sr).where(and(eq(sr.survey_id, s.id), eq(sr.organization_id, brand)));
+	await db.delete(sv).where(and(eq(sv.id, s.id), eq(sv.organization_id, brand)));
 	return s;
 }
 
@@ -213,6 +214,7 @@ export async function recordResponse(
 	const sourceId = a.source_id ?? "";
 	const comment = a.comment === undefined ? undefined : a.comment?.slice(0, 2000).trim() || null;
 	const choice = s.kind === "choice" ? pick[1] : null;
+	const email = a.email?.toLowerCase() ?? null;
 	// One per contact and place: theirs, or the visitor's of that chat or conversation.
 	const before =
 		a.contact_id || sourceId
@@ -229,17 +231,49 @@ export async function recordResponse(
 					.get()
 			: undefined;
 	let row: SurveyResponse;
-	if (before) {
-		[row] = (await db
-			.update(sr)
-			.set({
-				score: a.value,
-				choice,
-				...(comment !== undefined ? { comment } : {}),
-				updated_at: iso(now),
-			})
-			.where(eq(sr.id, before.id))
-			.returning()) as [SurveyResponse];
+	if (a.contact_id) {
+		[row] = (await retrying(async () =>
+			db
+				.insert(sr)
+				.values({
+					id: `svr_${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`,
+					survey_id: s.id,
+					organization_id: s.organization_id,
+					contact_id: a.contact_id as string,
+					email,
+					score: a.value,
+					choice,
+					comment: comment ?? null,
+					source: a.source,
+					source_id: sourceId,
+					created_at: iso(now),
+					updated_at: iso(now),
+				})
+				.onConflictDoUpdate({
+					target: [sr.survey_id, sr.contact_id, sr.source_id],
+					set: {
+						score: a.value,
+						choice,
+						...(email ? { email } : {}),
+						...(comment !== undefined ? { comment } : {}),
+						updated_at: iso(now),
+					},
+				})
+				.returning(),
+		)) as [SurveyResponse];
+	} else if (before) {
+		[row] = (await retrying(async () =>
+			db
+				.update(sr)
+				.set({
+					score: a.value,
+					choice,
+					...(comment !== undefined ? { comment } : {}),
+					updated_at: iso(now),
+				})
+				.where(eq(sr.id, before.id))
+				.returning(),
+		)) as [SurveyResponse];
 	} else {
 		[row] = (await db
 			.insert(sr)
@@ -247,8 +281,8 @@ export async function recordResponse(
 				id: `svr_${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`,
 				survey_id: s.id,
 				organization_id: s.organization_id,
-				contact_id: a.contact_id ?? null,
-				email: a.email?.toLowerCase() ?? null,
+				contact_id: null,
+				email,
 				score: a.value,
 				choice,
 				comment: comment ?? null,
@@ -548,6 +582,8 @@ const missing = (w: SurveyWords = surveyWords("en")) =>
  * open links but don't run scripts); the form sends the answer again with a comment.
  */
 export async function handleSurveyPage(request: Request, now = Date.now()): Promise<Response> {
+	if (request.method !== "GET" && request.method !== "HEAD" && request.method !== "POST")
+		return new Response("Method not allowed", { status: 405 });
 	const u = new URL(request.url);
 	const acceptLang = request.headers.get("accept-language");
 	let w = surveyWords(resolvePublicLocale(null, acceptLang));
@@ -563,13 +599,18 @@ export async function handleSurveyPage(request: Request, now = Date.now()): Prom
 		.from(sv)
 		.where(eq(sv.id, id as string))
 		.get();
-	if (!s) return missing(w);
+	if (!s || !shownHere(s.organization_id)) return missing(w);
 	let contactId: string | null = null;
+	let contactEmail: string | null = null;
 	let conversationId: string | null = null;
 	if (who === "c") {
 		if (!(await verified(`survey:${ref}`, sig as string))) return missing(w);
 		const c = await db
-			.select({ id: schema.contacts.id, properties: schema.contacts.properties })
+			.select({
+				id: schema.contacts.id,
+				email: schema.contacts.email,
+				properties: schema.contacts.properties,
+			})
 			.from(schema.contacts)
 			.where(
 				and(
@@ -580,12 +621,24 @@ export async function handleSurveyPage(request: Request, now = Date.now()): Prom
 			.get();
 		if (!c) return missing(w);
 		contactId = c.id;
+		contactEmail = c.email;
 		w = surveyWords(
 			resolvePublicLocale(c.properties?.lang ?? c.properties?.locale, acceptLang),
 		);
 	} else if (who === "v") {
 		if (!(await verified(`survey-conversation:${ref}`, sig as string))) return missing(w);
-		conversationId = ref as string;
+		const conv = await db
+			.select({ id: schema.conversations.id })
+			.from(schema.conversations)
+			.where(
+				and(
+					eq(schema.conversations.id, ref as string),
+					eq(schema.conversations.organization_id, s.organization_id),
+				),
+			)
+			.get();
+		if (!conv) return missing(w);
+		conversationId = conv.id;
 	}
 	if (!s.enabled)
 		return page(
@@ -628,26 +681,33 @@ export async function handleSurveyPage(request: Request, now = Date.now()): Prom
 				);
 			}
 		}
-		if (conversationId)
-			await answerForConversation(
-				s,
-				conversationId,
-				value,
-				comment,
-				"conversation",
-				now,
-			).catch(() => null);
-		else
+		if (conversationId) {
+			try {
+				await answerForConversation(s, conversationId, value, comment, "conversation", now);
+			} catch (error) {
+				if (error instanceof ApiError && error.status === 404) return missing(w);
+				if (error instanceof ApiError && error.status === 410)
+					return page(
+						s.organization_id,
+						w.closedTitle,
+						`<h1>${esc(w.closedTitle)}</h1><p>${esc(w.closedBody)}</p>`,
+						{ status: 410 },
+					);
+				throw error;
+			}
+		} else {
 			await recordResponse(
 				s,
 				{
 					value,
 					comment,
 					contact_id: contactId,
+					email: contactEmail,
 					source: contactId ? "email" : "web",
 				},
 				now,
 			);
+		}
 		if (auto)
 			return new Response(null, { status: 204, headers: { "cache-control": "no-store" } });
 		return page(
@@ -670,11 +730,20 @@ export async function handleSurveyPage(request: Request, now = Date.now()): Prom
 						),
 					)
 					.get()
-			: null;
+			: conversationId
+				? await db
+						.select({ comment: sr.comment })
+						.from(sr)
+						.where(and(eq(sr.survey_id, s.id), eq(sr.source_id, conversationId)))
+						.get()
+				: null;
+		const statusText = JSON.stringify(
+			s.comment_prompt ? w.answerInComment : w.answerInThanks,
+		).replace(/</g, "\\u003c");
 		return page(
 			s.organization_id,
 			s.question,
-			`${form(s, value, had?.comment ?? null, w)}<p id="n" class="note">${esc(w.pressSend)}</p><script nonce="${nonce}">fetch(location.href,{method:"POST",headers:{"x-mailroom-survey":"auto"}}).then(function(r){if(r.ok)document.getElementById("n").textContent=${JSON.stringify(s.comment_prompt ? w.answerInComment : w.answerInThanks)}})</script>`,
+			`${form(s, value, had?.comment ?? null, w)}<p id="n" class="note">${esc(w.pressSend)}</p><script nonce="${nonce}">fetch(location.href,{method:"POST",headers:{"x-mailroom-survey":"auto"}}).then(function(r){if(r.ok)document.getElementById("n").textContent=${statusText}})</script>`,
 			{ nonce },
 		);
 	}

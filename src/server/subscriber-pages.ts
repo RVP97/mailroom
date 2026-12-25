@@ -7,6 +7,7 @@ import {
 	type SubscriberPage,
 } from "../lib/subscriber-page";
 import { db, schema } from "./db";
+import { retrying } from "./db/retry";
 import { publicUrl } from "./public-host";
 import { iso } from "./time";
 
@@ -25,20 +26,22 @@ export async function getSubscriberPage(brand: string) {
 export async function saveSubscriberPage(brand: string, raw: unknown, userId: string | null) {
 	const page = pageOf(raw);
 	const now = iso(Date.now());
-	await db
-		.insert(schema.subscriberPages)
-		.values({ organization_id: brand, look: page, updated_by: userId, updated_at: now })
-		.onConflictDoUpdate({
-			target: schema.subscriberPages.organization_id,
-			set: { look: page, updated_by: userId, updated_at: now },
-		});
+	await retrying(async () =>
+		db
+			.insert(schema.subscriberPages)
+			.values({ organization_id: brand, look: page, updated_by: userId, updated_at: now })
+			.onConflictDoUpdate({
+				target: schema.subscriberPages.organization_id,
+				set: { look: page, updated_by: userId, updated_at: now },
+			}),
+	);
 	return page;
 }
 
 export async function resetSubscriberPage(brand: string) {
-	await db
-		.delete(schema.subscriberPages)
-		.where(eq(schema.subscriberPages.organization_id, brand));
+	await retrying(async () =>
+		db.delete(schema.subscriberPages).where(eq(schema.subscriberPages.organization_id, brand)),
+	);
 }
 
 const absolute = (u: string | null) => (u?.startsWith("/") ? `${publicUrl()}${u}` : u);

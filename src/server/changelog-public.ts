@@ -1,7 +1,10 @@
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { fill } from "../lib/template-fill";
 import { db, schema } from "./db";
+import { ApiError } from "./errors";
 import { webUrl } from "./newsletters";
-import { publicUrl } from "./public-host";
+import { publicUrl, shownHere } from "./public-host";
+import { limitIp } from "./rate-limit";
 
 /**
  * Standalone Public Changelog page (/changelog/<slug>), RSS 2.0 feed (/changelog/<slug>/feed.xml),
@@ -27,6 +30,12 @@ const xmlEsc = (s: string) =>
 		.replace(/>/g, "&gt;")
 		.replace(/"/g, "&quot;")
 		.replace(/'/g, "&apos;");
+
+const cleanText = (s: string) =>
+	fill(s, { FIRST_NAME: "", LAST_NAME: "", EMAIL: "" })
+		.replace(/\{\{\{?[^}]*\}?\}\}/g, "")
+		.replace(/\s+/g, " ")
+		.trim();
 
 async function resolveBrand(slug: string) {
 	const clean = slug.trim().toLowerCase();
@@ -59,6 +68,7 @@ async function listChangelogEntries(organizationId: string, q?: string) {
 		.select({
 			id: schema.broadcasts.id,
 			subject: schema.broadcasts.subject,
+			ab_test: schema.broadcasts.ab_test,
 			preview_text: schema.broadcasts.preview_text,
 			slug: schema.broadcasts.slug,
 			completed_at: schema.broadcasts.completed_at,
@@ -75,14 +85,24 @@ async function listChangelogEntries(organizationId: string, q?: string) {
 		.orderBy(desc(schema.broadcasts.completed_at), desc(schema.broadcasts.created_at))
 		.limit(40);
 
+	const normalized = rows.map((r) => {
+		const w = r.ab_test?.winner;
+		const rawSubject = (w ? r.ab_test?.subjects[w - 1] : null) ?? r.subject;
+		return {
+			...r,
+			title: cleanText(rawSubject),
+			summary: r.preview_text ? cleanText(r.preview_text) || null : null,
+		};
+	});
+
 	const needle = q?.trim().toLowerCase();
 	const filtered = needle
-		? rows.filter(
+		? normalized.filter(
 				(r) =>
-					r.subject.toLowerCase().includes(needle) ||
-					(r.preview_text ?? "").toLowerCase().includes(needle),
+					r.title.toLowerCase().includes(needle) ||
+					(r.summary ?? "").toLowerCase().includes(needle),
 			)
-		: rows;
+		: normalized;
 
 	const ids = filtered.map((r) => r.id);
 	const reacts = ids.length
@@ -100,8 +120,8 @@ async function listChangelogEntries(organizationId: string, q?: string) {
 
 	return filtered.map((r) => ({
 		id: r.id,
-		title: r.subject,
-		summary: r.preview_text,
+		title: r.title,
+		summary: r.summary,
 		published_at: r.completed_at ?? r.created_at,
 		url: webUrl({ id: r.id, slug: r.slug, web: true }, null),
 		reactions: reactMap.get(r.id) ?? {},
@@ -118,18 +138,38 @@ export async function handleChangelogPage(request: Request): Promise<Response> {
 	const sub = match[2] ?? null;
 
 	const org = await resolveBrand(slug);
-	if (!org) return new Response("Changelog not found", { status: 404 });
+	if (!org || !shownHere(org.id)) return new Response("Changelog not found", { status: 404 });
 
 	// POST /changelog/<slug>/react -> increment emoji reaction
 	if (sub === "react") {
 		if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
-		let body: { id?: string; emoji?: string };
 		try {
-			body = (await request.json()) as { id?: string; emoji?: string };
+			await limitIp(request);
+		} catch (error) {
+			if (error instanceof ApiError && error.status === 429) {
+				return Response.json(
+					{ error: "Too many reactions; try again shortly" },
+					{ status: 429, headers: { "retry-after": "10" } },
+				);
+			}
+			throw error;
+		}
+		let parsed: unknown;
+		try {
+			parsed = await request.json();
 		} catch {
 			return Response.json({ error: "Invalid JSON" }, { status: 400 });
 		}
-		if (!body.id || !body.emoji || !REACTION_SET.has(body.emoji)) {
+		const body =
+			parsed && typeof parsed === "object"
+				? (parsed as { id?: unknown; emoji?: unknown })
+				: {};
+		if (
+			typeof body.id !== "string" ||
+			!body.id ||
+			typeof body.emoji !== "string" ||
+			!REACTION_SET.has(body.emoji)
+		) {
 			return Response.json({ error: "Invalid reaction" }, { status: 422 });
 		}
 		const bc = await db
@@ -214,6 +254,8 @@ ${items}
 	}
 
 	// GET /changelog/<slug> -> Branded standalone HTML timeline
+	const nonce = crypto.randomUUID().replace(/-/g, "");
+	const reactEndpoint = JSON.stringify(`${pageUrl}/react`).replace(/</g, "\\u003c");
 	const cards = entries.length
 		? entries
 				.map((e) => {
@@ -221,6 +263,7 @@ ${items}
 						year: "numeric",
 						month: "short",
 						day: "numeric",
+						timeZone: "UTC",
 					});
 					const reacts = REACTION_EMOJIS.map((em) => {
 						const count = e.reactions[em] ?? 0;
@@ -296,7 +339,7 @@ header p{margin:6px 0 0;color:var(--muted);font-size:14.5px}
     ${cards}
   </main>
 </div>
-<script>
+<script nonce="${nonce}">
 document.querySelectorAll(".rx").forEach(function(btn){
   btn.addEventListener("click",function(){
     var id=btn.dataset.id,em=btn.dataset.emoji,k="mr_cl_"+id+"_"+em;
@@ -304,7 +347,7 @@ document.querySelectorAll(".rx").forEach(function(btn){
     btn.classList.add("on");
     var sp=btn.querySelector("span");
     sp.textContent=String((Number(sp.textContent)||0)+1);
-    fetch("${esc(pageUrl)}/react",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({id:id,emoji:em})}).catch(function(){});
+    fetch(${reactEndpoint},{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({id:id,emoji:em})}).catch(function(){});
   });
 });
 </script>
@@ -314,6 +357,7 @@ document.querySelectorAll(".rx").forEach(function(btn){
 		headers: {
 			"content-type": "text/html; charset=utf-8",
 			"cache-control": "public, max-age=60",
+			"content-security-policy": `default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'; connect-src 'self'; form-action 'self'; base-uri 'none'`,
 		},
 	});
 }

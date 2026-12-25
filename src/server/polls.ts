@@ -5,9 +5,10 @@ import { type PollWords, pollWords, resolvePublicLocale } from "../lib/public-lo
 import { esc } from "../lib/signup-form-render";
 import { fill } from "../lib/template-fill";
 import { db, schema } from "./db";
+import { retrying } from "./db/retry";
 import type { Dress } from "./newsletters";
 import { dressBar, dressPage } from "./newsletters";
-import { publicUrl } from "./public-host";
+import { publicUrl, shownHere } from "./public-host";
 import { iso } from "./time";
 
 /**
@@ -76,6 +77,7 @@ export async function votersToSegment(
 	const res =
 		await db.run(sql`INSERT OR IGNORE INTO contact_segments (contact_id, segment_id, created_at)
 		SELECT pv.contact_id, ${segmentId}, ${iso(now)} FROM poll_votes pv
+		JOIN broadcasts b ON b.id = pv.broadcast_id AND b.organization_id = ${brand}
 		JOIN contacts c ON c.id = pv.contact_id AND c.organization_id = ${brand}
 		WHERE pv.broadcast_id = ${broadcastId} AND pv.poll_id = ${pollId}${answer === null ? sql`` : sql` AND pv.answer = ${answer}`}`);
 	return { added: res.meta.changes ?? 0 };
@@ -114,7 +116,7 @@ function page(d: Dress, title: string, body: string, status = 200, after = "") {
 				"content-type": "text/html; charset=utf-8",
 				"cache-control": "no-store",
 				"content-security-policy":
-					"default-src 'none'; img-src * data:; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com data:",
+					"default-src 'none'; img-src * data:; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com data:; base-uri 'none'; frame-ancestors 'none'",
 			},
 		},
 	);
@@ -216,9 +218,18 @@ const results = (
 
 /** /poll/<broadcast>/<contact>/<signature>/<poll>/<answer>, and /poll/web/<broadcast> (the web version's). */
 export async function handlePoll(request: Request, now = Date.now()): Promise<Response> {
+	if (request.method !== "GET" && request.method !== "HEAD")
+		return new Response("Method not allowed", { status: 405 });
 	const u = new URL(request.url);
 	const acceptLang = request.headers.get("accept-language");
 	const defaultWords = pollWords(resolvePublicLocale(null, acceptLang));
+	const bad = () =>
+		page(
+			plain(),
+			defaultWords.notFoundTitle,
+			`<h1>${esc(defaultWords.notFoundTitle)}</h1><p>${esc(defaultWords.notFoundBody)}</p>`,
+			404,
+		);
 	const web = /^\/poll\/web\/([0-9a-f-]{36})(?:\/|$)/.exec(u.pathname);
 	if (web) {
 		const x = await db
@@ -229,6 +240,7 @@ export async function handlePoll(request: Request, now = Date.now()): Promise<Re
 			.from(schema.broadcasts)
 			.where(eq(schema.broadcasts.id, web[1] as string))
 			.get();
+		if (x && !shownHere(x.organization_id)) return bad();
 		const d = await dressFor(x ?? null);
 		return page(
 			d,
@@ -239,13 +251,6 @@ export async function handlePoll(request: Request, now = Date.now()): Promise<Re
 	const m =
 		/^\/poll\/([0-9a-f-]{36})\/([A-Za-z0-9_-]{1,64})\/([A-Za-z0-9_-]{10,40})\/([\w-]{1,40})(?:\/(\d{1,2}))?$/.exec(
 			u.pathname,
-		);
-	const bad = () =>
-		page(
-			plain(),
-			defaultWords.notFoundTitle,
-			`<h1>${esc(defaultWords.notFoundTitle)}</h1><p>${esc(defaultWords.notFoundBody)}</p>`,
-			404,
 		);
 	if (!m) return bad();
 	const [, broadcastId, contactId, signature, pollId, raw] = m as unknown as string[];
@@ -268,7 +273,7 @@ export async function handlePoll(request: Request, now = Date.now()): Promise<Re
 		.where(eq(schema.broadcasts.id, broadcastId as string))
 		.get();
 	const poll = pollsIn(x?.design).find((p) => p.id === pollId);
-	if (!x || !poll) return bad();
+	if (!x || !poll || !shownHere(x.organization_id)) return bad();
 	const contact = await db
 		.select({
 			id: schema.contacts.id,
@@ -306,44 +311,53 @@ export async function handlePoll(request: Request, now = Date.now()): Promise<Re
 				and(eq(v.broadcast_id, x.id), eq(v.poll_id, poll.id), eq(v.contact_id, contact.id)),
 			)
 			.get();
-		await db
-			.insert(v)
-			.values({
-				broadcast_id: x.id,
-				poll_id: poll.id,
-				contact_id: contact.id,
-				answer,
-				created_at: iso(now),
-			})
-			.onConflictDoUpdate({
-				target: [v.broadcast_id, v.poll_id, v.contact_id],
-				set: { answer, created_at: iso(now) },
-			});
+		await retrying(async () =>
+			db
+				.insert(v)
+				.values({
+					broadcast_id: x.id,
+					poll_id: poll.id,
+					contact_id: contact.id,
+					answer,
+					created_at: iso(now),
+				})
+				.onConflictDoUpdate({
+					target: [v.broadcast_id, v.poll_id, v.contact_id],
+					set: { answer, created_at: iso(now) },
+				}),
+		);
 		mine = answer;
 		// Optional explicit contact property mapping (quoted JSON path so keys stay safe).
 		if (poll.save_property && /^[a-z][a-z0-9_]{0,63}$/.test(poll.save_property)) {
 			const label = poll.options[answer] ?? String(answer);
 			const path = `$."${poll.save_property}"`;
-			await db
-				.insert(schema.contactProperties)
-				.values({
-					id: crypto.randomUUID(),
-					organization_id: x.organization_id,
-					key: poll.save_property,
-					type: "string",
-					fallback_value: null,
-					created_at: iso(now),
-				})
-				.onConflictDoNothing()
-				.catch(() => {});
-			await db
-				.update(schema.contacts)
-				.set({
-					properties: sql`json_set(coalesce(${schema.contacts.properties}, '{}'), ${path}, ${label})`,
-					updated_at: iso(now),
-				})
-				.where(eq(schema.contacts.id, contact.id))
-				.catch((e) => console.error("polls: property update failed", e));
+			await retrying(async () =>
+				db
+					.insert(schema.contactProperties)
+					.values({
+						id: crypto.randomUUID(),
+						organization_id: x.organization_id,
+						key: poll.save_property as string,
+						type: "string",
+						fallback_value: null,
+						created_at: iso(now),
+					})
+					.onConflictDoNothing(),
+			).catch(() => {});
+			await retrying(async () =>
+				db
+					.update(schema.contacts)
+					.set({
+						properties: sql`json_set(coalesce(${schema.contacts.properties}, '{}'), ${path}, ${label})`,
+						updated_at: iso(now),
+					})
+					.where(
+						and(
+							eq(schema.contacts.id, contact.id),
+							eq(schema.contacts.organization_id, x.organization_id),
+						),
+					),
+			).catch((e) => console.error("polls: property update failed", e));
 			contact.properties = { ...(contact.properties ?? {}), [poll.save_property]: label };
 		}
 		if (before?.answer !== answer) {
