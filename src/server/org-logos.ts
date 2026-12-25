@@ -3,7 +3,7 @@ import { refuseContent } from "../lib/file-safety";
 import { toBase64, unsafeSvg } from "../lib/svg-safety";
 import { chunk, db, schema } from "./db";
 import { validation } from "./errors";
-import { shownHere } from "./public-host";
+import { logoShownHere } from "./public-host";
 import { iso } from "./time";
 
 export { unsafeSvg };
@@ -110,7 +110,7 @@ const logoUrl = (id: string, at: string) =>
 export async function orgLogoImage(
 	organizationId: string,
 ): Promise<{ bytes: Uint8Array<ArrayBuffer>; type: string } | null> {
-	if (!shownHere(organizationId)) return null;
+	if (!(await logoShownHere(organizationId))) return null;
 	const row = await db
 		.select({ type: schema.orgLogos.content_type, data: schema.orgLogos.data })
 		.from(schema.orgLogos)

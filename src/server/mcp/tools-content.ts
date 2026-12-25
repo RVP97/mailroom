@@ -88,6 +88,7 @@ export const CONTENT_TOOLS: Tool[] = [
 			const x = await getBroadcast(await brandsOf(org.id), a.broadcast as string);
 			const row = await resendBroadcast(x.organization_id, x.id, {
 				subject: a.subject as string,
+				by: ctx.userId,
 			});
 			await logged(
 				ctx,

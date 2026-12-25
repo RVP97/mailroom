@@ -39,6 +39,18 @@ export const shownHere = (organizationId: string | null | undefined) => {
 	return !s || s.organizationId === organizationId;
 };
 
+/**
+ * The same for a logo: any brand's of that organization, since one without its own shows
+ * another's (`orgLogos`).
+ */
+export async function logoShownHere(organizationId: string) {
+	const s = scope.getStore();
+	if (!s || s.organizationId === organizationId) return true;
+	const { orgOf } = await import("./brands");
+	const [mine, theirs] = await Promise.all([orgOf(s.organizationId), orgOf(organizationId)]);
+	return mine === theirs;
+}
+
 /** The paths a domain's host serves besides /c/ and /o/ (and / itself). */
 export const PUBLIC_PATH =
 	/^\/(?:unsubscribe$|view\/|n\/|help\/|changelog\/|status\/|portal\/|poll\/|s\/|r\/|media\/|subscribe\/|logos\/|bimi\/)/;

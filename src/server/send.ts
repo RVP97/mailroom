@@ -51,7 +51,7 @@ export const MARKETING_GROUP = "marketing";
 // ── Input (Resend's shape, so Resend's SDKs work against Mailroom) ─────────────
 
 const BARE_EMAIL = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
-const NAMED_EMAIL = /^[^<>]*<[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+>\s*$/;
+const NAMED_EMAIL = /^[^<]*<[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+>\s*$/;
 
 const address = z
 	.string()

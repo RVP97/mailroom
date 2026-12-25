@@ -27,7 +27,7 @@ import { aws, awsConfigured, awsMocked, baseUrl, inboundDomain, region } from ".
 import { ApiError, validation } from "./errors";
 import { forgetOrg } from "./org";
 import { awsFor, moveFor, ownAccount } from "./org-aws";
-import { forgetHosts, shownHere } from "./public-host";
+import { forgetHosts, logoShownHere } from "./public-host";
 import { getSetting, setSetting } from "./settings";
 import { syncSmtpPolicy } from "./smtp";
 import { iso } from "./time";
@@ -1238,6 +1238,6 @@ export async function bimiLogo(name: string): Promise<string | null> {
 		.from(schema.domains)
 		.where(eq(schema.domains.name, name.toLowerCase()))
 		.get();
-	if (!d?.logo || !shownHere(d.organization_id)) return null;
+	if (!d?.logo || !(await logoShownHere(d.organization_id))) return null;
 	return d.logo;
 }

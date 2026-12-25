@@ -69,12 +69,15 @@ export function encodeHeader(value: string): string {
 export function encodeAddress(raw: string): string {
 	// A header value is one line: a line break in an address would start a header of its own.
 	const address = raw.replace(/[\r\n\0]+/g, " ");
-	const m = /^\s*"?([^"<>]*?)"?\s*<([^<>]+)>\s*$/.exec(address);
+	const m = /^([^<]*)<([^<>]+)>\s*$/.exec(address);
 	if (!m) {
 		if (address.includes("<") || address.includes(">")) return `<${bareAddress(address)}>`;
 		return address.trim();
 	}
-	const name = (m[1] ?? "").trim();
+	const name = (m[1] ?? "")
+		.trim()
+		.replace(/^"(.*)"$/, "$1")
+		.trim();
 	if (!name) return `<${m[2]}>`;
 	const encoded = encodeHeader(name);
 	return encoded === name ? `"${name.replace(/["\\]/g, "")}" <${m[2]}>` : `${encoded} <${m[2]}>`;

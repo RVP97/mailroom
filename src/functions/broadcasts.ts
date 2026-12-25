@@ -393,7 +393,10 @@ export const resendBroadcastFn = createServerFn({ method: "POST" })
 	.handler(({ data, context }) =>
 		call(async () => {
 			const x = await ownBroadcast(context.organizationId, data.id);
-			const row = await resendBroadcast(x.organization_id, x.id, { subject: data.subject });
+			const row = await resendBroadcast(x.organization_id, x.id, {
+				subject: data.subject,
+				by: context.userId,
+			});
 			await logActivity({
 				organizationId: context.organizationId,
 				userId: context.userId,

@@ -40,6 +40,10 @@ export interface AggregateReport {
 
 const list = <T>(v: T | T[] | undefined): T[] => (v == null ? [] : Array.isArray(v) ? v : [v]);
 const str = (v: unknown) => (v == null || v === "" ? null : String(v).trim().toLowerCase());
+const ENTITIES: Record<string, string> = { lt: "<", gt: ">", quot: '"', apos: "'", amp: "&" };
+/** XML's own five entities (the parser leaves every entity as it is). */
+const plain = (s: string) =>
+	s.replace(/&(lt|gt|quot|apos|amp);/g, (_, e: string) => ENTITIES[e] ?? "");
 const time = (v: unknown) => {
 	const n = Number(v);
 	return new Date(Number.isFinite(n) ? n * 1000 : 0).toISOString();
@@ -93,7 +97,7 @@ export function parseAggregateReport(xml: string): AggregateReport | null {
 		];
 	});
 	return {
-		reporter: String(meta.org_name).trim(),
+		reporter: plain(String(meta.org_name)).trim(),
 		report_id: String(meta.report_id).trim(),
 		domain,
 		policy: str(f.policy_published.p),
