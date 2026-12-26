@@ -25,7 +25,10 @@ export function unsafeSvg(svg: string): string | null {
 		)
 	)
 		return "The logo points to other files. Export it self-contained.";
-	if (/url\s*\(\s*["']?(?!#|data:image\/(?:png|jpeg|webp);)/i.test(svg) || /@import/i.test(svg))
+	if (
+		/url\s*\(\s*["']?\s*(?![\s"'#]|data:image\/(?:png|jpeg|webp);)/i.test(svg) ||
+		/@import/i.test(svg)
+	)
 		return "The logo's styles load other files. Export it self-contained.";
 	return null;
 }
