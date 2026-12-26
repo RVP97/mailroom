@@ -130,7 +130,15 @@ export const aiEmailAssistFn = createServerFn({ method: "POST" })
 			instruction: z.string().max(500).optional(),
 		}),
 	)
-	.handler(({ data, context }) => call(() => aiAssistEmailCopy(context.organizationId, data)));
+	.handler(({ data, context }) =>
+		call(async () => {
+			if (!context.access.can("broadcasts:edit") && !context.access.can("templates:edit"))
+				throw new Response("You don't have permission for this in this organization", {
+					status: 403,
+				});
+			return aiAssistEmailCopy(context.organizationId, data);
+		}),
+	);
 
 export const aiDraftHelpArticleFn = createServerFn({ method: "POST" })
 	.middleware([can("help:edit")])

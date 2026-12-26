@@ -8,6 +8,7 @@ import {
 	addComment,
 	type CommentSubject,
 	deleteComment,
+	getComment,
 	listComments,
 	resolveComment,
 } from "@/server/comments";
@@ -100,6 +101,11 @@ export const resolveCommentFn = createServerFn({ method: "POST" })
 	.validator(z.object({ id: z.string(), resolved: z.boolean() }))
 	.handler(({ data, context }) =>
 		call(async () => {
+			const comment = await getComment(context.organizationId, data.id);
+			const type = comment.subject_type as CommentSubject;
+			const editPerm = Object.hasOwn(EDIT, type) ? EDIT[type] : "broadcasts:edit";
+			if (!context.access.can(editPerm) && !context.access.can("broadcasts:approve"))
+				throw new Response("You can't resolve comments here", { status: 403 });
 			await resolveComment({
 				organizationId: context.organizationId,
 				id: data.id,

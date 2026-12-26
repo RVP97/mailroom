@@ -3,6 +3,7 @@ import { useId, useMemo, useState } from "react";
 import { Area, AreaChart, CartesianGrid, XAxis, YAxis } from "recharts";
 import { Card } from "@/components/ui/card";
 import { type ChartConfig, ChartContainer, ChartTooltip } from "@/components/ui/chart";
+import { safeHref } from "@/lib/safe-url";
 import { Ph } from "@/lib/sketch";
 import { cn } from "@/lib/utils";
 
@@ -264,17 +265,23 @@ function ClickMap({ html, links, sent }: { html: string; links: Report["links"];
 										<span className="w-4 text-xs text-muted-foreground tabular-nums">
 											{i + 1}
 										</span>
-										<a
-											href={l.url}
-											target="_blank"
-											rel="noreferrer"
-											className="group flex min-w-0 flex-1 items-center gap-1.5 text-sm"
-										>
-											<span className="truncate">
-												{l.url.replace(/^https?:\/\//, "")}
+										{safeHref(l.url) ? (
+											<a
+												href={safeHref(l.url)}
+												target="_blank"
+												rel="noopener noreferrer"
+												className="group flex min-w-0 flex-1 items-center gap-1.5 text-sm"
+											>
+												<span className="truncate">
+													{l.url.replace(/^https?:\/\//, "")}
+												</span>
+												<ExternalLink className="size-3 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 pointer-coarse:opacity-70" />
+											</a>
+										) : (
+											<span className="min-w-0 flex-1 truncate text-sm text-muted-foreground">
+												{l.url}
 											</span>
-											<ExternalLink className="size-3 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 pointer-coarse:opacity-70" />
-										</a>
+										)}
 										<span className="text-sm font-semibold tabular-nums">
 											<Ph>{l.people.toLocaleString()}</Ph>
 										</span>

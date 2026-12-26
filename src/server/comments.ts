@@ -86,6 +86,10 @@ async function own(organizationId: string, id: string) {
 	return row;
 }
 
+export async function getComment(organizationId: string, id: string) {
+	return own(organizationId, id);
+}
+
 export async function resolveComment(o: {
 	organizationId: string;
 	id: string;

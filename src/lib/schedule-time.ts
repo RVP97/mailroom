@@ -42,7 +42,7 @@ const ZONES: Record<string, string> = {
 
 function zoneOf(name: string | undefined): string | null {
 	if (!name) return "UTC";
-	const known = ZONES[name];
+	const known = Object.hasOwn(ZONES, name) ? ZONES[name] : undefined;
 	if (known) return known;
 	if (!name.includes("/")) return null;
 	try {
@@ -98,6 +98,8 @@ function onDay(day: string, time: string, zone: string | undefined, now: number)
 	return ahead === 0 && (next || at(0) <= now) ? at(7) : at(ahead);
 }
 
+const MAX_DATE_MS = 8.64e15;
+
 /** The moment `value` names, in ms, or null when it isn't a date Mailroom understands. */
 export function parseWhen(value: string, now = Date.now()): number | null {
 	const text = value.trim().toLowerCase().replace(/\s+/g, " ");
@@ -110,7 +112,8 @@ export function parseWhen(value: string, now = Date.now()): number | null {
 			.matchAll(/(\d+(?:\.\d+)?|an?)\s*([a-z]+)/g))
 			ms +=
 				(/^a/.test(n as string) ? 1 : Number(n)) * (UNITS[(unit as string)[0] ?? ""] ?? 0);
-		return now + ms;
+		const target = now + ms;
+		return Number.isFinite(target) && Math.abs(target) <= MAX_DATE_MS ? target : null;
 	}
 	const dayFirst = DAY_FIRST.exec(text);
 	if (dayFirst) return onDay(dayFirst[1] as string, dayFirst[2] as string, dayFirst[3], now);
@@ -118,7 +121,7 @@ export function parseWhen(value: string, now = Date.now()): number | null {
 	if (timeFirst) return onDay(timeFirst[3] as string, timeFirst[1] as string, timeFirst[2], now);
 	// A whole date. Without a year, Date.parse would guess one ("hello 5" is May 2001).
 	const at = /\d{4}/.test(text) ? Date.parse(value) : Number.NaN;
-	return Number.isNaN(at) ? null : at;
+	return Number.isFinite(at) && Math.abs(at) <= MAX_DATE_MS ? at : null;
 }
 
 /** What to say when parseWhen gives null. */

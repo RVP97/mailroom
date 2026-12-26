@@ -228,7 +228,7 @@ const RENAME: Record<string, string> = { b: "strong", i: "em", div: "p", strike:
  */
 export function cleanRich(html: string) {
 	const src = str(html, 100_000)
-		.replace(/<(script|style|head|title|template)[^>]*>[\s\S]*?<\/\1>/gi, "")
+		.replace(/<(script|style|head|title|template)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "")
 		.replace(/<!--[\s\S]*?-->/g, "");
 	let out = "";
 	let i = 0;
@@ -238,7 +238,7 @@ export function cleanRich(html: string) {
 		i = m.index + m[0].length;
 		const closing = m[1] === "/";
 		const raw = (m[2] as string).toLowerCase();
-		const name = RENAME[raw] ?? raw;
+		const name = Object.hasOwn(RENAME, raw) ? (RENAME[raw] as string) : raw;
 		if (!ALLOWED.has(name)) continue;
 		if (name === "br") {
 			out += "<br>";
@@ -249,7 +249,7 @@ export function cleanRich(html: string) {
 			continue;
 		}
 		if (name === "a") {
-			const href = /href\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(m[3] ?? "");
+			const href = /(?:^|\s)href\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(m[3] ?? "");
 			const url = safeUrl(decode(href?.[2] ?? href?.[3] ?? href?.[4] ?? ""));
 			out += url ? `<a href="${attr(url)}">` : "<a>";
 			continue;
@@ -448,11 +448,12 @@ export function evaluateBlockCondition(
 		return cond.op === "neq" ? !has : has;
 	}
 	const vals = ctx.values ?? {};
+	const ownVal = (k: string) => (Object.hasOwn(vals, k) ? vals[k] : undefined);
 	const lookup =
-		vals[field] ??
-		vals[`contact.${field}`] ??
-		vals[field.replace(/^contact\./i, "")] ??
-		vals[field.toUpperCase()];
+		ownVal(field) ??
+		ownVal(`contact.${field}`) ??
+		ownVal(field.replace(/^contact\./i, "")) ??
+		ownVal(field.toUpperCase());
 	const strVal = lookup === null || lookup === undefined ? "" : String(lookup).trim();
 	const lower = strVal.toLowerCase();
 	switch (cond.op) {
@@ -541,7 +542,8 @@ function face(v: unknown): FontFace | null {
 					.trim()
 					.slice(0, 40)
 			: "";
-	const url = typeof f.url === "string" && /^https?:\/\/[^\s"'()<>]+$/i.test(f.url) ? f.url : "";
+	const url =
+		typeof f.url === "string" && /^https?:\/\/[^\s"'()<>\\]+$/i.test(f.url) ? f.url : "";
 	return family && url ? { family, url } : null;
 }
 
@@ -552,7 +554,7 @@ export function parseDoc(raw: unknown): EmailDoc | null {
 	const t = r.theme ?? {};
 	const d = DEFAULT_THEME;
 	const font = (v: unknown, def: FontKey): FontKey =>
-		typeof v === "string" && v in FONTS ? (v as FontKey) : def;
+		typeof v === "string" && Object.hasOwn(FONTS, v) ? (v as FontKey) : def;
 	const theme: Theme = {
 		background: color(t.background, d.background),
 		surface: color(t.surface, d.surface),

@@ -44,23 +44,24 @@ export const DNS_HOSTS: Record<DnsHostId, DnsHostInfo> = {
 	cloudflare: {
 		name: "Cloudflare",
 		nameserver: /\.ns\.cloudflare\.com$/,
-		dnsUrl: (root) => `https://dash.cloudflare.com/?to=/:account/${root}/dns/records`,
+		dnsUrl: (root) =>
+			`https://dash.cloudflare.com/?to=/:account/${encodeURIComponent(root)}/dns/records`,
 	},
 	godaddy: {
 		name: "GoDaddy",
 		nameserver: /\.domaincontrol\.com$/,
-		dnsUrl: (root) => `https://dcc.godaddy.com/manage/${root}/dns`,
+		dnsUrl: (root) => `https://dcc.godaddy.com/manage/${encodeURIComponent(root)}/dns`,
 	},
 	namecheap: {
 		name: "Namecheap",
 		nameserver: /\.registrar-servers\.com$/,
 		dnsUrl: (root) =>
-			`https://ap.www.namecheap.com/Domains/DomainControlPanel/${root}/advancedns`,
+			`https://ap.www.namecheap.com/Domains/DomainControlPanel/${encodeURIComponent(root)}/advancedns`,
 	},
 	hostinger: {
 		name: "Hostinger",
 		nameserver: /(\.dns-parking\.com|hostinger\.[a-z.]+)$/,
-		dnsUrl: (root) => `https://hpanel.hostinger.com/domain/${root}/dns`,
+		dnsUrl: (root) => `https://hpanel.hostinger.com/domain/${encodeURIComponent(root)}/dns`,
 	},
 	wix: {
 		name: "Wix",
@@ -77,7 +78,7 @@ export const DNS_HOSTS: Record<DnsHostId, DnsHostInfo> = {
 		name: "Squarespace",
 		nameserver: /(\.squarespacedns\.com|\.googledomains\.com)$/,
 		dnsUrl: (root) =>
-			`https://account.squarespace.com/domains/managed/${root}/dns/dns-settings`,
+			`https://account.squarespace.com/domains/managed/${encodeURIComponent(root)}/dns/dns-settings`,
 	},
 	route53: {
 		name: "Amazon Route 53",
@@ -93,7 +94,8 @@ export const DNS_HOSTS: Record<DnsHostId, DnsHostInfo> = {
 	digitalocean: {
 		name: "DigitalOcean",
 		nameserver: /\.digitalocean\.com$/,
-		dnsUrl: (root) => `https://cloud.digitalocean.com/networking/domains/${root}`,
+		dnsUrl: (root) =>
+			`https://cloud.digitalocean.com/networking/domains/${encodeURIComponent(root)}`,
 	},
 	vercel: {
 		name: "Vercel",

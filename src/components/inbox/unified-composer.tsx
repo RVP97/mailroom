@@ -61,6 +61,7 @@ import { useMe } from "@/lib/me";
 import { allows } from "@/lib/permissions";
 import { markdownToEmailHtml } from "@/lib/reply-markdown";
 import { fillVariables } from "@/lib/reply-variables";
+import { safeHref } from "@/lib/safe-url";
 import { cn } from "@/lib/utils";
 
 type Data = Awaited<ReturnType<typeof getConversationFn>>;
@@ -863,13 +864,14 @@ export function UnifiedComposer({
 					<div className="flex flex-wrap items-center gap-1.5 px-3 pt-1 text-xs text-muted-foreground">
 						<Sparkles className="size-3 text-brand" />
 						<span>Grounded in:</span>
-						{aiSources.map((s) =>
-							s.url ? (
+						{aiSources.map((s) => {
+							const href = safeHref(s.url);
+							return href ? (
 								<a
 									key={s.title}
-									href={s.url}
+									href={href}
 									target="_blank"
-									rel="noreferrer"
+									rel="noopener noreferrer"
 									className="rounded bg-muted px-1.5 py-0.5 text-foreground hover:underline"
 								>
 									{s.title}
@@ -881,8 +883,8 @@ export function UnifiedComposer({
 								>
 									{s.title}
 								</span>
-							),
-						)}
+							);
+						})}
 					</div>
 				)}
 

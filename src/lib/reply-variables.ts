@@ -50,6 +50,7 @@ export function fillVariables(
 	};
 	return text.replace(
 		/\{\{\s*([a-z_.]+)\s*(?:\|([^}]*))?\}\}/g,
-		(all, key: string, fb?: string) => (key in values ? values[key] || (fb ?? "").trim() : all),
+		(all, key: string, fb?: string) =>
+			Object.hasOwn(values, key) ? values[key] || (fb ?? "").trim() : all,
 	);
 }

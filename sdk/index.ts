@@ -53,6 +53,8 @@ export interface MailroomOptions {
 	brand?: string;
 	/** Another fetch: a proxy, or a fake in tests. */
 	fetch?: typeof globalThis.fetch;
+	/** Request timeout in milliseconds (default 30,000; 0 disables). */
+	timeoutMs?: number;
 }
 
 /** A file: its bytes (or base64), or a `path` Mailroom downloads it from. */
@@ -96,6 +98,50 @@ export class MailroomError extends Error {
 type Params = Record<string, string>;
 type QueryValues = Record<string, string | number | boolean | string[] | undefined>;
 
+const HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+const HEADER_UNSAFE_RE = /[\r\n\0]/;
+
+function assertSafeHeaderValue(name: string, value: string) {
+	if (!HEADER_NAME_RE.test(name)) throw new TypeError(`Invalid header name: ${name}`);
+	if (HEADER_UNSAFE_RE.test(value))
+		throw new TypeError(`Header "${name}" contains illegal control characters`);
+}
+
+function parseRetryAfter(raw: string | null): number | undefined {
+	if (!raw) return undefined;
+	const secs = Number(raw);
+	if (Number.isFinite(secs) && secs > 0) return secs;
+	const at = Date.parse(raw);
+	if (Number.isFinite(at)) {
+		const diff = Math.ceil((at - Date.now()) / 1000);
+		return diff > 0 ? diff : undefined;
+	}
+	return undefined;
+}
+
+function summarizeNonJsonError(text: string, status: number, statusText: string): string {
+	const trimmed = text.trim();
+	const fallback = statusText || `HTTP ${status}`;
+	if (!trimmed) return fallback;
+	if (/^<!doctype\s+html\b|^<html\b/i.test(trimmed)) {
+		const title = /<title[^>]*>([^<]+)<\/title>/i.exec(trimmed)?.[1]?.trim();
+		return title ? `${fallback}: ${title.slice(0, 120)}` : fallback;
+	}
+	return trimmed.slice(0, 500);
+}
+
+function makeSignal(timeoutMs: number, caller?: AbortSignal): AbortSignal | undefined {
+	const hasTimeout =
+		timeoutMs > 0 &&
+		typeof AbortSignal !== "undefined" &&
+		typeof AbortSignal.timeout === "function";
+	if (!hasTimeout) return caller;
+	const timer = AbortSignal.timeout(timeoutMs);
+	if (!caller) return timer;
+	if (typeof AbortSignal.any === "function") return AbortSignal.any([caller, timer]);
+	return caller;
+}
+
 function base64(content: Uint8Array | ArrayBuffer) {
 	const bytes = content instanceof Uint8Array ? content : new Uint8Array(content);
 	let text = "";
@@ -110,20 +156,32 @@ export class Mailroom {
 	private apiKey: string;
 	private brand?: string;
 	private fetcher: typeof globalThis.fetch;
+	private timeoutMs: number;
 
 	constructor(options: MailroomOptions) {
-		this.baseUrl = options.url.replace(/\/$/, "");
+		if (HEADER_UNSAFE_RE.test(options.apiKey))
+			throw new TypeError("Mailroom apiKey contains illegal control characters");
+		this.baseUrl = options.url.replace(/\/+$/, "");
 		this.apiKey = options.apiKey;
 		this.brand = options.brand;
 		this.fetcher = options.fetch ?? globalThis.fetch.bind(globalThis);
+		this.timeoutMs = options.timeoutMs ?? 30_000;
 	}
 
 	/** Any path of the API, untyped. `call` is the typed one. */
 	async request<T = unknown>(
 		method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE",
 		path: string,
-		opts: { body?: unknown; query?: QueryValues; headers?: Record<string, string> } = {},
+		opts: {
+			body?: unknown;
+			query?: QueryValues;
+			headers?: Record<string, string>;
+			signal?: AbortSignal;
+		} = {},
 	): Promise<T> {
+		if (opts.headers) {
+			for (const [k, v] of Object.entries(opts.headers)) assertSafeHeaderValue(k, v);
+		}
 		const url = new URL(`${this.baseUrl}/api${path.startsWith("/") ? path : `/${path}`}`);
 		// A call that names its own brand is for that one, in the URL too.
 		const named = (opts.body as { brand?: unknown } | undefined)?.brand;
@@ -134,6 +192,7 @@ export class Mailroom {
 			else if (v !== undefined && v !== "") url.searchParams.set(k, String(v));
 		}
 		const raw = opts.body instanceof Uint8Array;
+		const signal = makeSignal(this.timeoutMs, opts.signal);
 		const res = await this.fetcher(url.toString(), {
 			method,
 			headers: {
@@ -146,26 +205,37 @@ export class Mailroom {
 			...(opts.body !== undefined
 				? { body: raw ? (opts.body as unknown as BodyInit) : JSON.stringify(opts.body) }
 				: {}),
+			...(signal ? { signal } : {}),
 		});
 		if (res.ok && res.headers.get("content-type")?.includes("gzip"))
 			return (await res.arrayBuffer()) as T;
 		const text = await res.text();
 		let data: Record<string, unknown> | null = null;
+		let isJson = false;
 		try {
-			data = text ? (JSON.parse(text) as Record<string, unknown>) : null;
+			const parsed: unknown = text ? JSON.parse(text) : null;
+			isJson = true;
+			data =
+				parsed && typeof parsed === "object" && !Array.isArray(parsed)
+					? (parsed as Record<string, unknown>)
+					: (parsed as Record<string, unknown> | null);
 		} catch {
-			data = { message: text };
+			data = null;
 		}
 		if (!res.ok) {
-			const wait = Number(res.headers.get("retry-after"));
+			const errObj = data && typeof data === "object" && !Array.isArray(data) ? data : null;
+			const message =
+				isJson && errObj?.message != null
+					? String(errObj.message)
+					: summarizeNonJsonError(text, res.status, res.statusText);
 			throw new MailroomError(
 				res.status,
-				String(data?.name ?? "api_error"),
-				String(data?.message ?? res.statusText),
-				wait > 0 ? wait : undefined,
+				String(errObj?.name ?? "api_error"),
+				message,
+				parseRetryAfter(res.headers.get("retry-after")),
 			);
 		}
-		return data as T;
+		return (isJson ? data : { message: text }) as T;
 	}
 
 	/**
@@ -179,19 +249,22 @@ export class Mailroom {
 			query?: Query<K>;
 			body?: Operations[K]["body"];
 			headers?: Record<string, string>;
+			signal?: AbortSignal;
 		} = {},
 	): Promise<Answer<K>> {
 		const [method, path] = operation.split(" ") as ["GET", string];
 		const filled = path.replace(/\{(\w+)\}/g, (_all, name: string) => {
 			const value = opts.params?.[name];
-			// An empty id would reach another path (the list, or everything).
-			if (!value) throw new TypeError(`${operation}: ${name} is missing`);
+			// An empty or dot-segment id would reach another path (the list, or a parent route).
+			if (!value || value === "." || value === ".." || HEADER_UNSAFE_RE.test(value))
+				throw new TypeError(`${operation}: ${name} is invalid`);
 			return encodeURIComponent(value);
 		});
 		return this.request<Answer<K>>(method, filled, {
 			body: opts.body,
 			query: opts.query as QueryValues | undefined,
 			headers: opts.headers,
+			signal: opts.signal,
 		});
 	}
 
@@ -461,8 +534,10 @@ export async function verifyWebhook({
 		if (typeof (headers as Headers).get === "function")
 			return (headers as Headers).get(name) ?? undefined;
 		const all = headers as Record<string, string | string[] | undefined>;
-		const found =
-			all[name] ?? all[Object.keys(all).find((k) => k.toLowerCase() === name) ?? name];
+		const matchedKey = Object.hasOwn(all, name)
+			? name
+			: Object.keys(all).find((k) => k.toLowerCase() === name);
+		const found = matchedKey ? all[matchedKey] : undefined;
 		return Array.isArray(found) ? found[0] : found;
 	};
 	const id = header("webhook-id") ?? header("svix-id");
@@ -474,9 +549,17 @@ export async function verifyWebhook({
 	if (!(age <= tolerance))
 		throw new WebhookVerificationError("The webhook's timestamp is too old or too new");
 	const bytes = (text: string) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
+	let secretBytes: Uint8Array<ArrayBuffer>;
+	try {
+		secretBytes = bytes(secret.replace(/^whsec_/, ""));
+	} catch {
+		throw new WebhookVerificationError("The webhook's signing secret is not valid base64");
+	}
+	if (secretBytes.length === 0)
+		throw new WebhookVerificationError("The webhook's signing secret is empty");
 	const key = await crypto.subtle.importKey(
 		"raw",
-		bytes(secret.replace(/^whsec_/, "")),
+		secretBytes,
 		{ name: "HMAC", hash: "SHA-256" },
 		false,
 		["verify"],
@@ -493,8 +576,13 @@ export async function verifyWebhook({
 			continue;
 		}
 		// subtle.verify compares in constant time.
-		if (await crypto.subtle.verify("HMAC", key, given, signed))
-			return JSON.parse(payload) as WebhookPayload;
+		if (await crypto.subtle.verify("HMAC", key, given, signed)) {
+			try {
+				return JSON.parse(payload) as WebhookPayload;
+			} catch {
+				throw new WebhookVerificationError("The webhook's payload is not valid JSON");
+			}
+		}
 	}
 	throw new WebhookVerificationError("The webhook's signature doesn't match");
 }

@@ -124,7 +124,10 @@ const NAMED: Record<string, string> = {
 };
 const decode = (s: string) =>
 	s.replace(/&(?:#(\d{1,7})|#x([\da-f]{1,6})|([a-z]+));/gi, (whole, dec, hex, name) => {
-		if (name) return NAMED[name.toLowerCase()] ?? whole;
+		if (name) {
+			const key = name.toLowerCase();
+			return Object.hasOwn(NAMED, key) ? (NAMED[key] as string) : whole;
+		}
 		const n = dec ? Number(dec) : Number.parseInt(hex, 16);
 		return n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : "";
 	});

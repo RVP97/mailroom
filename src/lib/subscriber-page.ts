@@ -351,7 +351,7 @@ const hex = (v: unknown, d: string) => (typeof v === "string" && HEX.test(v) ? v
 const httpUrl = (v: unknown) =>
 	typeof v === "string" && /^https?:\/\/[^\s"'<>]+$/i.test(v.trim()) ? v.trim() : null;
 const font = (v: unknown, d: PageFont): PageFont =>
-	typeof v === "string" && v in PAGE_FONTS ? (v as PageFont) : d;
+	typeof v === "string" && Object.hasOwn(PAGE_FONTS, v) ? (v as PageFont) : d;
 const line = (v: unknown, max: number) =>
 	typeof v === "string" ? v.replace(/\s+/g, " ").trim().slice(0, max) : "";
 const LAYOUTS: PageLayout[] = ["card", "plain", "banner", "split"];
@@ -380,7 +380,7 @@ export function pageOf(raw: unknown): SubscriberPage {
 			x.logo === "none"
 				? "none"
 				: (httpUrl(x.logo) ??
-					(typeof x.logo === "string" && /^\/media\/\S+$/.test(x.logo)
+					(typeof x.logo === "string" && /^\/media\/[^\s"'<>]+$/.test(x.logo)
 						? x.logo
 						: "brand")),
 		logo_shape: logoShapeOf(x.logo_shape),
@@ -406,7 +406,7 @@ export function pageOf(raw: unknown): SubscriberPage {
 }
 
 function templateOf(v: unknown): string | null {
-	const id = typeof v === "string" ? (RENAMED[v] ?? v) : null;
+	const id = typeof v === "string" ? (Object.hasOwn(RENAMED, v) ? RENAMED[v] : v) : null;
 	return id && PAGE_TEMPLATES.some((p) => p.id === id) ? id : null;
 }
 

@@ -185,7 +185,7 @@ const MAX_LISTS = 40;
 function parseRows(text: string | undefined): Record<string, number> {
 	try {
 		const rows = text ? JSON.parse(text) : {};
-		return rows && typeof rows === "object" ? rows : {};
+		return rows && typeof rows === "object" && !Array.isArray(rows) ? rows : {};
 	} catch {
 		return {};
 	}
@@ -198,12 +198,17 @@ const savedRows = createIsomorphicFn()
 			.split("; ")
 			.find((c) => c.startsWith(`${ROWS_COOKIE}=`))
 			?.slice(ROWS_COOKIE.length + 1);
-		return parseRows(raw ? decodeURIComponent(raw) : undefined);
+		try {
+			return parseRows(raw ? decodeURIComponent(raw) : undefined);
+		} catch {
+			return {};
+		}
 	});
 
 /** How many rows the list `key` had last time (at most `max`); `fallback` the first time. */
 export function rememberedRows(key: string, fallback: number, max = 50): number {
-	const n = savedRows()[key];
+	const rows = savedRows();
+	const n = Object.hasOwn(rows, key) ? rows[key] : undefined;
 	return typeof n === "number" && Number.isInteger(n) && n >= 0 ? Math.min(n, max) : fallback;
 }
 
@@ -276,7 +281,8 @@ export function keep(kind: string, id: string, value: unknown, max = 20) {
 /** What keep() saved for `kind`, by id. */
 export function kept(kind: string): Record<string, unknown> {
 	try {
-		return JSON.parse(localStorage.getItem(OPENED_KEY + kind) ?? "{}") ?? {};
+		const v = JSON.parse(localStorage.getItem(OPENED_KEY + kind) ?? "{}");
+		return v && typeof v === "object" && !Array.isArray(v) ? v : {};
 	} catch {
 		return {};
 	}
@@ -285,5 +291,7 @@ export function kept(kind: string): Record<string, unknown> {
 /** The row a list showed for this record (or the page itself last time), if one did. */
 export function listedRow<T>(kind: string, id: string | undefined): T | undefined {
 	if (id === undefined) return undefined;
-	return (listed.get(`${kind}:${id}`) ?? kept(kind)[id]) as T | undefined;
+	if (listed.has(`${kind}:${id}`)) return listed.get(`${kind}:${id}`) as T | undefined;
+	const saved = kept(kind);
+	return Object.hasOwn(saved, id) ? (saved[id] as T | undefined) : undefined;
 }

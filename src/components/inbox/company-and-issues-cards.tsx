@@ -23,6 +23,7 @@ import {
 	unlinkConversationIssueFn,
 } from "@/functions/issue-links";
 import { errorMessage } from "@/lib/errors";
+import { safeHref } from "@/lib/safe-url";
 
 import type { VisitorSessionContext } from "@/server/db/schema";
 
@@ -284,14 +285,20 @@ export function CompanyAndIssuesCards({
 								) : (
 									<CircleDot className="size-3.5 shrink-0 text-amber-600" />
 								)}
-								<a
-									href={iss.url}
-									target="_blank"
-									rel="noreferrer"
-									className="min-w-0 flex-1 truncate font-medium hover:underline"
-								>
-									{iss.title}
-								</a>
+								{safeHref(iss.url) ? (
+									<a
+										href={safeHref(iss.url)}
+										target="_blank"
+										rel="noopener noreferrer"
+										className="min-w-0 flex-1 truncate font-medium hover:underline"
+									>
+										{iss.title}
+									</a>
+								) : (
+									<span className="min-w-0 flex-1 truncate font-medium">
+										{iss.title}
+									</span>
+								)}
 								{canEdit && (
 									<button
 										type="button"

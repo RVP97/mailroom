@@ -1,5 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
+import { maskDigits } from "@/lib/permissions";
 import { brandIn, viewScope } from "@/server/brands";
 import {
 	companyForEmail,
@@ -36,7 +37,15 @@ export const getCompanyFn = createServerFn({ method: "GET" })
 		call(async () => {
 			const { brands } = await viewScope(context.organizationId);
 			const ids = brands.length ? brands.map((b) => b.id) : [context.organizationId];
-			return getCompany(ids, data.id);
+			const company = await getCompany(ids, data.id);
+			if (!context.masked) return company;
+			return {
+				...company,
+				conversations: company.conversations.map((conv) => ({
+					...conv,
+					subject: maskDigits(conv.subject),
+				})),
+			};
 		}),
 	);
 

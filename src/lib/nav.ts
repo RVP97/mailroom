@@ -214,6 +214,8 @@ export type MenuState = {
 /** People remembered in one browser. */
 const MAX_PEOPLE = 4;
 
+const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
 /** Everyone's menus in the cookie's text; empty when it isn't one we wrote. */
 export function parseMenus(text: string): Record<string, MenuState> {
 	try {
@@ -221,8 +223,11 @@ export function parseMenus(text: string): Record<string, MenuState> {
 		if (!all || typeof all !== "object" || Array.isArray(all)) return {};
 		const out: Record<string, MenuState> = {};
 		for (const [person, m] of Object.entries(all as Record<string, MenuState | null>)) {
-			if (!m || typeof m !== "object") continue;
-			const groups = Object.entries(m.groups ?? {}).filter(([, v]) => typeof v === "boolean");
+			if (UNSAFE_KEYS.has(person) || !m || typeof m !== "object" || Array.isArray(m))
+				continue;
+			const groups = Object.entries(m.groups ?? {}).filter(
+				([k, v]) => !UNSAFE_KEYS.has(k) && typeof v === "boolean",
+			);
 			out[person] = {
 				...(typeof m.rail === "boolean" ? { rail: m.rail } : {}),
 				...(groups.length ? { groups: Object.fromEntries(groups) } : {}),
@@ -236,7 +241,9 @@ export function parseMenus(text: string): Record<string, MenuState> {
 
 /** `text` with one person's menu changed, the latest person last. */
 export function withMenu(text: string, person: string, change: MenuState) {
-	const { [person]: before, ...others } = parseMenus(text);
+	const parsed = parseMenus(text);
+	const before = Object.hasOwn(parsed, person) ? parsed[person] : undefined;
+	const { [person]: _ignored, ...others } = parsed;
 	const kept = Object.entries(others).slice(-(MAX_PEOPLE - 1));
 	const menu = {
 		...before,
@@ -246,8 +253,10 @@ export function withMenu(text: string, person: string, change: MenuState) {
 	return JSON.stringify({ ...Object.fromEntries(kept), [person]: menu });
 }
 
-export const groupOpen = (menu: MenuState, group: NavGroup) =>
-	menu.groups?.[group.id] ?? !group.closed;
+export const groupOpen = (menu: MenuState, group: NavGroup): boolean =>
+	menu.groups && Object.hasOwn(menu.groups, group.id)
+		? (menu.groups[group.id] ?? !group.closed)
+		: !group.closed;
 
 /**
  * How the menu is drawn: `on` (the rail), `off` (whole), or `auto`, until the person picks: whole,

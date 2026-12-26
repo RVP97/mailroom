@@ -37,8 +37,15 @@ export const PROVIDER_LABEL: Record<Provider, string> = {
 };
 
 export function providerOf(address: string | null | undefined): Provider {
-	const domain = address?.split("@")[1]?.trim().toLowerCase().replace(/>$/, "") ?? "";
-	return BY_DOMAIN[domain] ?? "other";
+	if (!address) return "other";
+	const at = address.lastIndexOf("@");
+	if (at < 0) return "other";
+	const domain = address
+		.slice(at + 1)
+		.trim()
+		.toLowerCase()
+		.replace(/>$/, "");
+	return Object.hasOwn(BY_DOMAIN, domain) ? (BY_DOMAIN[domain] as Provider) : "other";
 }
 
 /** The address domains a provider is known by (none for "other": it's every domain but these). */

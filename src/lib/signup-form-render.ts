@@ -538,11 +538,21 @@ const faces = (d: FormDesign) =>
  * The form's markup and scoped styles (no scripts). `display` decides whether it's wrapped in a
  * layer over the page; those start hidden unless it's the dashboard's preview.
  */
+/** Strips anything outside safe HTML/CSS id characters from a form's id. */
+const safeRootId = (id: string) => `mr-${id.replace(/[^a-zA-Z0-9_-]/g, "") || "form"}`;
+
+/** JSON safe inside an inline <script> tag or JS literal: escapes < and line separators. */
+const safeJson = (v: unknown) =>
+	JSON.stringify(v)
+		.replace(/</g, "\\u003c")
+		.replace(/\u2028/g, "\\u2028")
+		.replace(/\u2029/g, "\\u2029");
+
 export function renderMarkup(f: RenderInput, design: FormDesign, o: RenderOptions = {}) {
 	const d = design;
 	const display = o.display ?? d.display;
 	const t = display === "bar" ? "bar" : d.template;
-	const root = `mr-${f.id}`;
+	const root = safeRootId(f.id);
 	const key = o.sitekey ?? null;
 	const done = o.preview === "done";
 	// Email and button on one line where there's room; the banner's half-width needs the email alone.
@@ -633,7 +643,7 @@ type Behavior = { trigger: FormDesign["trigger"]; value: number; days: number };
  * when it shows, closing, and not showing again for a while (or ever, once they signed up).
  */
 export function behaviorScript(root: string, display: Display, b: Behavior) {
-	const cfg = JSON.stringify({ root, display, ...b });
+	const cfg = safeJson({ root, display, ...b });
 	return `(function(c){var r=document.getElementById(c.root);if(!r||r.getAttribute("data-mr"))return;r.setAttribute("data-mr","1");var f=r.querySelector("form"),e=r.querySelector(".mr-error"),b=r.querySelector(".mr-submit"),k="mr:"+c.root;function get(x){try{return localStorage.getItem(k+x)}catch(_){return null}}function put(x,v){try{localStorage.setItem(k+x,v)}catch(_){}}function hide(){r.hidden=true;put(":closed",String(Date.now()))}if(c.display!=="inline"){var shown=false;var show=function(){if(shown)return;shown=true;r.hidden=false};var cl=r.querySelector(".mr-close");if(cl)cl.addEventListener("click",hide);var ly=r.querySelector(".mr-layer");if(c.display==="popup"&&ly)ly.addEventListener("click",function(v){if(v.target===ly)hide()});document.addEventListener("keydown",function(v){if(v.key==="Escape"&&!r.hidden)hide()});var last=Number(get(":closed")||0);var wait=get(":done")||(last&&c.days>0&&Date.now()-last<c.days*864e5);if(!wait){if(c.trigger==="scroll"){var on=function(){var h=document.documentElement;var p=(h.scrollTop||document.body.scrollTop)/Math.max(1,h.scrollHeight-h.clientHeight)*100;if(p>=c.value){show();window.removeEventListener("scroll",on)}};window.addEventListener("scroll",on,{passive:true});on()}else if(c.trigger==="exit"){document.addEventListener("mouseout",function(v){if(!v.relatedTarget&&v.clientY<=0)show()});setTimeout(show,45e3)}else setTimeout(show,c.value*1e3)}}if(!f||!window.fetch)return;f.addEventListener("submit",function(v){v.preventDefault();var m=f.querySelector("input[type=email]");if(m&&!m.checkValidity()){e.textContent="Enter a valid email address.";m.focus();return}b.disabled=true;f.classList.add("mr-busy");e.textContent="";var d={};new FormData(f).forEach(function(x,n){d[n]=String(x)});fetch(f.action,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(d)}).then(function(x){return x.json()}).then(function(j){f.classList.remove("mr-busy");if(j.ok){put(":done","1");f.hidden=true;var h=r.querySelector(".mr-head");if(h&&!r.querySelector(".mr-banner"))h.hidden=true;["mr-meta","mr-text"].forEach(function(n){var x=r.querySelector("."+n);if(x)x.hidden=true});r.querySelector(".mr-done").hidden=false}else{e.textContent=j.message||"Something went wrong. Try again.";b.disabled=false;if(window.turnstile)try{window.turnstile.reset()}catch(_){}}}).catch(function(){b.disabled=false;f.classList.remove("mr-busy");f.submit()})})})(${cfg});`;
 }
 
@@ -641,7 +651,7 @@ const turnstileTag =
 	'<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>';
 
 const behaviorOf = (f: RenderInput, d: FormDesign) =>
-	behaviorScript(`mr-${f.id}`, d.display, {
+	behaviorScript(safeRootId(f.id), d.display, {
 		trigger: d.trigger,
 		value: d.trigger_value,
 		days: d.frequency_days,
@@ -668,7 +678,7 @@ export function embedScript(f: RenderInput, d: FormDesign, o: { sitekey?: string
 	const loadTurnstile = o.sitekey
 		? `if(window.turnstile){var ts=document.getElementById(id).querySelector(".cf-turnstile");if(ts)try{window.turnstile.render(ts)}catch(_){}}else if(!document.querySelector('script[src*="challenges.cloudflare.com/turnstile"]')){var t=document.createElement("script");t.src="https://challenges.cloudflare.com/turnstile/v0/api.js";t.async=true;document.head.appendChild(t)}`
 		: "";
-	return `(function(){var s=document.currentScript;var id=${JSON.stringify(`mr-${f.id}`)};if(document.getElementById(id))return;var w=document.createElement("div");w.innerHTML=${JSON.stringify(markup)};var at=${d.display === "inline" ? "s&&s.parentNode?s:null" : "null"};[].slice.call(w.childNodes).forEach(function(x){if(at)at.parentNode.insertBefore(x,at);else document.body.appendChild(x)});${behaviorOf(f, d)}${loadTurnstile}})();`;
+	return `(function(){var s=document.currentScript;var id=${safeJson(safeRootId(f.id))};if(document.getElementById(id))return;var w=document.createElement("div");w.innerHTML=${safeJson(markup)};var at=${d.display === "inline" ? "s&&s.parentNode?s:null" : "null"};[].slice.call(w.childNodes).forEach(function(x){if(at)at.parentNode.insertBefore(x,at);else document.body.appendChild(x)});${behaviorOf(f, d)}${loadTurnstile}})();`;
 }
 
 /** The script tag that loads the self-updating embed. */
@@ -683,7 +693,7 @@ export function hostedPage(
 	const page = isDark(d.background) ? "#09090b" : "#f4f4f5";
 	const inline = { ...d, display: "inline" as const };
 	const markup = renderMarkup(f, inline, { sitekey: o.sitekey });
-	return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(f.title)}</title><style>html,body{margin:0}body{min-height:100vh;min-height:100dvh;box-sizing:border-box;padding:clamp(24px,10vh,112px) 16px 48px;background:${page};display:flex;flex-direction:column;align-items:center}body>.mr-signup{max-width:${maxWidth(d)}px}</style></head><body>${markup}<script${o.nonce ? ` nonce="${o.nonce}"` : ""}>${behaviorOf(f, inline)}</script>${o.sitekey ? turnstileTag : ""}</body></html>`;
+	return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(f.title)}</title><style>html,body{margin:0}body{min-height:100vh;min-height:100dvh;box-sizing:border-box;padding:clamp(24px,10vh,112px) 16px 48px;background:${page};display:flex;flex-direction:column;align-items:center}body>.mr-signup{max-width:${maxWidth(d)}px}</style></head><body>${markup}<script${o.nonce ? ` nonce="${esc(o.nonce)}"` : ""}>${behaviorOf(f, inline)}</script>${o.sitekey ? turnstileTag : ""}</body></html>`;
 }
 
 /**

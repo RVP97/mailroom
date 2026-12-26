@@ -20,9 +20,15 @@ export async function pullTemplates(api, dir) {
 	const list = await api("GET", "/templates");
 	const items = list.data ?? [];
 	const pulled = [];
+	const usedSlugs = new Set();
 	for (const item of items) {
 		const full = await api("GET", `/templates/${encodeURIComponent(item.id)}`);
-		const fileBase = slug(full.alias || full.name || full.id);
+		let fileBase = slug(full.alias || full.name || full.id);
+		if (usedSlugs.has(fileBase)) {
+			const suffix = slug(full.id).slice(0, 8) || String(usedSlugs.size + 1);
+			fileBase = `${fileBase.slice(0, 50)}-${suffix}`;
+		}
+		usedSlugs.add(fileBase);
 		const html = full.html ?? full.draft?.html ?? "";
 		const meta = {
 			id: full.id,
@@ -67,13 +73,21 @@ export async function pushTemplates(api, dir, { publish = false } = {}) {
 		const html = await readFile(join(dir, `${base}.html`), "utf8").catch(() => "");
 		let meta = {};
 		if (hasJson) {
-			meta = JSON.parse(await readFile(join(dir, jsonFile), "utf8"));
+			const parsed = JSON.parse(await readFile(join(dir, jsonFile), "utf8"));
+			if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+				throw new Error(`Invalid template metadata in ${jsonFile}: expected a JSON object`);
+			}
+			meta = parsed;
 		} else {
 			// Parse optional <!-- mailroom: {...} --> frontmatter comment (supports nested JSON) or <title> tag
 			const comment = /<!--\s*mailroom:\s*([\s\S]*?)\s*-->/i.exec(html);
 			if (comment?.[1]) {
 				try {
-					meta = JSON.parse(comment[1].trim());
+					const parsed = JSON.parse(comment[1].trim());
+					if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+						throw new Error("expected a JSON object");
+					}
+					meta = parsed;
 				} catch (err) {
 					throw new Error(
 						`Invalid JSON in <!-- mailroom: ... --> comment in ${base}.html: ${err.message}`,
@@ -153,7 +167,7 @@ const DEV_UI = `<!doctype html>
 <main id="main"><div class="empty"><h3>Waiting for local emails</h3><p>Point your app at <code>MAILROOM_URL=http://localhost:__PORT__</code> or <code>RESEND_BASE_URL=http://localhost:__PORT__/api</code>. Every email is captured here and never leaves your machine.</p></div></main>
 <script>
 let items = [], active = null;
-const esc = s => String(s||'').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const esc = s => String(s||'').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 async function refresh() {
   const r = await fetch('/api/emails'); const d = await r.json();
   items = d.data || [];
@@ -250,18 +264,27 @@ export function startDevServer({ port = 4025 } = {}) {
 	const readJson = (req) =>
 		new Promise((resolve, reject) => {
 			let data = "";
+			let tooLarge = false;
 			req.on("data", (chunk) => {
+				if (tooLarge) return;
 				data += chunk;
-				if (data.length > 10_000_000) reject(new Error("Payload too large"));
+				if (data.length > 10_000_000) {
+					tooLarge = true;
+					req.destroy();
+					reject(new Error("Payload too large"));
+				}
 			});
 			req.on("end", () => {
+				if (tooLarge) return;
 				try {
 					resolve(data ? JSON.parse(data) : {});
 				} catch (err) {
 					reject(err);
 				}
 			});
-			req.on("error", reject);
+			req.on("error", (err) => {
+				if (!tooLarge) reject(err);
+			});
 		});
 
 	const server = createServer(async (req, res) => {

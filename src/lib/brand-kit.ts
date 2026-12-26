@@ -57,9 +57,9 @@ export const DEFAULT_KIT: BrandKit = {
 
 const HEX = /^#[0-9a-f]{6}$/i;
 const hex = (v: unknown, d: string) => (typeof v === "string" && HEX.test(v) ? v.toLowerCase() : d);
-const isFontKey = (v: unknown): v is FontKey => typeof v === "string" && v in FONTS;
+const isFontKey = (v: unknown): v is FontKey => typeof v === "string" && Object.hasOwn(FONTS, v);
 const httpUrl = (v: unknown) =>
-	typeof v === "string" && /^https?:\/\/[^\s"'()<>]+$/i.test(v) ? v : null;
+	typeof v === "string" && /^https?:\/\/[^\s"'()<>\\]+$/i.test(v) ? v : null;
 const family = (v: unknown) =>
 	typeof v === "string"
 		? v

@@ -12,6 +12,9 @@ export type FeedItem = {
 	published: string | null;
 };
 
+const fromCodePointSafe = (n: number) =>
+	Number.isInteger(n) && n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : "";
+
 const decode = (s: string) =>
 	s
 		.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
@@ -19,8 +22,8 @@ const decode = (s: string) =>
 		.replace(/&gt;/g, ">")
 		.replace(/&quot;/g, '"')
 		.replace(/&#39;|&apos;/g, "'")
-		.replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
-		.replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(Number.parseInt(n, 16)))
+		.replace(/&#(\d+);/g, (_, n) => fromCodePointSafe(Number(n)))
+		.replace(/&#x([0-9a-f]+);/gi, (_, n) => fromCodePointSafe(Number.parseInt(n, 16)))
 		.replace(/&amp;/g, "&");
 
 const tag = (xml: string, name: string) => {
@@ -50,7 +53,10 @@ const clip = (s: string, n: number) => {
 	return `${(at > n * 0.6 ? cut.slice(0, at) : cut).replace(/[\s,.;:]+$/, "")}…`;
 };
 
-const https = (u: string) => (/^https?:\/\//i.test(u) ? u.trim() : "");
+const https = (u: string) => {
+	const trimmed = u.trim();
+	return /^https?:\/\//i.test(trimmed) ? trimmed : "";
+};
 
 function imageIn(item: string, body: string) {
 	const media = /<media:(?:content|thumbnail)\b[^>]*>/i.exec(item)?.[0];

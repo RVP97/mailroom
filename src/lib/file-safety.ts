@@ -292,8 +292,8 @@ function prologOf(text: string, root = /<[A-Za-z_:]/): string {
  * file, but the team's tools (an accounting app, a spreadsheet) may.
  */
 export function hasDoctype(xml: Uint8Array | string): boolean {
-	return prologOf(typeof xml === "string" ? xml : new TextDecoder().decode(xml)).includes(
-		"<!DOCTYPE",
+	return /<!DOCTYPE\b/i.test(
+		prologOf(typeof xml === "string" ? xml : new TextDecoder().decode(xml)),
 	);
 }
 
@@ -460,7 +460,7 @@ const CHECKED = new Set(Object.values(TYPE_BY_EXT).concat(["text/xml", "image/jp
  */
 export function checkedType(filename: string, declared?: string | null): string | null {
 	const ext = /\.([a-z0-9]+)$/i.exec(filename.trim())?.[1]?.toLowerCase() ?? "";
-	const byName = TYPE_BY_EXT[ext];
+	const byName = Object.hasOwn(TYPE_BY_EXT, ext) ? TYPE_BY_EXT[ext] : undefined;
 	if (byName) return byName;
 	const d = declared?.split(";")[0]?.trim().toLowerCase() ?? "";
 	return CHECKED.has(d) ? (d === "image/jpg" ? "image/jpeg" : d) : null;
