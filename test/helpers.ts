@@ -1,15 +1,14 @@
-import { listDurableObjectIds, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
-import { env } from "cloudflare:workers";
 import { vi } from "vitest";
 import type { SnsMessage } from "@/server/aws/sns";
 import { snsStringToSign } from "@/server/aws/sns";
 import { db, schema } from "@/server/db";
-import type { Dispatcher } from "@/server/dispatcher";
 import { forgetOrg } from "@/server/org";
 import { clearSettingsCache, setSetting } from "@/server/settings";
 import { iso } from "@/server/time";
 import cert from "./fixtures/sns-test-cert.pem?raw";
 import key from "./fixtures/sns-test-key.pem?raw";
+
+export { emptyQueue } from "./queue";
 
 export const TOPIC = "arn:aws:sns:us-east-1:123456789012:mailroom-ses-events";
 export const CERT_URL = "https://sns.us-east-1.amazonaws.com/SimpleNotificationService-test.pem";
@@ -46,33 +45,6 @@ export async function seedOrg(o: { domain?: string; ready?: boolean } = {}) {
 	});
 	forgetOrg(id);
 	return { id, slug, domain, domainId, configurationSet: `mailroom-${slug}` };
-}
-
-/**
- * Empties the queue and waits for the Dispatcher and its helpers to finish what they had: a
- * broadcast one test queued would otherwise still be going out in the next.
- */
-export async function emptyQueue() {
-	await db.delete(schema.emailBodies);
-	await db.delete(schema.emails);
-	const ns = (env as unknown as { DISPATCHER: DurableObjectNamespace<Dispatcher> }).DISPATCHER;
-	for (let idle = false; !idle; ) {
-		idle = true;
-		for (const id of await listDurableObjectIds(ns)) {
-			const helper = await runInDurableObject(ns.get(id), async (_, state) => {
-				if (await state.storage.get("me")) return true;
-				await state.storage.deleteAlarm();
-				return false;
-			});
-			// A helper woken but not started yet runs, finds nothing and says so: without its alarm,
-			// the Dispatcher would go on leaving the account to it.
-			if (helper) await runDurableObjectAlarm(ns.get(id));
-			await runInDurableObject(ns.get(id), async (o: Dispatcher) => {
-				if (!(await o.settle())) idle = false;
-			});
-		}
-		if (!idle) await new Promise((r) => setTimeout(r, 5));
-	}
 }
 
 export interface FakeAws {
