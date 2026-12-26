@@ -37,8 +37,11 @@ jobs:
       - run: npm publish --access public
         working-directory: sdk
       # npm says "404 Not Found" when it doesn't accept this workflow's identity: the reason is only
-      # in its log. Usual fix, once, signed in to npm:
-      #   npm trust github mailroom-email --file sdk-release.yml --repo RVP97/mailroom
+      # in its log. "package not found" there can mean the trust expired: npm drops one that hasn't
+      # published anything within 2 days of being created. Replace it, signed in to npm, then rerun:
+      #   npm trust list mailroom-email                       # shows the id
+      #   npm trust revoke mailroom-email --id=<id>
+      #   npx npm@11 trust github mailroom-email --file sdk-release.yml --repo RVP97/mailroom --allow-publish
       - name: Why npm refused
         if: failure()
         run: grep -hi "oidc" ~/.npm/_logs/*.log || true
