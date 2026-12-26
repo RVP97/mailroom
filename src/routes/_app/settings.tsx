@@ -307,7 +307,9 @@ function Settings() {
 				>
 					<DigestCard canManage={canManage} />
 					<ArchiveCard canManage={canManage} />
-					<MigrationImporterCard canEdit={canManage} />
+					<MigrationImporterCard
+						canEdit={canManage && allows(me.active?.access, "contacts:import")}
+					/>
 					<AccessLogCard rows={log} />
 				</TabsContent>
 			</Tabs>

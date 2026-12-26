@@ -212,6 +212,10 @@ describe("R5-M1 server functions security, permissions, masking & D1 reliability
 
 		const logBlock = logsFnSrc.slice(logsFnSrc.indexOf("export const getLogFn"));
 		expect(logBlock).toContain("eq(schema.apiKeys.organization_id, context.organizationId)");
+		// A call with the organization's key may have sent for one of its brands.
+		expect(logBlock).toMatch(
+			/inScope\(schema\.emails\.organization_id, \{\s*org: context\.organizationId,?\s*\}\)/,
+		);
 
 		const chatBlock = chatFnSrc.slice(
 			chatFnSrc.indexOf("export const sendChatFileFn"),

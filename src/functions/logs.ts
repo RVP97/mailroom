@@ -5,6 +5,7 @@ import { maskDigits } from "@/lib/roles";
 import { db, schema } from "@/server/db";
 import { requestLogRetentionDays } from "@/server/env";
 import { orgMiddleware } from "@/server/middleware";
+import { inScope } from "@/server/queries";
 import { getRequest, listRequests } from "@/server/request-logs";
 
 /** The Logs page: the organization's calls to the public API. */
@@ -76,7 +77,10 @@ export const getLogFn = createServerFn({ method: "GET" })
 						.where(
 							and(
 								eq(schema.emails.id, log.email_id),
-								eq(schema.emails.organization_id, context.organizationId),
+								// The organization's key also sends for its brands.
+								inScope(schema.emails.organization_id, {
+									org: context.organizationId,
+								}),
 							),
 						)
 						.get()
