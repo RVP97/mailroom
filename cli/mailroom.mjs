@@ -101,7 +101,7 @@ function summarizeErrorBody(text, status, statusText) {
 
 async function api(method, path, body, query = {}) {
 	if (!KEY) die("set MAILROOM_API_KEY (an API key from Mailroom › API keys)");
-	if (/[\r\n\0]/.test(KEY)) die("MAILROOM_API_KEY contains invalid control characters");
+	if (/[\r\n\0]/.test(KEY.trim())) die("MAILROOM_API_KEY contains invalid control characters");
 	const url = new URL(`${BASE}/api${path}`);
 	for (const [k, v] of Object.entries({ ...query, brand: o.brand }))
 		if (v !== undefined && v !== null && v !== "") url.searchParams.set(k, String(v));
@@ -112,7 +112,6 @@ async function api(method, path, body, query = {}) {
 			...(body ? { "content-type": "application/json" } : {}),
 		},
 		...(body ? { body: JSON.stringify(body) } : {}),
-		signal: AbortSignal.timeout(30_000),
 	});
 	if (path === "/archive/file" && res.ok) return res;
 	const text = await res.text();

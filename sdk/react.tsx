@@ -40,7 +40,7 @@ declare global {
 
 function safeBaseUrl(raw: string): string | null {
 	try {
-		const u = new URL(raw);
+		const u = new URL(raw, document.baseURI);
 		if (u.protocol !== "http:" && u.protocol !== "https:") return null;
 		return raw.replace(/\/+$/, "");
 	} catch {
@@ -75,12 +75,9 @@ export function MailroomChat({
 			if (!window.MailroomChat) return;
 			const cur = latestRef.current;
 			if (cur.theme !== undefined) window.MailroomChat.setTheme(cur.theme);
-			if (cur.identity === null) {
-				window.MailroomChat.reset();
-			} else if (
-				cur.identity &&
-				(cur.identity.token || cur.identity.email || cur.identity.name)
-			) {
+			// No reset() here for a null identity: it would end an anonymous visitor's chat on every
+			// page load. The effect below resets when the person signs out.
+			if (cur.identity && (cur.identity.token || cur.identity.email || cur.identity.name)) {
 				window.MailroomChat.identify(cur.identity);
 			}
 			cur.onReady?.();

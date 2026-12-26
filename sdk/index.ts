@@ -53,7 +53,10 @@ export interface MailroomOptions {
 	brand?: string;
 	/** Another fetch: a proxy, or a fake in tests. */
 	fetch?: typeof globalThis.fetch;
-	/** Request timeout in milliseconds (default 30,000; 0 disables). */
+	/**
+	 * Gives up on a request after this many milliseconds (default: never). A send that timed out
+	 * may still have gone out: retry it with the same `idempotencyKey`.
+	 */
 	timeoutMs?: number;
 }
 
@@ -103,7 +106,7 @@ const HEADER_UNSAFE_RE = /[\r\n\0]/;
 
 function assertSafeHeaderValue(name: string, value: string) {
 	if (!HEADER_NAME_RE.test(name)) throw new TypeError(`Invalid header name: ${name}`);
-	if (HEADER_UNSAFE_RE.test(value))
+	if (HEADER_UNSAFE_RE.test(String(value).trim()))
 		throw new TypeError(`Header "${name}" contains illegal control characters`);
 }
 
@@ -159,13 +162,14 @@ export class Mailroom {
 	private timeoutMs: number;
 
 	constructor(options: MailroomOptions) {
-		if (HEADER_UNSAFE_RE.test(options.apiKey))
+		// A key read from a file often ends in a newline, which fetch trims off the header.
+		if (HEADER_UNSAFE_RE.test(String(options.apiKey).trim()))
 			throw new TypeError("Mailroom apiKey contains illegal control characters");
 		this.baseUrl = options.url.replace(/\/+$/, "");
 		this.apiKey = options.apiKey;
 		this.brand = options.brand;
 		this.fetcher = options.fetch ?? globalThis.fetch.bind(globalThis);
-		this.timeoutMs = options.timeoutMs ?? 30_000;
+		this.timeoutMs = options.timeoutMs ?? 0;
 	}
 
 	/** Any path of the API, untyped. `call` is the typed one. */

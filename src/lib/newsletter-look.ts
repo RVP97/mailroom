@@ -187,10 +187,11 @@ export function shapeVars(
 const HEX = /^#[0-9a-f]{6}$/i;
 const font = (v: unknown, d: PageFont): PageFont =>
 	typeof v === "string" && Object.hasOwn(PAGE_FONTS, v) ? (v as PageFont) : d;
+// An apostrophe is legal in a URL (o'hara.jpg): the CSS and HTML that use these encode it.
 const httpUrl = (v: unknown) =>
-	typeof v === "string" && /^https?:\/\/[^\s"'<>]+$/i.test(v.trim()) ? v.trim() : null;
+	typeof v === "string" && /^https?:\/\/[^\s"<>]+$/i.test(v.trim()) ? v.trim() : null;
 const relativePath = (v: unknown) =>
-	typeof v === "string" && /^\/(?!\/)[^\s"'<>\\]+$/.test(v.trim()) ? v.trim() : null;
+	typeof v === "string" && /^\/(?!\/)[^\s"<>\\]+$/.test(v.trim()) ? v.trim() : null;
 
 /** A stored look, with defaults for whatever it leaves out (or got wrong). */
 export function lookOf(raw: NewsletterLook | null | undefined): Look {
