@@ -2,7 +2,7 @@
 
 /** A round axis top (1, 2, 2.5, 4 or 5 times a power of ten), so its middle tick is round too. */
 export function niceTop(v: number) {
-	if (!(v > 0)) return 1;
+	if (!Number.isFinite(v) || !(v > 0)) return 1;
 	const mag = 10 ** Math.floor(Math.log10(v));
 	for (const m of [1, 2, 2.5, 4, 5, 10]) if (m * mag >= v) return m * mag;
 	return 10 * mag;
@@ -15,8 +15,10 @@ export function niceTop(v: number) {
  * press it against zero. Days past the top are drawn cut (`capRow`).
  */
 export function rateTop(max: number, limit?: number) {
-	if (!limit) return max > 0 ? Math.min(1, niceTop(max * 1.1)) : 0.1;
-	return Math.min(1, limit * 5, niceTop(Math.max(max * 1.1, limit * 1.5)));
+	const safeMax = Number.isFinite(max) && max > 0 ? max : 0;
+	if (!limit || !Number.isFinite(limit) || limit <= 0)
+		return safeMax > 0 ? Math.min(1, niceTop(safeMax * 1.1)) : 0.1;
+	return Math.min(1, limit * 5, niceTop(Math.max(safeMax * 1.1, limit * 1.5)));
 }
 
 /**
@@ -37,14 +39,21 @@ export function capRow(values: { key: string; value: number }[], top: number) {
 	return { values: out, cut };
 }
 
+const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
+
 /**
  * The days (YYYY-MM-DD) from the first one with something to `end`, none skipped, so the bars stand
  * as far apart as the days were.
  */
 export function daysThrough(days: string[], end: string) {
-	const first = days.reduce((a, b) => (b < a ? b : a), end);
+	const endMs = ISO_DAY.test(end) ? Date.parse(`${end}T00:00:00Z`) : Number.NaN;
+	if (!Number.isFinite(endMs)) return [];
+	const valid = days.filter(
+		(d) => ISO_DAY.test(d) && Number.isFinite(Date.parse(`${d}T00:00:00Z`)),
+	);
+	const first = valid.reduce((a, b) => (b < a ? b : a), end);
 	const out: string[] = [];
-	for (let t = Date.parse(first); t <= Date.parse(end); t += 86_400_000)
+	for (let t = Date.parse(`${first}T00:00:00Z`); t <= endMs; t += 86_400_000)
 		out.push(new Date(t).toISOString().slice(0, 10));
 	return out;
 }

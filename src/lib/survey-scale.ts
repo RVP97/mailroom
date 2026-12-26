@@ -28,18 +28,19 @@ export function scaleLinks(
 	t: { font: string; size: number; color: string; border: string; radius: number; align: string },
 ) {
 	const scale = scaleOf(s);
+	if (!scale.length) return "";
 	if (s.kind === "choice")
 		return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">${scale
 			.map(
 				([v, l], i) =>
-					`<tr><td style="padding:${i ? 8 : 0}px 0 0;"><a href="${href(v)}" style="display:block;border:1px solid ${t.border};border-radius:${t.radius}px;padding:12px 16px;font-family:${t.font};font-size:${t.size}px;line-height:1.3;font-weight:500;color:${t.color};text-decoration:none;text-align:${t.align};">${esc(l)}</a></td></tr>`,
+					`<tr><td style="padding:${i ? 8 : 0}px 0 0;"><a href="${esc(href(v))}" style="display:block;border:1px solid ${t.border};border-radius:${t.radius}px;padding:12px 16px;font-family:${t.font};font-size:${t.size}px;line-height:1.3;font-weight:500;color:${t.color};text-decoration:none;text-align:${t.align};">${esc(l)}</a></td></tr>`,
 			)
 			.join("")}</table>`;
 	const wide = s.kind === "nps";
 	const cells = scale
 		.map(
 			([v, l]) =>
-				`<td style="padding:0 ${wide ? 2 : 4}px;" width="${Math.floor(100 / scale.length)}%"><a href="${href(v)}" style="display:block;border:1px solid ${t.border};border-radius:${Math.min(t.radius, 8)}px;padding:${wide ? 10 : 12}px 0;font-family:${t.font};font-size:${t.size}px;line-height:1;font-weight:600;color:${t.color};text-decoration:none;text-align:center;">${l}</a></td>`,
+				`<td style="padding:0 ${wide ? 2 : 4}px;" width="${Math.floor(100 / scale.length)}%"><a href="${esc(href(v))}" style="display:block;border:1px solid ${t.border};border-radius:${Math.min(t.radius, 8)}px;padding:${wide ? 10 : 12}px 0;font-family:${t.font};font-size:${t.size}px;line-height:1;font-weight:600;color:${t.color};text-decoration:none;text-align:center;">${esc(l)}</a></td>`,
 		)
 		.join("");
 	const ends =

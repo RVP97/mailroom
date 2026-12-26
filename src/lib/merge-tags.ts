@@ -34,7 +34,7 @@ export const SAMPLE_VALUES: Record<string, string> = {
 
 export function sampleFill(source: string, values: Record<string, string> = SAMPLE_VALUES) {
 	return source.replace(TAG, (_, key: string, fb?: string) => {
-		const v = values[key];
+		const v = Object.hasOwn(values, key) ? values[key] : undefined;
 		if (v !== undefined) return v;
 		return fb?.trim() || labelOf(key);
 	});
@@ -67,7 +67,7 @@ export function labelOf(key: string, groups?: VariableGroup[]) {
 		const v = g.items.find((x) => x.key === key);
 		if (v) return v.label;
 	}
-	if (KNOWN[key]) return KNOWN[key];
+	if (Object.hasOwn(KNOWN, key)) return KNOWN[key] as string;
 	if (key.startsWith("contact.")) return words(key.slice(8));
 	if (key.startsWith("event.")) return `Event ${words(key.slice(6)).toLowerCase()}`;
 	return words(key);

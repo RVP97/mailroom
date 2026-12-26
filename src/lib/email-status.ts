@@ -139,11 +139,15 @@ export const FILTER_INFO: Record<EmailFilterValue, StatusInfo> = {
 	},
 };
 
-export const statusInfo = (s: string): StatusInfo =>
-	STATUS_INFO[s.replace(/^email\./, "")] ?? {
-		label: s.charAt(0).toUpperCase() + s.slice(1).replace(/_/g, " "),
-		description: "",
-	};
+export const statusInfo = (s: string): StatusInfo => {
+	const key = s.replace(/^email\./, "");
+	return Object.hasOwn(STATUS_INFO, key)
+		? (STATUS_INFO[key] as StatusInfo)
+		: {
+				label: s.charAt(0).toUpperCase() + s.slice(1).replace(/_/g, " "),
+				description: "",
+			};
+};
 
 /**
  * What a row shows, the same on every page: its status, except that delivered emails that were
@@ -186,7 +190,8 @@ export function leftOutLabel(why: string): { kind: string; label: string } {
 			complaint: "spam complaint",
 			manual: "added by hand",
 		};
-		return { kind: "suppressed", label: `Suppressed: ${words[reason] ?? "on the list"}` };
+		const label = Object.hasOwn(words, reason) ? words[reason] : "on the list";
+		return { kind: "suppressed", label: `Suppressed: ${label}` };
 	}
 	return { kind: "failed", label: why.charAt(0).toUpperCase() + why.slice(1) };
 }

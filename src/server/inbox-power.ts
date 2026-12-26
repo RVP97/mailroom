@@ -312,9 +312,12 @@ export async function saveInboxView(
 	raw: unknown,
 	userId: string | null = null,
 	now = Date.now(),
+	permissions: { canManageAll?: boolean; canShare?: boolean } = {},
 ) {
 	const v = savedViewInput.parse(raw ?? {});
 	const org = await organizationOf(organizationId);
+	const canManageAll = permissions.canManageAll ?? true;
+	const canShare = permissions.canShare ?? true;
 	const existing = v.id
 		? await db
 				.select()
@@ -327,6 +330,15 @@ export async function saveInboxView(
 	if (v.id && !existing) throw notFound("Saved view");
 	if (existing && !existing.shared && existing.created_by && existing.created_by !== userId)
 		throw new ApiError(403, "forbidden", "You can only edit your own personal views");
+	if (existing?.shared && !canManageAll && existing.created_by && existing.created_by !== userId)
+		throw new ApiError(403, "forbidden", "Only the creator or an admin can edit this view");
+	const willShare = v.shared ?? existing?.shared ?? true;
+	if (willShare && !canShare)
+		throw new ApiError(
+			403,
+			"forbidden",
+			"You don't have permission to share views with the whole organization",
+		);
 
 	const row = {
 		id: existing?.id ?? `ivw_${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`,
@@ -334,7 +346,7 @@ export async function saveInboxView(
 		name: v.name,
 		color: v.color ?? existing?.color ?? "blue",
 		filters: v.filters,
-		shared: v.shared ?? existing?.shared ?? true,
+		shared: willShare,
 		created_by: existing?.created_by ?? userId,
 		created_at: existing?.created_at ?? iso(now),
 		updated_at: iso(now),

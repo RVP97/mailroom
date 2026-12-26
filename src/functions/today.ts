@@ -16,6 +16,7 @@ export const todayFn = createServerFn({ method: "GET" })
 			userId: context.userId,
 			canApprove: context.access.can("broadcasts:approve"),
 			canReply: context.access.can("inbox:reply"),
+			masked: context.masked,
 			names: new Map(brands.map((b) => [b.id, b.name])),
 		});
 		return { ...data, name: context.name || context.email };

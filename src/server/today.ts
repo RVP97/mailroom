@@ -1,4 +1,5 @@
 import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lte, ne, or, sql } from "drizzle-orm";
+import { maskDigits } from "../lib/permissions";
 import { zonedInstant } from "../lib/zoned";
 import { db, schema } from "./db";
 import { timezone } from "./env";
@@ -35,6 +36,7 @@ export async function today(
 		userId: string;
 		canApprove: boolean;
 		canReply: boolean;
+		masked?: boolean;
 		names: Map<string, string>;
 	},
 	now = Date.now(),
@@ -328,6 +330,7 @@ export async function today(
 	});
 	const slaDue = (x: (typeof late)[number]) =>
 		[x.first_due, x.resolve_due].filter(Boolean).sort()[0] ?? null;
+	const mask = (s: string) => (o.masked ? maskDigits(s) : s);
 	return {
 		day: span.day,
 		timezone: span.tz,
@@ -347,7 +350,7 @@ export async function today(
 		})),
 		sla: late.map((x) => ({
 			id: x.id,
-			subject: x.subject || "(no subject)",
+			subject: mask(x.subject || "(no subject)"),
 			contact: x.contact,
 			brand: brandName(x.organization_id),
 			assignee: x.assignee_name,
@@ -359,7 +362,7 @@ export async function today(
 			count: Number(mineCount?.n ?? 0),
 			conversations: mine.map((x) => ({
 				id: x.id,
-				subject: x.subject || "(no subject)",
+				subject: mask(x.subject || "(no subject)"),
 				contact: x.contact,
 				brand: brandName(x.organization_id),
 				priority: x.priority,
@@ -369,7 +372,7 @@ export async function today(
 		},
 		follow_ups: followUps.map((f) => ({
 			id: f.id,
-			text: f.text.slice(0, 200),
+			text: mask(f.text.slice(0, 200)),
 			due_at: f.due_at,
 			overdue: f.overdue,
 			author: f.author,
@@ -379,9 +382,9 @@ export async function today(
 		unassigned: o.canReply ? Number(unassigned?.n ?? 0) : 0,
 		mentions: mentions.map((m) => ({
 			conversation_id: m.conversation_id,
-			subject: m.subject || "(no subject)",
+			subject: mask(m.subject || "(no subject)"),
 			author: m.author,
-			text: m.text.slice(0, 200),
+			text: mask(m.text.slice(0, 200)),
 			at: m.at,
 		})),
 		going_out: going.map((x) => ({
@@ -397,8 +400,8 @@ export async function today(
 			survey: r.survey,
 			kind: r.kind,
 			score: r.score,
-			comment: r.comment,
-			email: r.email,
+			comment: r.comment ? mask(r.comment) : r.comment,
+			email: r.email ? mask(r.email) : r.email,
 			contact_id: r.contact_id,
 			conversation_id: r.conversation_id || null,
 			source: r.source,

@@ -73,7 +73,7 @@ export const TOKEN: Record<Kind, string> = {
 };
 
 export function highlight(code: string, lang: Lang = "text"): ReactNode[] {
-	if (lang === "text") return [code];
+	if (lang === "text" || !Object.hasOwn(RULES, lang)) return [code];
 	const [pattern, kinds] = RULES[lang];
 	const out: ReactNode[] = [];
 	let last = 0;

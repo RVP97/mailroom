@@ -15,10 +15,11 @@ const PLACEHOLDER = /\{\{\{\s*([A-Za-z_][A-Za-z0-9_.]*)\s*(?:\|([^}]*))?\}\}\}/g
  */
 export function fill(source: string, values: Record<string, string | number | null | undefined>) {
 	return source.replace(PLACEHOLDER, (whole, key: string, inline?: string) => {
-		const v = values[key];
+		const has = Object.hasOwn(values, key);
+		const v = has ? values[key] : undefined;
 		if (v !== undefined && v !== null && v !== "") return String(v);
 		if (inline !== undefined) return inline.trim();
-		return key in values ? "" : whole;
+		return has ? "" : whole;
 	});
 }
 
@@ -32,7 +33,7 @@ export function fillOnly(
 	values: Record<string, string | number | null | undefined>,
 ) {
 	return source.replace(PLACEHOLDER, (whole, key: string, inline?: string) => {
-		if (!(key in values)) return whole;
+		if (!Object.hasOwn(values, key)) return whole;
 		const v = values[key];
 		if (v !== undefined && v !== null && v !== "") return String(v);
 		return inline !== undefined ? inline.trim() : "";
@@ -70,10 +71,19 @@ export function usedKeys(...sources: (string | null | undefined)[]) {
 	return [...keys];
 }
 
+const HTML_ENTITIES: Record<string, string> = {
+	"&nbsp;": " ",
+	"&amp;": "&",
+	"&lt;": "<",
+	"&gt;": ">",
+	"&quot;": '"',
+	"&#39;": "'",
+};
+
 /** A plain-text version of an HTML body, for the text part when a template has none. */
 export function htmlToText(html: string) {
 	return html
-		.replace(/<(style|script|head)[^>]*>[\s\S]*?<\/\1>/gi, "")
+		.replace(/<(style|script|head)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "")
 		.replace(/<a\s[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi, (_, href, label) => {
 			const text = String(label)
 				.replace(/<[^>]+>/g, "")
@@ -84,12 +94,7 @@ export function htmlToText(html: string) {
 		.replace(/<\/(p|div|h[1-6]|li|tr|table|blockquote)>/gi, "\n\n")
 		.replace(/<li[^>]*>/gi, "- ")
 		.replace(/<[^>]+>/g, "")
-		.replace(/&nbsp;/g, " ")
-		.replace(/&amp;/g, "&")
-		.replace(/&lt;/g, "<")
-		.replace(/&gt;/g, ">")
-		.replace(/&quot;/g, '"')
-		.replace(/&#39;/g, "'")
+		.replace(/&(?:nbsp|amp|lt|gt|quot|#39);/g, (m) => HTML_ENTITIES[m] ?? m)
 		.replace(/[ \t]+\n/g, "\n")
 		.replace(/\n{3,}/g, "\n\n")
 		.trim();

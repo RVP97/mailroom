@@ -19,6 +19,8 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Spinner } from "@/components/ui/spinner";
 import { deleteInboxViewFn, listInboxViewsFn, saveInboxViewFn } from "@/functions/inbox-power";
 import { errorMessage } from "@/lib/errors";
+import { useMe } from "@/lib/me";
+import { allows } from "@/lib/permissions";
 import type { InboxViewFilters } from "@/server/db/schema";
 
 type SavedView = Awaited<ReturnType<typeof listInboxViewsFn>>[number];
@@ -120,7 +122,9 @@ function SaveViewDialog({
 	onSaved: () => Promise<void>;
 }) {
 	const [name, setName] = useState("");
-	const [shared, setShared] = useState(true);
+	const access = useMe().active?.access;
+	const canShare = allows(access, "inbox:reply") || allows(access, "inbox:rules");
+	const [shared, setShared] = useState(canShare);
 	const [busy, setBusy] = useState(false);
 	const summary = [
 		filters.view && filters.view !== "open" ? `queue:${filters.view}` : null,

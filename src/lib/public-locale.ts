@@ -137,7 +137,8 @@ const POLL_WORDS: Record<PublicLocale, PollWords> = {
 	},
 };
 
-export const pollWords = (locale: PublicLocale): PollWords => POLL_WORDS[locale] ?? POLL_WORDS.en;
+export const pollWords = (locale: PublicLocale): PollWords =>
+	Object.hasOwn(POLL_WORDS, locale) ? POLL_WORDS[locale] : POLL_WORDS.en;
 
 export interface SurveyWords {
 	send: string;
@@ -281,4 +282,4 @@ const SURVEY_WORDS: Record<PublicLocale, SurveyWords> = {
 };
 
 export const surveyWords = (locale: PublicLocale): SurveyWords =>
-	SURVEY_WORDS[locale] ?? SURVEY_WORDS.en;
+	Object.hasOwn(SURVEY_WORDS, locale) ? SURVEY_WORDS[locale] : SURVEY_WORDS.en;

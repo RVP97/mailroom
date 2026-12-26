@@ -394,7 +394,14 @@ export const maskDigits = (s: string) => s.replace(/\d{4,}/g, (m) => "•".repea
 export const maskHeaders = <T extends Record<string, unknown> | null | undefined>(h: T): T =>
 	(h
 		? Object.fromEntries(
-				Object.entries(h).map(([k, v]) => [k, typeof v === "string" ? maskDigits(v) : v]),
+				Object.entries(h).map(([k, v]) => [
+					k,
+					typeof v === "string"
+						? maskDigits(v)
+						: Array.isArray(v)
+							? v.map((x) => (typeof x === "string" ? maskDigits(x) : x))
+							: v,
+				]),
 			)
 		: h) as T;
 

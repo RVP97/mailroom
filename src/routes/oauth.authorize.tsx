@@ -7,6 +7,13 @@ import { Spinner } from "@/components/ui/spinner";
 import { approveFn, consentFn } from "@/functions/oauth";
 import { errorMessage } from "@/lib/errors";
 
+function safeOAuthRedirect(raw: string | null | undefined): string {
+	const dest = (raw ?? "/").trim();
+	if (!dest || /^(?:javascript|vbscript|data):/i.test(dest) || /[\x00-\x1f\x7f]/.test(dest))
+		return "/";
+	return dest;
+}
+
 /** Where an AI assistant (Claude, ChatGPT) asks to connect to Mailroom's MCP server. */
 export const Route = createFileRoute("/oauth/authorize")({
 	loader: async ({ location }) => {
@@ -14,7 +21,8 @@ export const Route = createFileRoute("/oauth/authorize")({
 		try {
 			const r = await consentFn({ data: { query } });
 			if ("redirectTo" in r) {
-				window.location.href = r.redirectTo ?? "/";
+				if (typeof window !== "undefined")
+					window.location.href = safeOAuthRedirect(r.redirectTo);
 				return null;
 			}
 			return { ...r, query };
@@ -57,7 +65,7 @@ function Consent() {
 		setBusy(allow ? "allow" : "deny");
 		try {
 			const r = await approveFn({ data: { query: request.query, allow } });
-			window.location.href = r.redirectTo;
+			window.location.href = safeOAuthRedirect(r.redirectTo);
 		} catch (e) {
 			setBusy(null);
 			setError(await errorMessage(e));

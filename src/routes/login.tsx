@@ -15,6 +15,7 @@ import { authClient } from "@/lib/auth-client";
 import { forgetMe } from "@/lib/me";
 import { handleOfPath } from "@/lib/org-path";
 import { usePasskeySignIn } from "@/lib/passkeys";
+import { safeNextPath } from "@/lib/safe-url";
 import { repinFromAddress } from "@/lib/tab-org";
 
 export const Route = createFileRoute("/login")({
@@ -73,7 +74,7 @@ function Login() {
 					organizationId: r.data.member.organizationId,
 				});
 		}
-		const to = next?.startsWith("/") && !next.startsWith("//") ? next : "/";
+		const to = safeNextPath(next);
 		// Back to an organization's address (/k7x2m9/emails): a full load opens it as that
 		// organization's tab. Anything else: this tab's organization is the session's again (an
 		// invitation just accepted, or someone else signed in).
@@ -98,7 +99,8 @@ function Login() {
 		setGoogleBusy(true);
 		const back = new URLSearchParams({ google: "1" });
 		if (invitation) back.set("invitation", invitation);
-		if (next) back.set("next", next);
+		const safeNext = next ? safeNextPath(next, "") : "";
+		if (safeNext) back.set("next", safeNext);
 		const r = await authClient.signIn.social({
 			provider: "google",
 			callbackURL: `/login?${back}`,

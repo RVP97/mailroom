@@ -186,9 +186,12 @@ export function shapeVars(
 
 const HEX = /^#[0-9a-f]{6}$/i;
 const font = (v: unknown, d: PageFont): PageFont =>
-	typeof v === "string" && v in PAGE_FONTS ? (v as PageFont) : d;
+	typeof v === "string" && Object.hasOwn(PAGE_FONTS, v) ? (v as PageFont) : d;
+// An apostrophe is legal in a URL (o'hara.jpg): the CSS and HTML that use these encode it.
 const httpUrl = (v: unknown) =>
-	typeof v === "string" && /^https?:\/\/\S+$/i.test(v.trim()) ? v.trim() : null;
+	typeof v === "string" && /^https?:\/\/[^\s"<>]+$/i.test(v.trim()) ? v.trim() : null;
+const relativePath = (v: unknown) =>
+	typeof v === "string" && /^\/(?!\/)[^\s"<>\\]+$/.test(v.trim()) ? v.trim() : null;
 
 /** A stored look, with defaults for whatever it leaves out (or got wrong). */
 export function lookOf(raw: NewsletterLook | null | undefined): Look {
@@ -196,11 +199,8 @@ export function lookOf(raw: NewsletterLook | null | undefined): Look {
 	const d = DEFAULT_LOOK;
 	const f = font(v.font, d.font);
 	return {
-		logo:
-			v.logo === "none"
-				? "none"
-				: (httpUrl(v.logo) ?? (v.logo?.startsWith("/") ? v.logo : "brand")),
-		cover: httpUrl(v.cover) ?? (v.cover?.startsWith("/") ? v.cover : null),
+		logo: v.logo === "none" ? "none" : (httpUrl(v.logo) ?? relativePath(v.logo) ?? "brand"),
+		cover: httpUrl(v.cover) ?? relativePath(v.cover),
 		font: f,
 		heading_font: font(v.heading_font, f),
 		theme: v.theme === "light" || v.theme === "dark" ? v.theme : "auto",

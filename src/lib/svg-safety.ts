@@ -10,12 +10,25 @@ export function unsafeSvg(svg: string): string | null {
 	// A DOCTYPE with entities (entity bombs, external entities): src/lib/file-safety.ts.
 	const refused = svgRefusal(svg, "uploaded");
 	if (refused) return refused;
-	if (/<\s*(script|foreignObject|iframe|embed|object)\b/i.test(svg))
+	if (/<\s*(?:[a-z0-9_-]+:)?(script|foreignObject|iframe|embed|object|handler)\b/i.test(svg))
 		return "The logo has scripts or embedded HTML. Export it as plain shapes.";
-	if (/\son[a-z]+\s*=/i.test(svg)) return "The logo has scripts in its attributes.";
-	if (/\b(?:xlink:)?href\s*=\s*["'](?!#|data:image\/(?:png|jpeg|webp);)/i.test(svg))
+	if (/(?:^|[\s/"'])on[a-z]+\s*=/i.test(svg)) return "The logo has scripts in its attributes.";
+	if (
+		/<\s*(?:[a-z0-9_-]+:)?(?:set|animate\w*)\b[^>]*\battributeName\s*=\s*["']?\s*(?:(?:xlink:)?href|on[a-z]+)/i.test(
+			svg,
+		)
+	)
+		return "The logo has scripts in its attributes.";
+	if (
+		/\b(?:xlink:)?href\s*=\s*(?:["']\s*(?!#|data:image\/(?:png|jpeg|webp);)|[^"'\s>](?!#))/i.test(
+			svg,
+		)
+	)
 		return "The logo points to other files. Export it self-contained.";
-	if (/url\(\s*["']?(?!#|data:image\/(?:png|jpeg|webp);)/i.test(svg) || /@import/i.test(svg))
+	if (
+		/url\s*\(\s*["']?\s*(?![\s"'#]|data:image\/(?:png|jpeg|webp);)/i.test(svg) ||
+		/@import/i.test(svg)
+	)
 		return "The logo's styles load other files. Export it self-contained.";
 	return null;
 }

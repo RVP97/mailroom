@@ -204,6 +204,7 @@ export function packSetup(s: Pick<SetupStatus, "done" | "via" | "items" | "can_s
 
 /** The states packSetup kept, or null for no checklist (or a number it didn't make). */
 export function unpackSetup(packed: number) {
+	if (!Number.isSafeInteger(packed) || packed <= 0) return null;
 	const via = VIAS[packed % 3] as SetupVia;
 	let n = Math.floor(packed / 3);
 	const canSkip = n % 2 === 1;

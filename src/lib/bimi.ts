@@ -13,7 +13,8 @@ import { svgRefusal } from "./file-safety";
 export const BIMI_MAX_BYTES = 32 * 1024;
 
 /** Elements SVG Tiny PS doesn't allow: scripts, embedded images, animation, links, foreign. */
-const FORBIDDEN = /<\s*(script|image|foreignObject|a|animate\w*|set|iframe|video|audio|style)\b/i;
+const FORBIDDEN =
+	/<\s*(?:[a-z0-9_-]+:)?(script|image|foreignObject|a|animate\w*|set|iframe|embed|object|handler|video|audio|style)\b/i;
 
 /**
  * The logo as SVG Tiny PS, or why it can't be one. An ordinary square SVG is made one: the root
@@ -22,7 +23,7 @@ const FORBIDDEN = /<\s*(script|image|foreignObject|a|animate\w*|set|iframe|video
  * images, links, CSS, a logo that isn't square) is refused, so the person fixes the source.
  */
 export function prepareBimiSvg(input: string, title: string): { svg: string } | { error: string } {
-	let svg = input.replace(/^﻿/, "").trim();
+	let svg = input.replace(/^\ufeff/, "").trim();
 	// A DOCTYPE with entities is refused, not stripped (src/lib/file-safety.ts).
 	const refused = svgRefusal(svg, "uploaded");
 	if (refused) return { error: refused };
@@ -35,11 +36,11 @@ export function prepareBimiSvg(input: string, title: string): { svg: string } | 
 		.trim();
 	const root = /^<svg\b([^>]*)>/i.exec(svg);
 	if (!root) return { error: "That isn't an SVG file. Export the logo as SVG." };
-	if (FORBIDDEN.test(svg))
+	if (FORBIDDEN.test(svg) || /(?:^|[\s/"'])on[a-z]+\s*=/i.test(svg))
 		return {
 			error: "The logo has scripts, embedded images, links, animation or CSS styles, which BIMI doesn't allow. Export it as plain shapes with fill and stroke attributes.",
 		};
-	if (/\b(?:xlink:)?href\s*=\s*["'](?!#)/i.test(svg))
+	if (/\b(?:xlink:)?href\s*=\s*(?:["']\s*(?!#)|[^"'\s>](?!#))/i.test(svg))
 		return { error: "The logo points to other files. BIMI logos must be self-contained." };
 	const attrs = root[1] ?? "";
 	const viewBox = /\bviewBox\s*=\s*["']([^"']+)["']/i.exec(attrs)?.[1];
@@ -63,9 +64,11 @@ export function prepareBimiSvg(input: string, title: string): { svg: string } | 
 	const name = title.replace(/[<>&"]/g, "").trim() || "Logo";
 	svg = svg.replace(
 		/^<svg\b[^>]*>/i,
-		`<svg ${kept.includes("xmlns=") ? kept : `xmlns="http://www.w3.org/2000/svg" ${kept}`.trim()} version="1.2" baseProfile="tiny-ps" viewBox="${box?.length === 4 ? box.join(" ") : `0 0 ${w} ${h}`}">`,
+		() =>
+			`<svg ${kept.includes("xmlns=") ? kept : `xmlns="http://www.w3.org/2000/svg" ${kept}`.trim()} version="1.2" baseProfile="tiny-ps" viewBox="${box?.length === 4 ? box.join(" ") : `0 0 ${w} ${h}`}">`,
 	);
-	if (!/<title\b/i.test(svg)) svg = svg.replace(/^(<svg\b[^>]*>)/i, `$1<title>${name}</title>`);
+	if (!/<title\b/i.test(svg))
+		svg = svg.replace(/^(<svg\b[^>]*>)/i, (_, open: string) => `${open}<title>${name}</title>`);
 	const bytes = new TextEncoder().encode(svg).length;
 	if (bytes > BIMI_MAX_BYTES)
 		return {
@@ -90,7 +93,7 @@ export async function findBimi(
 	name: string,
 	lookup: (name: string) => Promise<string[]>,
 ): Promise<Bimi> {
-	const domain = name.toLowerCase().replace(/\.$/, "");
+	const domain = name.toLowerCase().replace(/\.+$/, "");
 	const org = orgDomain(domain);
 	for (const at of org === domain ? [domain] : [domain, org]) {
 		const record = (await lookup(`default._bimi.${at}`)).find((t) =>

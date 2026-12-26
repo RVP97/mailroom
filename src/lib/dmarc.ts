@@ -19,7 +19,7 @@ const SUFFIXES = new Set([
 
 /** A domain's organizational domain: mail.acme.com → acme.com, mail.hotel.com.mx → hotel.com.mx. */
 export function orgDomain(name: string): string {
-	const labels = name.toLowerCase().replace(/\.$/, "").split(".");
+	const labels = name.toLowerCase().replace(/\.+$/, "").split(".");
 	return labels.slice(SUFFIXES.has(labels.slice(-2).join(".")) ? -3 : -2).join(".");
 }
 
@@ -27,7 +27,7 @@ export function orgDomain(name: string): string {
 export async function txtRecords(name: string): Promise<string[]> {
 	const r = await fetch(
 		`https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(name)}&type=TXT`,
-		{ headers: { accept: "application/dns-json" } },
+		{ headers: { accept: "application/dns-json" }, signal: AbortSignal.timeout(10_000) },
 	);
 	if (!r.ok) throw new Error(`DNS lookup failed (${r.status})`);
 	const body = (await r.json()) as { Answer?: { type: number; data: string }[] };
@@ -55,7 +55,7 @@ export async function findDmarc(
 	name: string,
 	lookup: (name: string) => Promise<string[]>,
 ): Promise<Dmarc> {
-	const domain = name.toLowerCase().replace(/\.$/, "");
+	const domain = name.toLowerCase().replace(/\.+$/, "");
 	const org = orgDomain(domain);
 	for (const at of org === domain ? [domain] : [domain, org]) {
 		const records = (await lookup(`_dmarc.${at}`)).filter((t) => /^v=DMARC1\b/i.test(t.trim()));

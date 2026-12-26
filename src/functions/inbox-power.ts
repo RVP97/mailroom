@@ -102,7 +102,12 @@ export const saveInboxViewFn = createServerFn({ method: "POST" })
 		}),
 	)
 	.handler(({ data, context }) =>
-		call(() => saveInboxView(context.organizationId, data, context.userId)),
+		call(() =>
+			saveInboxView(context.organizationId, data, context.userId, Date.now(), {
+				canManageAll: context.access.can("inbox:rules"),
+				canShare: context.access.can("inbox:reply") || context.access.can("inbox:rules"),
+			}),
+		),
 	);
 
 export const deleteInboxViewFn = createServerFn({ method: "POST" })

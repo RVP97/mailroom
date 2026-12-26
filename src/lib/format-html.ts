@@ -164,7 +164,7 @@ function css(source: string): string[] {
 	let depth = 0;
 	let line = "";
 	const push = (text: string, d: number) => {
-		if (text.trim()) out.push(`${"  ".repeat(d)}${text.trim()}`);
+		if (text.trim()) out.push(`${"  ".repeat(Math.min(d, 20))}${text.trim()}`);
 	};
 	for (const ch of source) {
 		if (ch === "{") {
@@ -285,4 +285,6 @@ export function formatHtml(html: string): HtmlLine[] {
 
 /** The formatted HTML as text (two spaces per level). */
 export const htmlText = (lines: HtmlLine[]) =>
-	lines.map((l) => `${"  ".repeat(l.depth)}${l.segs.map((s) => s[1]).join("")}`).join("\n");
+	lines
+		.map((l) => `${"  ".repeat(Math.min(l.depth, 50))}${l.segs.map((s) => s[1]).join("")}`)
+		.join("\n");

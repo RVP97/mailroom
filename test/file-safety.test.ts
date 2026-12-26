@@ -38,6 +38,17 @@ describe("SVG", () => {
 		});
 		expect(prepareBimiSvg(`${W3C}${SQUARE}`, "Globex")).toHaveProperty("svg");
 	});
+
+	it("takes a logo that points to its own gradients, quoted or not, and no outside url()", () => {
+		const fill = (value: string) =>
+			unsafeSvg(
+				`<svg xmlns="http://www.w3.org/2000/svg"><style>a{fill:${value}}</style></svg>`,
+			);
+		for (const own of ["url(#a)", 'url("#a")', "url('#a')", "url( #a )", 'url( " #a" )'])
+			expect(fill(own), own).toBeNull();
+		for (const out of ["url(https://x.test/a)", 'url( " https://x.test/a")', "url('//x.test')"])
+			expect(fill(out), out).not.toBeNull();
+	});
 });
 
 describe("XML", () => {

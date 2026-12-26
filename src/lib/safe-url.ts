@@ -18,6 +18,10 @@ function isPrivateIpv4Octets(a: number, b: number, c: number, d: number): boolea
 	return false;
 }
 
+function isPrivateIpv4FromPair(hi: number, lo: number): boolean {
+	return isPrivateIpv4Octets((hi >> 8) & 255, hi & 255, (lo >> 8) & 255, lo & 255);
+}
+
 /** Blocks private/loopback/link-local/CGNAT hosts from outbound webhooks, crawlers, link checks & attachments. */
 export function isPrivateWebhookHost(rawUrl: string): boolean {
 	try {
@@ -26,7 +30,7 @@ export function isPrivateWebhookHost(rawUrl: string): boolean {
 		const h = u.hostname
 			.toLowerCase()
 			.replace(/^\[|\]$/g, "")
-			.replace(/\.$/, "");
+			.replace(/\.+$/, "");
 		if (
 			!h ||
 			h === "localhost" ||
@@ -34,6 +38,7 @@ export function isPrivateWebhookHost(rawUrl: string): boolean {
 			h.endsWith(".local") ||
 			h.endsWith(".internal") ||
 			h === "metadata" ||
+			h === "metadata.goog" ||
 			h === "::" ||
 			h === "::1" ||
 			/^\d+$/.test(h) ||
@@ -47,9 +52,9 @@ export function isPrivateWebhookHost(rawUrl: string): boolean {
 			return isPrivateIpv4Octets(Number(v4[1]), Number(v4[2]), Number(v4[3]), Number(v4[4]));
 		}
 
-		// IPv6 checks (including IPv4-mapped ::ffff:a.b.c.d and URL-normalized ::ffff:xxxx:xxxx)
+		// IPv6 checks (including IPv4-mapped, IPv4-compatible, IPv4-translated, NAT64, 6to4, discard)
 		if (h.includes(":")) {
-			const mappedDotted = /^::ffff:(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(h);
+			const mappedDotted = /^::(?:ffff:)?(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(h);
 			if (mappedDotted) {
 				return isPrivateIpv4Octets(
 					Number(mappedDotted[1]),
@@ -58,15 +63,23 @@ export function isPrivateWebhookHost(rawUrl: string): boolean {
 					Number(mappedDotted[4]),
 				);
 			}
-			const mappedHex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(h);
+			// ::ffff:xxxx:xxxx (IPv4-mapped), ::xxxx:xxxx (IPv4-compatible), ::ffff:0:xxxx:xxxx (RFC 2765)
+			const mappedHex =
+				/^::(?:ffff:(?:0:)?)?([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(h) ??
+				// 64:ff9b::xxxx:xxxx (RFC 6052 NAT64 well-known prefix)
+				/^64:ff9b::([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(h) ??
+				// 2002:xxxx:xxxx:... (6to4 embedding IPv4)
+				/^2002:([0-9a-f]{1,4}):([0-9a-f]{1,4})(?::|$)/.exec(h);
 			if (mappedHex) {
 				const hi = Number.parseInt(mappedHex[1] ?? "0", 16);
 				const lo = Number.parseInt(mappedHex[2] ?? "0", 16);
-				return isPrivateIpv4Octets(hi >> 8, hi & 255, lo >> 8, lo & 255);
+				return isPrivateIpv4FromPair(hi, lo);
 			}
 			if (
 				/^(fc|fd|ff)/i.test(h) ||
 				/^fe[89ab][0-9a-f]/i.test(h) ||
+				/^100::/i.test(h) ||
+				/^64:ff9b:1:/i.test(h) ||
 				/^0*:0*:0*:0*:0*:0*:0*:[01]$/.test(h)
 			) {
 				return true;
@@ -75,5 +88,40 @@ export function isPrivateWebhookHost(rawUrl: string): boolean {
 		return false;
 	} catch {
 		return true;
+	}
+}
+
+/**
+ * Validates a post-login / callback relative redirect target so open-redirect payloads
+ * (`//evil.com`, `/\evil.com`, control characters, absolute URLs) always fall back safely.
+ */
+export function safeNextPath(raw: string | null | undefined, fallback = "/"): string {
+	if (!raw || typeof raw !== "string") return fallback;
+	if (!raw.startsWith("/") || raw.startsWith("//") || raw.includes("\\")) return fallback;
+	if (/[\x00-\x1f\x7f]/.test(raw)) return fallback;
+	try {
+		const u = new URL(raw, "https://mailroom.invalid");
+		if (u.origin !== "https://mailroom.invalid") return fallback;
+		const normalized = `${u.pathname}${u.search}${u.hash}`;
+		if (!normalized.startsWith("/") || normalized.startsWith("//")) return fallback;
+		return normalized;
+	} catch {
+		return fallback;
+	}
+}
+
+/** Allows only http(s) URLs or safe same-origin relative paths for clickable UI anchor tags. */
+export function safeHref(raw: string | null | undefined): string | undefined {
+	if (!raw || typeof raw !== "string") return undefined;
+	const trimmed = raw.trim();
+	if (!trimmed || /[\x00-\x1f\x7f]/.test(trimmed)) return undefined;
+	if (trimmed.startsWith("/")) {
+		return trimmed.startsWith("//") || trimmed.includes("\\") ? undefined : trimmed;
+	}
+	try {
+		const u = new URL(trimmed);
+		return u.protocol === "http:" || u.protocol === "https:" ? trimmed : undefined;
+	} catch {
+		return undefined;
 	}
 }
