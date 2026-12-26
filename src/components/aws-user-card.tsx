@@ -127,7 +127,7 @@ export function AwsUserCard({ region, working }: { region: string; working: bool
 						<a
 							href={launch}
 							target="_blank"
-							rel="noreferrer"
+							rel="noopener noreferrer"
 						>
 							Launch stack
 							<ArrowUpRight />
@@ -143,7 +143,7 @@ export function AwsUserCard({ region, working }: { region: string; working: bool
 						<a
 							href={uploadStackUrl(picked)}
 							target="_blank"
-							rel="noreferrer"
+							rel="noopener noreferrer"
 						>
 							Open CloudFormation
 							<ArrowUpRight />

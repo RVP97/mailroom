@@ -68,6 +68,13 @@ const lite = (i: typeof schema.inboxes.$inferSelect) => ({
 	brand_id: i.organization_id,
 });
 
+/** Splits a list into D1-safe batches (Checklist #18: <=90 params per inArray). */
+function chunkIds<T>(items: readonly T[], size = 90): T[][] {
+	const out: T[][] = [];
+	for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+	return out;
+}
+
 // ── Conversations ──────────────────────────────────────────────────────────
 
 const listFilter = z.object({
@@ -160,35 +167,37 @@ async function queueCounts(actor: Awaited<ReturnType<typeof personOf>>, inbox?: 
 	const at = new Date().toISOString();
 	const inboxId =
 		inbox && inbox !== "none" ? (await inboxFor(actor, inbox).catch(() => null))?.id : null;
-	const row = await db
-		.select({
-			open: sql<number>`sum(CASE WHEN ${c.status} = 'open' AND (${c.snoozed_until} IS NULL OR ${c.snoozed_until} <= ${at}) THEN 1 ELSE 0 END)`,
-			mine: sql<number>`sum(CASE WHEN ${c.status} = 'open' AND ${c.assignee} = ${actor.reader} AND (${c.claimed_until} IS NULL OR ${c.claimed_until} > ${at}) AND (${c.snoozed_until} IS NULL OR ${c.snoozed_until} <= ${at}) THEN 1 ELSE 0 END)`,
-			unassigned: sql<number>`sum(CASE WHEN ${c.status} = 'open' AND (${c.assignee} IS NULL OR ${c.claimed_until} <= ${at}) AND (${c.snoozed_until} IS NULL OR ${c.snoozed_until} <= ${at}) THEN 1 ELSE 0 END)`,
-			snoozed: sql<number>`sum(CASE WHEN ${c.snoozed_until} > ${at} THEN 1 ELSE 0 END)`,
-			overdue: sql<number>`sum(CASE WHEN ${c.status} = 'open' AND ${c.sla_breached} IS NOT NULL THEN 1 ELSE 0 END)`,
-			held: sql<number>`sum(CASE WHEN ${c.held_at} IS NOT NULL THEN 1 ELSE 0 END)`,
-		})
-		.from(c)
-		.where(
-			and(
-				inArray(c.organization_id, actor.brands.length ? actor.brands : [""]),
-				inbox === "none"
-					? isNull(c.inbox_id)
-					: inboxId
-						? eq(c.inbox_id, inboxId)
-						: undefined,
-			),
-		)
-		.get();
-	return {
-		open: Number(row?.open ?? 0),
-		mine: Number(row?.mine ?? 0),
-		unassigned: Number(row?.unassigned ?? 0),
-		snoozed: Number(row?.snoozed ?? 0),
-		overdue: Number(row?.overdue ?? 0),
-		held: Number(row?.held ?? 0),
-	};
+	const totals = { open: 0, mine: 0, unassigned: 0, snoozed: 0, overdue: 0, held: 0 };
+	for (const part of chunkIds(actor.brands)) {
+		const row = await db
+			.select({
+				open: sql<number>`sum(CASE WHEN ${c.status} = 'open' AND (${c.snoozed_until} IS NULL OR ${c.snoozed_until} <= ${at}) THEN 1 ELSE 0 END)`,
+				mine: sql<number>`sum(CASE WHEN ${c.status} = 'open' AND ${c.assignee} = ${actor.reader} AND (${c.claimed_until} IS NULL OR ${c.claimed_until} > ${at}) AND (${c.snoozed_until} IS NULL OR ${c.snoozed_until} <= ${at}) THEN 1 ELSE 0 END)`,
+				unassigned: sql<number>`sum(CASE WHEN ${c.status} = 'open' AND (${c.assignee} IS NULL OR ${c.claimed_until} <= ${at}) AND (${c.snoozed_until} IS NULL OR ${c.snoozed_until} <= ${at}) THEN 1 ELSE 0 END)`,
+				snoozed: sql<number>`sum(CASE WHEN ${c.snoozed_until} > ${at} THEN 1 ELSE 0 END)`,
+				overdue: sql<number>`sum(CASE WHEN ${c.status} = 'open' AND ${c.sla_breached} IS NOT NULL THEN 1 ELSE 0 END)`,
+				held: sql<number>`sum(CASE WHEN ${c.held_at} IS NOT NULL THEN 1 ELSE 0 END)`,
+			})
+			.from(c)
+			.where(
+				and(
+					inArray(c.organization_id, part),
+					inbox === "none"
+						? isNull(c.inbox_id)
+						: inboxId
+							? eq(c.inbox_id, inboxId)
+							: undefined,
+				),
+			)
+			.get();
+		totals.open += Number(row?.open ?? 0);
+		totals.mine += Number(row?.mine ?? 0);
+		totals.unassigned += Number(row?.unassigned ?? 0);
+		totals.snoozed += Number(row?.snoozed ?? 0);
+		totals.overdue += Number(row?.overdue ?? 0);
+		totals.held += Number(row?.held ?? 0);
+	}
+	return totals;
 }
 
 export const getConversationFn = createServerFn({ method: "GET" })
@@ -202,18 +211,26 @@ export const getConversationFn = createServerFn({ method: "GET" })
 			let id = data.id;
 			let exists = await conversationFor(actor, id).catch(() => null);
 			if (!exists) {
-				const m = await db
-					.select({ c: schema.receivedEmails.conversation_id })
-					.from(schema.receivedEmails)
-					.where(
-						and(
-							eq(schema.receivedEmails.id, id),
-							inArray(schema.receivedEmails.organization_id, actor.brands),
-						),
-					)
-					.get();
-				if (!m?.c) throw new Response("Conversation not found", { status: 404 });
-				id = m.c;
+				let foundConversationId: string | null = null;
+				for (const part of chunkIds(actor.brands)) {
+					const m = await db
+						.select({ c: schema.receivedEmails.conversation_id })
+						.from(schema.receivedEmails)
+						.where(
+							and(
+								eq(schema.receivedEmails.id, id),
+								inArray(schema.receivedEmails.organization_id, part),
+							),
+						)
+						.get();
+					if (m?.c) {
+						foundConversationId = m.c;
+						break;
+					}
+				}
+				if (!foundConversationId)
+					throw new Response("Conversation not found", { status: 404 });
+				id = foundConversationId;
 				exists = await conversationFor(actor, id);
 			}
 			const meta = exists.c;
@@ -249,7 +266,9 @@ export const getConversationFn = createServerFn({ method: "GET" })
 					? Promise.resolve({
 							from: null,
 							to: meta.contact_address ? [meta.contact_address] : [],
-							subject: meta.subject ?? "",
+							subject: actor.masked
+								? maskDigits(meta.subject ?? "")
+								: (meta.subject ?? ""),
 							fixed_from: false,
 						})
 					: composeDefaults(actor, id),
@@ -492,20 +511,24 @@ export const inboxSendersFn = createServerFn({ method: "GET" })
 		call(async () => {
 			const actor = await personOf(context);
 			const [domains, inboxes] = await Promise.all([
-				db
-					.select({
-						id: schema.domains.id,
-						name: schema.domains.name,
-						brand_id: schema.domains.organization_id,
-					})
-					.from(schema.domains)
-					.where(
-						and(
-							inArray(schema.domains.organization_id, actor.brands),
-							eq(schema.domains.status, "verified"),
-							eq(schema.domains.sending, true),
-						),
+				Promise.all(
+					chunkIds(actor.brands).map((part) =>
+						db
+							.select({
+								id: schema.domains.id,
+								name: schema.domains.name,
+								brand_id: schema.domains.organization_id,
+							})
+							.from(schema.domains)
+							.where(
+								and(
+									inArray(schema.domains.organization_id, part),
+									eq(schema.domains.status, "verified"),
+									eq(schema.domains.sending, true),
+								),
+							),
 					),
+				).then((parts) => parts.flat()),
 				listInboxes(actor),
 			]);
 			return {
@@ -569,55 +592,80 @@ export const listInboxesFn = createServerFn({ method: "GET" })
 				listInboxes(actor),
 				viewScope(context.organizationId),
 			]);
-			const ids = inboxes.map((i) => i.id);
-			const [creds, open, chats] = ids.length
+			const idParts = chunkIds(inboxes.map((i) => i.id));
+			const [creds, open, chats] = idParts.length
 				? await Promise.all([
-						db
-							.select({
-								inbox: schema.inboxCredentials.inbox_id,
-								revoked: schema.inboxCredentials.revoked_at,
-								used: schema.inboxCredentials.last_used_at,
-							})
-							.from(schema.inboxCredentials)
-							.where(inArray(schema.inboxCredentials.inbox_id, ids)),
-						db
-							.select({ inbox: schema.conversations.inbox_id })
-							.from(schema.conversations)
-							.where(
-								and(
-									inArray(schema.conversations.inbox_id, ids),
-									eq(schema.conversations.status, "open"),
-								),
+						Promise.all(
+							idParts.map((part) =>
+								db
+									.select({
+										inbox: schema.inboxCredentials.inbox_id,
+										revoked: schema.inboxCredentials.revoked_at,
+										used: schema.inboxCredentials.last_used_at,
+									})
+									.from(schema.inboxCredentials)
+									.where(inArray(schema.inboxCredentials.inbox_id, part)),
 							),
-						db
-							.select({
-								inbox: schema.chatWidgets.inbox_id,
-								enabled: schema.chatWidgets.enabled,
-								origins: schema.chatWidgets.origins,
-							})
-							.from(schema.chatWidgets)
-							.where(inArray(schema.chatWidgets.inbox_id, ids)),
+						).then((parts) => parts.flat()),
+						Promise.all(
+							idParts.map((part) =>
+								db
+									.select({ inbox: schema.conversations.inbox_id })
+									.from(schema.conversations)
+									.where(
+										and(
+											inArray(schema.conversations.inbox_id, part),
+											eq(schema.conversations.status, "open"),
+										),
+									),
+							),
+						).then((parts) => parts.flat()),
+						Promise.all(
+							idParts.map((part) =>
+								db
+									.select({
+										inbox: schema.chatWidgets.inbox_id,
+										enabled: schema.chatWidgets.enabled,
+										origins: schema.chatWidgets.origins,
+									})
+									.from(schema.chatWidgets)
+									.where(inArray(schema.chatWidgets.inbox_id, part)),
+							),
+						).then((parts) => parts.flat()),
 					])
 				: [[], [], []];
+			const brandParts = chunkIds(actor.brands);
 			// Where a new inbox can live: each brand's receiving domains.
-			const hosts = await db
-				.select({
-					id: schema.domains.id,
-					brand: schema.domains.organization_id,
-					host: schema.domains.receiving_host,
-					sending: schema.domains.sending,
-				})
-				.from(schema.domains)
-				.where(
-					and(
-						inArray(schema.domains.organization_id, actor.brands),
-						eq(schema.domains.receiving, true),
+			const hosts = (
+				await Promise.all(
+					brandParts.map((part) =>
+						db
+							.select({
+								id: schema.domains.id,
+								brand: schema.domains.organization_id,
+								host: schema.domains.receiving_host,
+								sending: schema.domains.sending,
+							})
+							.from(schema.domains)
+							.where(
+								and(
+									inArray(schema.domains.organization_id, part),
+									eq(schema.domains.receiving, true),
+								),
+							),
 					),
-				);
-			const slugs = await db
-				.select({ id: schema.organization.id, slug: schema.organization.slug })
-				.from(schema.organization)
-				.where(inArray(schema.organization.id, actor.brands));
+				)
+			).flat();
+			const slugs = (
+				await Promise.all(
+					brandParts.map((part) =>
+						db
+							.select({ id: schema.organization.id, slug: schema.organization.slug })
+							.from(schema.organization)
+							.where(inArray(schema.organization.id, part)),
+					),
+				)
+			).flat();
 			const { inboundDomain } = await import("@/server/env");
 			return {
 				brands,

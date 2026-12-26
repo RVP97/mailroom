@@ -42,9 +42,17 @@ const fromPct = (s: string) => Number(s.replace(",", ".")) / 100;
 function useLimits() {
 	const [data, setData] = useState<Loaded | null>(null);
 	useEffect(() => {
+		let alive = true;
 		sendingLimitsFn()
-			.then(setData)
-			.catch((error) => toast.error(errorMessage(error)));
+			.then((res) => {
+				if (alive) setData(res);
+			})
+			.catch(async (error) => {
+				if (alive) toast.error(await errorMessage(error));
+			});
+		return () => {
+			alive = false;
+		};
 	}, []);
 	return [data, setData] as const;
 }
@@ -87,6 +95,7 @@ export function SendingLimitsCard() {
 		</div>
 	);
 	const save = async () => {
+		if (busy) return;
 		setBusy(true);
 		try {
 			await saveSendingLimitsFn({
@@ -106,7 +115,7 @@ export function SendingLimitsCard() {
 			});
 			toast.success("Sending limits saved");
 		} catch (error) {
-			toast.error(errorMessage(error));
+			toast.error(await errorMessage(error));
 		} finally {
 			setBusy(false);
 		}
@@ -186,6 +195,7 @@ export function OrganizationLimitsCard() {
 	const { limits, actions, canEdit } = data;
 	const pct = (v: number) => `${toPct(v)}%`;
 	const change = async (key: "transactional" | "marketing", v: string) => {
+		if (busy) return;
 		setBusy(true);
 		try {
 			const next = await setOrganizationActionsFn({
@@ -194,7 +204,7 @@ export function OrganizationLimitsCard() {
 			setData({ ...data, actions: next });
 			toast.success("Saved");
 		} catch (error) {
-			toast.error(errorMessage(error));
+			toast.error(await errorMessage(error));
 		} finally {
 			setBusy(false);
 		}

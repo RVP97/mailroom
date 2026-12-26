@@ -5,6 +5,7 @@ import { type Access, parsePermissions } from "@/lib/permissions";
 import { AccessError } from "@/server/access";
 import { listActivity, logActivity } from "@/server/activity";
 import { db, schema } from "@/server/db";
+import { retrying } from "@/server/db/retry";
 import { can, orgMiddleware } from "@/server/middleware";
 import { approvalRequired, setApprovalRequired } from "@/server/reviews";
 import {
@@ -192,10 +193,12 @@ export const renameOrganizationFn = createServerFn({ method: "POST" })
 	.middleware([can("settings:manage")])
 	.validator(z.object({ name: z.string().trim().min(1).max(80) }))
 	.handler(async ({ data, context }) => {
-		await db
-			.update(schema.organization)
-			.set({ name: data.name })
-			.where(eq(schema.organization.id, context.organizationId));
+		await retrying(() =>
+			db
+				.update(schema.organization)
+				.set({ name: data.name })
+				.where(eq(schema.organization.id, context.organizationId)),
+		);
 		await logActivity({
 			organizationId: context.organizationId,
 			userId: context.userId,
@@ -232,10 +235,11 @@ export const activityFn = createServerFn({ method: "GET" })
 	.handler(({ data, context }) =>
 		call(async () => {
 			// The whole log is for those who may see it; one thing's history is for everyone.
-			if (!data.id && !context.access.can("activity:view"))
+			const subject = data.type && data.id ? { type: data.type, id: data.id } : undefined;
+			if (!subject && !context.access.can("activity:view"))
 				throw new Response("You can't see this organization's activity", { status: 403 });
 			return listActivity(context.organizationId, {
-				subject: data.type ? { type: data.type, id: data.id } : undefined,
+				subject,
 				before: data.before,
 				limit: 100,
 			});

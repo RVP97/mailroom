@@ -86,6 +86,9 @@ function ChartContainer({
   )
 }
 
+const SAFE_CSS_IDENT = /[^a-zA-Z0-9_-]/g
+const SAFE_CSS_VALUE = /[{}<>;"'\\\n\r]/
+
 const ChartStyle = ({ id, config }: { id: string; config: ChartConfig }) => {
   const colorConfig = Object.entries(config).filter(
     ([, config]) => config.theme ?? config.color
@@ -95,20 +98,26 @@ const ChartStyle = ({ id, config }: { id: string; config: ChartConfig }) => {
     return null
   }
 
+  const safeId = id.replace(SAFE_CSS_IDENT, "")
+  if (!safeId) return null
+
   return (
     <style
       dangerouslySetInnerHTML={{
         __html: Object.entries(THEMES)
           .map(
             ([theme, prefix]) => `
-${prefix} [data-chart=${id}] {
+${prefix} [data-chart=${safeId}] {
 ${colorConfig
   .map(([key, itemConfig]) => {
+    const safeKey = key.replace(SAFE_CSS_IDENT, "")
     const color =
       itemConfig.theme?.[theme as keyof typeof itemConfig.theme] ??
       itemConfig.color
-    return color ? `  --color-${key}: ${color};` : null
+    if (!safeKey || !color || SAFE_CSS_VALUE.test(color)) return null
+    return `  --color-${safeKey}: ${color};`
   })
+  .filter(Boolean)
   .join("\n")}
 }
 `

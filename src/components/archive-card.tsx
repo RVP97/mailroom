@@ -29,6 +29,14 @@ const size = (n: number) =>
 			? `${Math.ceil(n / 1024)} KB`
 			: `${(n / 1024 ** 2).toFixed(1)} MB`;
 
+const safeDownloadUrl = (url: string | null | undefined): string | undefined => {
+	if (!url) return undefined;
+	const trimmed = url.trim();
+	if (/^https?:\/\//i.test(trimmed) || (trimmed.startsWith("/") && !trimmed.startsWith("//")))
+		return trimmed;
+	return undefined;
+};
+
 /**
  * The organization's long-term archive (src/server/archive.ts): a switch (off by default) and the
  * newest files, each a download.
@@ -38,21 +46,30 @@ export function ArchiveCard({ canManage }: { canManage: boolean }) {
 	const [failed, setFailed] = useState(false);
 	const [busy, setBusy] = useState(false);
 	const toggle = async (on: boolean) => {
+		if (busy) return;
 		setBusy(true);
 		try {
 			await setArchiveFn({ data: { on } });
 			setData((d) => (d ? { ...d, on } : d));
 			toast.success(on ? "Archive on" : "Archive off");
 		} catch (error) {
-			toast.error(errorMessage(error));
+			toast.error(await errorMessage(error));
 		} finally {
 			setBusy(false);
 		}
 	};
 	useEffect(() => {
+		let alive = true;
 		listArchiveFn()
-			.then(setData)
-			.catch(() => setFailed(true));
+			.then((res) => {
+				if (alive) setData(res);
+			})
+			.catch(() => {
+				if (alive) setFailed(true);
+			});
+		return () => {
+			alive = false;
+		};
 	}, []);
 	const multi = new Set(data?.files.map((f) => f.brand_id)).size > 1;
 	return (
@@ -79,32 +96,37 @@ export function ArchiveCard({ canManage }: { canManage: boolean }) {
 				<CardContent>
 					{data.files.length ? (
 						<ul className="divide-y rounded-md border text-sm">
-							{data.files.map((f) => (
-								<li
-									key={f.key}
-									className="flex items-center gap-3 px-3 py-2"
-								>
-									<Archive className="size-4 shrink-0 text-muted-foreground" />
-									<div className="min-w-0 flex-1">
-										<div className="truncate">
-											{f.day} · {KIND[f.kind]}
-											{multi ? ` · ${f.brand}` : ""}
-										</div>
-										<div className="text-muted-foreground text-xs">
-											{f.count ? `${f.count.toLocaleString()} · ` : ""}
-											{size(f.size)}
-										</div>
-									</div>
-									<a
-										href={f.url}
-										className="inline-flex items-center gap-1 text-primary text-xs hover:underline"
-										download
+							{data.files.map((f) => {
+								const href = safeDownloadUrl(f.url);
+								return (
+									<li
+										key={f.key}
+										className="flex items-center gap-3 px-3 py-2"
 									>
-										<Download className="size-3.5" />
-										Download
-									</a>
-								</li>
-							))}
+										<Archive className="size-4 shrink-0 text-muted-foreground" />
+										<div className="min-w-0 flex-1">
+											<div className="truncate">
+												{f.day} · {KIND[f.kind]}
+												{multi ? ` · ${f.brand}` : ""}
+											</div>
+											<div className="text-muted-foreground text-xs">
+												{f.count ? `${f.count.toLocaleString()} · ` : ""}
+												{size(f.size)}
+											</div>
+										</div>
+										{href && (
+											<a
+												href={href}
+												className="inline-flex items-center gap-1 text-primary text-xs hover:underline"
+												download
+											>
+												<Download className="size-3.5" />
+												Download
+											</a>
+										)}
+									</li>
+								);
+							})}
 						</ul>
 					) : (
 						<p className="text-muted-foreground text-sm">

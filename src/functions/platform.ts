@@ -47,7 +47,7 @@ export const saveBrandTransportFn = createServerFn({ method: "POST" })
 	);
 
 export const importContactsBundleFn = createServerFn({ method: "POST" })
-	.middleware([can("contacts:edit")])
+	.middleware([can("contacts:import")])
 	.validator(
 		z.object({
 			brand: z.string().optional(),

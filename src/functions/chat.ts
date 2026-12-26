@@ -217,7 +217,13 @@ export const sendChatFileFn = createServerFn({ method: "POST" })
 				throw new Response("Files go in website chats only", { status: 422 });
 			const m = /^data:([^;,]+)(?:;[^,]*)?;base64,(.*)$/s.exec(data.data);
 			if (!m) throw new Response("file: not a data URL", { status: 422 });
-			const bytes = Uint8Array.from(atob(m[2] ?? ""), (ch) => ch.charCodeAt(0));
+			let decoded: string;
+			try {
+				decoded = atob(m[2] ?? "");
+			} catch {
+				throw new Response("file: invalid base64 data", { status: 422 });
+			}
+			const bytes = Uint8Array.from(decoded, (ch) => ch.charCodeAt(0));
 			const a = await chat.storeChatFile(x, {
 				filename: data.filename,
 				content_type: m[1] ?? "",

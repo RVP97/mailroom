@@ -132,28 +132,31 @@ export function useSetupRun(after: () => Promise<void>, email: string) {
 	const [busy, setBusy] = useState<SetupKey | null>(null);
 	const [errors, setErrors] = useState<Partial<Record<SetupKey, string>>>({});
 	const run = async (key: SetupKey, action: SetupAction) => {
-		if (action.kind !== "run" && action.kind !== "test") return;
+		if (busy || (action.kind !== "run" && action.kind !== "test")) return;
 		setBusy(key);
 		setErrors((e) => ({ ...e, [key]: undefined }));
 		try {
-			if (action.kind === "test")
-				await sendEmailFn({
-					data: {
-						from: action.from,
-						to: email,
-						subject: "Mailroom works",
-						text: `This is the first email from ${action.from.split("@")[1]}, sent from Mailroom's setup checklist. If you can read it, you're set up.`,
-					},
-				});
-			else if (action.run === "events") await setUpAccountFn({ data: {} });
-			else await setUpSendingFn({ data: {} });
-		} catch (error) {
-			const message = await errorMessage(error);
-			setErrors((e) => ({ ...e, [key]: message }));
+			try {
+				if (action.kind === "test")
+					await sendEmailFn({
+						data: {
+							from: action.from,
+							to: email,
+							subject: "Mailroom works",
+							text: `This is the first email from ${action.from.split("@")[1]}, sent from Mailroom's setup checklist. If you can read it, you're set up.`,
+						},
+					});
+				else if (action.run === "events") await setUpAccountFn({ data: {} });
+				else await setUpSendingFn({ data: {} });
+			} catch (error) {
+				const message = await errorMessage(error);
+				setErrors((e) => ({ ...e, [key]: message }));
+			}
+			// Done or refused, the list says where things are now.
+			await after().catch(async (error) => toast.error(await errorMessage(error)));
+		} finally {
+			setBusy(null);
 		}
-		// Done or refused, the list says where things are now.
-		await after().catch(async (error) => toast.error(await errorMessage(error)));
-		setBusy(null);
 	};
 	return { busy, errors, run };
 }
@@ -322,22 +325,29 @@ function ActionButton({
 				</Link>
 			</Button>
 		);
-	if (action.kind === "url")
+	if (action.kind === "url") {
+		const safeUrl =
+			/^https?:\/\//i.test(action.url.trim()) ||
+			(action.url.trim().startsWith("/") && !action.url.trim().startsWith("//"))
+				? action.url.trim()
+				: undefined;
+		if (!safeUrl) return null;
 		return (
 			<Button
 				asChild
 				{...look}
 			>
 				<a
-					href={action.url}
+					href={safeUrl}
 					target="_blank"
-					rel="noreferrer"
+					rel="noopener noreferrer"
 				>
 					{action.label}
 					<ArrowUpRight />
 				</a>
 			</Button>
 		);
+	}
 	return (
 		<Button
 			type="button"

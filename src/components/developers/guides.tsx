@@ -23,9 +23,9 @@ const Api = ({ group, op, children }: { group: string; op?: string; children: Re
 
 const Out = ({ href, children }: { href: string; children: ReactNode }) => (
 	<a
-		href={href}
+		href={/^https?:\/\//i.test(href.trim()) ? href.trim() : undefined}
 		target="_blank"
-		rel="noreferrer"
+		rel="noopener noreferrer"
 		className={LINK}
 	>
 		{children}

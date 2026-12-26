@@ -12,7 +12,7 @@ import {
 	Workflow,
 	Zap,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -276,6 +276,17 @@ export function ContactTimeline({
 	const [older, setOlder] = useState<TimelineItem[]>([]);
 	const [next, setNext] = useState(page.next);
 	const [busy, setBusy] = useState(false);
+	const pageSeq = useRef(0);
+	const prevScope = useRef<{ page: typeof page; brand: string }>({ page, brand });
+
+	useEffect(() => {
+		if (prevScope.current.page === page && prevScope.current.brand === brand) return;
+		prevScope.current = { page, brand };
+		pageSeq.current += 1;
+		setOlder([]);
+		setNext(page.next);
+	}, [page, brand]);
+
 	const seen = new Set<string>();
 	const items = [...page.data, ...older].filter((x) => {
 		const k = keyOf(x);
@@ -303,15 +314,20 @@ export function ContactTimeline({
 					className="self-start"
 					disabled={busy}
 					onClick={async () => {
+						if (busy) return;
+						const seq = pageSeq.current;
 						setBusy(true);
 						try {
 							const p = await more(next);
-							setOlder((o) => [...o, ...p.data]);
-							setNext(p.next);
+							if (pageSeq.current === seq) {
+								setOlder((o) => [...o, ...p.data]);
+								setNext(p.next);
+							}
 						} catch (error) {
-							toast.error(await errorMessage(error));
+							if (pageSeq.current === seq) toast.error(await errorMessage(error));
+						} finally {
+							setBusy(false);
 						}
-						setBusy(false);
 					}}
 				>
 					{busy && <Spinner />}

@@ -119,12 +119,13 @@ export function CommentsSheet({
 	const me = useMe();
 	const [body, setBody] = useState("");
 	const [busy, setBusy] = useState(false);
+	const [actionBusy, setActionBusy] = useState<string | null>(null);
 	const [showResolved, setShowResolved] = useState(false);
 	const rows = comments.rows ?? [];
 	const resolved = rows.filter((c) => c.resolved_at).length;
 	const shown = rows.filter((c) => showResolved || !c.resolved_at);
 	const post = async () => {
-		if (!body.trim()) return;
+		if (busy || !body.trim()) return;
 		setBusy(true);
 		try {
 			await addCommentFn({ data: { ...subject, body, block: block?.id ?? null } });
@@ -211,16 +212,23 @@ export function CommentsSheet({
 													<Button
 														variant="ghost"
 														size="xs"
+														disabled={actionBusy !== null}
 														onClick={async () => {
-															await resolveCommentFn({
-																data: {
-																	id: c.id,
-																	resolved: !c.resolved_at,
-																},
-															}).catch(async (e) =>
-																toast.error(await errorMessage(e)),
-															);
-															await comments.load();
+															if (actionBusy !== null) return;
+															setActionBusy(`r:${c.id}`);
+															try {
+																await resolveCommentFn({
+																	data: {
+																		id: c.id,
+																		resolved: !c.resolved_at,
+																	},
+																});
+																await comments.load();
+															} catch (e) {
+																toast.error(await errorMessage(e));
+															} finally {
+																setActionBusy(null);
+															}
 														}}
 													>
 														{c.resolved_at ? <Undo2 /> : <Check />}
@@ -231,15 +239,22 @@ export function CommentsSheet({
 															variant="ghost"
 															size="xs"
 															aria-label="Delete comment"
+															disabled={actionBusy !== null}
 															onClick={async () => {
-																await deleteCommentFn({
-																	data: { id: c.id },
-																}).catch(async (e) =>
+																if (actionBusy !== null) return;
+																setActionBusy(`d:${c.id}`);
+																try {
+																	await deleteCommentFn({
+																		data: { id: c.id },
+																	});
+																	await comments.load();
+																} catch (e) {
 																	toast.error(
 																		await errorMessage(e),
-																	),
-																);
-																await comments.load();
+																	);
+																} finally {
+																	setActionBusy(null);
+																}
 															}}
 														>
 															<Trash2 />

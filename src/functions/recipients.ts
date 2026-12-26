@@ -84,17 +84,19 @@ export const accessLogFn = createServerFn({ method: "GET" })
 	.handler(async ({ context }) => {
 		const rows = await listAccessLog(context.organizationId, 200);
 		const ids = [...new Set(rows.map((r) => r.user_id).filter(Boolean))] as string[];
-		const people = ids.length
-			? await db
-					.select({
-						id: schema.user.id,
-						name: schema.user.name,
-						email: schema.user.email,
-					})
-					.from(schema.user)
-					.where(inArray(schema.user.id, ids.slice(0, 90)))
-			: [];
-		const byId = new Map(people.map((p) => [p.id, p]));
+		const byId = new Map<string, { id: string; name: string; email: string }>();
+		for (let i = 0; i < ids.length; i += 90) {
+			const part = ids.slice(i, i + 90);
+			const people = await db
+				.select({
+					id: schema.user.id,
+					name: schema.user.name,
+					email: schema.user.email,
+				})
+				.from(schema.user)
+				.where(inArray(schema.user.id, part));
+			for (const p of people) byId.set(p.id, p);
+		}
 		return rows.map((r) => ({
 			...r,
 			who: (r.user_id && byId.get(r.user_id)?.name) || r.actor || "Someone",

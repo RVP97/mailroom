@@ -300,16 +300,20 @@ export function MembersCard({ team }: { team: Team }) {
 						className="flex w-full flex-col gap-2 sm:flex-row"
 						onSubmit={async (e) => {
 							e.preventDefault();
+							if (busy) return;
 							setBusy(true);
-							const ok = await attempt(
-								() =>
-									inviteFn({ data: { email: email.trim(), role } }).then(() =>
-										reload(router),
-									),
-								`Invitation sent to ${email.trim()}`,
-							);
-							setBusy(false);
-							if (ok) setEmail("");
+							try {
+								const ok = await attempt(
+									() =>
+										inviteFn({ data: { email: email.trim(), role } }).then(() =>
+											reload(router),
+										),
+									`Invitation sent to ${email.trim()}`,
+								);
+								if (ok) setEmail("");
+							} finally {
+								setBusy(false);
+							}
 						}}
 					>
 						<Input
@@ -528,21 +532,25 @@ function MemberAccessDialog({
 					<Button
 						disabled={busy}
 						onClick={async () => {
+							if (busy) return;
 							setBusy(true);
-							const ok = await attempt(
-								() =>
-									changeMemberFn({
-										data: {
-											member: member.id,
-											role,
-											add: [...add].filter((p) => !fromRole.has(p)),
-											remove: [...remove].filter((p) => fromRole.has(p)),
-										},
-									}).then(() => reload(router)),
-								"Access saved",
-							);
-							setBusy(false);
-							if (ok) onClose();
+							try {
+								const ok = await attempt(
+									() =>
+										changeMemberFn({
+											data: {
+												member: member.id,
+												role,
+												add: [...add].filter((p) => !fromRole.has(p)),
+												remove: [...remove].filter((p) => fromRole.has(p)),
+											},
+										}).then(() => reload(router)),
+									"Access saved",
+								);
+								if (ok) onClose();
+							} finally {
+								setBusy(false);
+							}
 						}}
 					>
 						{busy && <Spinner />}
@@ -727,10 +735,14 @@ function RoleDialog({
 	};
 	const canAll = mine.owner || (mine.access?.all ?? false);
 	const done = async (fn: () => Promise<unknown>, msg: string) => {
+		if (busy) return;
 		setBusy(true);
-		const ok = await attempt(() => fn().then(() => reload(router)), msg);
-		setBusy(false);
-		if (ok) onClose();
+		try {
+			const ok = await attempt(() => fn().then(() => reload(router)), msg);
+			if (ok) onClose();
+		} finally {
+			setBusy(false);
+		}
 	};
 	return (
 		<Sheet
@@ -903,12 +915,19 @@ export function ApprovalCard({ team }: { team: Team }) {
 						disabled={busy || !mine.has("settings:manage")}
 						aria-label="Every broadcast needs approval"
 						onCheckedChange={async (on) => {
+							if (busy) return;
 							setBusy(true);
-							await attempt(
-								() => setApprovalFn({ data: { on } }).then(() => reload(router)),
-								on ? "Broadcasts now need approval" : "Approval no longer required",
-							);
-							setBusy(false);
+							try {
+								await attempt(
+									() =>
+										setApprovalFn({ data: { on } }).then(() => reload(router)),
+									on
+										? "Broadcasts now need approval"
+										: "Approval no longer required",
+								);
+							} finally {
+								setBusy(false);
+							}
 						}}
 					/>
 				</CardAction>

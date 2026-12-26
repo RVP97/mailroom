@@ -151,10 +151,18 @@ export const getBroadcastFn = createServerFn({ method: "GET" })
 							const r = await m.broadcastReplies(x.id);
 							return {
 								count: r.count,
-								latest: r.latest.map((l) => ({
-									...l,
-									from: context.masked ? maskDigits(l.from) : l.from,
-								})),
+								latest: r.latest.map((l) =>
+									context.masked
+										? {
+												...l,
+												from: maskDigits(l.from),
+												subject: maskDigits(l.subject),
+												snippet: l.snippet
+													? maskDigits(l.snippet)
+													: l.snippet,
+											}
+										: l,
+								),
 							};
 						})
 					: { count: 0, latest: [] },
@@ -381,7 +389,11 @@ export const sendBroadcastFn = createServerFn({ method: "POST" })
 				detail: row.scheduled_at ? { at: row.scheduled_at } : undefined,
 			});
 			// Now: the first contacts are queued before the page comes back.
-			if (!data.at && !data.local_time) await runBroadcasts(Date.now(), row.id);
+			// Best effort (Checklist #6): the send is already saved and the cron picks it up.
+			if (!data.at && !data.local_time)
+				await runBroadcasts(Date.now(), row.id).catch((error) => {
+					console.error("broadcasts: initial run failed after send", error);
+				});
 			return { status: row.status };
 		}),
 	);
@@ -476,7 +488,7 @@ export const sendBroadcastTestFn = createServerFn({ method: "POST" })
 
 /** The pre-send checklist's link check: each web link in the saved draft, opened. */
 export const checkLinksFn = createServerFn({ method: "POST" })
-	.middleware([orgMiddleware])
+	.middleware([can("broadcasts:edit")])
 	.validator(z.object({ id: z.string() }))
 	.handler(({ data, context }) =>
 		call(async () => {

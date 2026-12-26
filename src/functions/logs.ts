@@ -61,7 +61,12 @@ export const getLogFn = createServerFn({ method: "GET" })
 							permission: schema.apiKeys.permission,
 						})
 						.from(schema.apiKeys)
-						.where(eq(schema.apiKeys.id, log.api_key_id))
+						.where(
+							and(
+								eq(schema.apiKeys.id, log.api_key_id),
+								eq(schema.apiKeys.organization_id, context.organizationId),
+							),
+						)
 						.get()
 				: undefined,
 			log.email_id

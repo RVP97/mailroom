@@ -78,7 +78,7 @@ function SourceName({ s }: { s: Source }) {
 			<a
 				href={s.url}
 				target="_blank"
-				rel="noreferrer"
+				rel="noopener noreferrer"
 				className={className}
 			>
 				{s.title}

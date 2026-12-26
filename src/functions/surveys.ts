@@ -1,6 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { and, eq, gte, inArray, isNotNull, sql } from "drizzle-orm";
 import { z } from "zod";
+import { maskDigits } from "@/lib/roles";
 import { brandIn, viewScope } from "@/server/brands";
 import { db, schema } from "@/server/db";
 import { can, orgMiddleware } from "@/server/middleware";
@@ -133,7 +134,13 @@ export const surveyPageFn = createServerFn({ method: "GET" })
 				survey: surveyView(s),
 				brand: brands.find((b) => b.id === s.organization_id) ?? null,
 				results,
-				responses,
+				responses: context.masked
+					? responses.map((r) => ({
+							...r,
+							email: r.email ? maskDigits(r.email) : r.email,
+							comment: r.comment ? maskDigits(r.comment) : r.comment,
+						}))
+					: responses,
 			};
 		}),
 	);
