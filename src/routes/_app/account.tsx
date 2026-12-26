@@ -106,7 +106,7 @@ export const Route = createFileRoute("/_app/account")({
 					aaguid: null,
 				})),
 				accounts: [],
-				google: true,
+				google: rememberedRows("google", 1) > 0,
 				// What was set last time, so the cards keep their shape while loading.
 				security: {
 					hasPassword: rememberedRows("password", 0) > 0,
@@ -126,7 +126,8 @@ const withoutKey = (keys: Passkey[], id: string) => keys.filter((k) => k.id !== 
 
 function Account() {
 	const me = useMe();
-	const { security, combineDigests } = usePage(Route).data;
+	const { security, combineDigests, google, accounts } = usePage(Route).data;
+	useRememberRows("google", google || accounts.length ? 1 : 0);
 	useRememberRows("password", security.hasPassword ? 1 : 0);
 	useRememberRows("two-factor", security.twoFactor ? 1 : 0);
 	useRememberRows("combine-digests", combineDigests ? 1 : 0);
