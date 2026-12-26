@@ -36,3 +36,9 @@ jobs:
       # Builds first (prepack). Provenance comes with trusted publishing.
       - run: npm publish --access public
         working-directory: sdk
+      # npm says "404 Not Found" when it doesn't accept this workflow's identity: the reason is only
+      # in its log. Usual fix, once, signed in to npm:
+      #   npm trust github mailroom-email --file sdk-release.yml --repo RVP97/mailroom
+      - name: Why npm refused
+        if: failure()
+        run: grep -hi "oidc" ~/.npm/_logs/*.log || true
