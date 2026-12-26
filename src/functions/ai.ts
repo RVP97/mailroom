@@ -132,7 +132,9 @@ export const aiEmailAssistFn = createServerFn({ method: "POST" })
 	)
 	.handler(({ data, context }) =>
 		call(async () => {
-			if (!context.access.can("broadcasts:edit") && !context.access.can("templates:edit"))
+			// The builder also writes help center articles.
+			const editors = ["broadcasts:edit", "templates:edit", "help:edit"] as const;
+			if (!editors.some((p) => context.access.can(p)))
 				throw new Response("You don't have permission for this in this organization", {
 					status: 403,
 				});
