@@ -72,6 +72,8 @@ It throws a `WebhookVerificationError` when the signature doesn't match or the d
 
 Every error the API answers is a `MailroomError` with its `status`, `code` (`validation_error`, `not_found`, `rate_limit_exceeded`…) and `message`. After a 429, `retryAfter` says how many seconds to wait.
 
+Requests wait as long as the server takes. `new Mailroom({ url, apiKey, timeoutMs: 10_000 })` gives up after that many milliseconds, and `call` also takes a `signal`. A send that timed out may still have gone out: retry it with the same `idempotencyKey`.
+
 ## Everything else
 
 The common operations have methods. The rest are one typed call away, by the name the API reference gives them:
@@ -104,9 +106,6 @@ export function Layout({ user }: { user?: { email: string; name: string } }) {
 
 ## Publishing (maintainers)
 
-`package.json` is ready but private, under a placeholder name.
-
-1. Pick a name that's free on npm, set it as `name`, and delete `"private": true`.
-2. From the repository's root, `bun install`, then `bun run api:generate`.
-3. In `sdk/`, `npm pack --dry-run` builds it and lists what would be published.
-4. `npm login`, then `npm publish --access public`.
+1. Raise `version` in `sdk/package.json` and push it to `main`.
+2. `git tag sdk-v<version> && git push origin sdk-v<version>`: the "SDK release" workflow checks it
+   and publishes it to npm.
