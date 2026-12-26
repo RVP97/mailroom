@@ -49,11 +49,11 @@ describe("R5-M1 server functions security, permissions, masking & D1 reliability
 		expect(viewer.can("activity:view")).toBe(false);
 
 		const block = teamFnSrc.slice(teamFnSrc.indexOf("export const activityFn"));
-		// Both type and id must be required to construct subject and bypass activity:view.
+		// Only one thing's history (type and id) skips activity:view; a type alone doesn't.
 		expect(block).toContain(
-			"const subject = data.type && data.id ? { type: data.type, id: data.id } : undefined;",
+			"const subject = data.type ? { type: data.type, id: data.id } : undefined;",
 		);
-		expect(block).toContain('if (!subject && !context.access.can("activity:view"))');
+		expect(block).toContain('if (!subject?.id && !context.access.can("activity:view"))');
 		expect(block).not.toContain('if (!data.id && !context.access.can("activity:view"))');
 	});
 

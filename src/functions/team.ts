@@ -235,8 +235,8 @@ export const activityFn = createServerFn({ method: "GET" })
 	.handler(({ data, context }) =>
 		call(async () => {
 			// The whole log is for those who may see it; one thing's history is for everyone.
-			const subject = data.type && data.id ? { type: data.type, id: data.id } : undefined;
-			if (!subject && !context.access.can("activity:view"))
+			const subject = data.type ? { type: data.type, id: data.id } : undefined;
+			if (!subject?.id && !context.access.can("activity:view"))
 				throw new Response("You can't see this organization's activity", { status: 403 });
 			return listActivity(context.organizationId, {
 				subject,
