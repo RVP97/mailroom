@@ -1,5 +1,5 @@
 import { Layers, Plus, Trash2 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
@@ -46,15 +46,28 @@ export function MacrosPopover({
 	const [open, setOpen] = useState(false);
 	const [macros, setMacros] = useState<Macro[] | null>(null);
 	const [running, setRunning] = useState<string | null>(null);
+	const [deleting, setDeleting] = useState<string | null>(null);
 	const [creating, setCreating] = useState(false);
+	const loadSeq = useRef(0);
+	const prevScope = useRef(`${brandId}:${inboxId ?? ""}`);
+
+	useEffect(() => {
+		const key = `${brandId}:${inboxId ?? ""}`;
+		if (prevScope.current === key) return;
+		prevScope.current = key;
+		loadSeq.current += 1;
+		setMacros(null);
+	}, [brandId, inboxId]);
 
 	const load = useCallback(async () => {
+		const seq = ++loadSeq.current;
 		try {
-			setMacros(
-				await listMacrosFn({ data: { brand: brandId, inbox: inboxId ?? undefined } }),
-			);
+			const res = await listMacrosFn({
+				data: { brand: brandId, inbox: inboxId ?? undefined },
+			});
+			if (loadSeq.current === seq) setMacros(res);
 		} catch {
-			setMacros([]);
+			if (loadSeq.current === seq) setMacros([]);
 		}
 	}, [brandId, inboxId]);
 
@@ -63,6 +76,7 @@ export function MacrosPopover({
 	}, [open, macros, load]);
 
 	const run = async (m: Macro) => {
+		if (running !== null || deleting !== null) return;
 		setRunning(m.id);
 		try {
 			const res = await applyMacroFn({
@@ -152,7 +166,7 @@ export function MacrosPopover({
 									>
 										<button
 											type="button"
-											disabled={running !== null}
+											disabled={running !== null || deleting !== null}
 											onClick={() => void run(m)}
 											className="flex min-w-0 flex-1 flex-col px-2 py-1.5 text-left"
 										>
@@ -175,8 +189,11 @@ export function MacrosPopover({
 											<button
 												type="button"
 												aria-label={`Delete ${m.name}`}
-												className="mr-1 shrink-0 rounded p-1 text-muted-foreground opacity-70 hover:text-destructive focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100 pointer-coarse:opacity-70"
+												disabled={deleting !== null || running !== null}
+												className="mr-1 shrink-0 rounded p-1 text-muted-foreground opacity-70 hover:text-destructive focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100 pointer-coarse:opacity-70 disabled:opacity-40"
 												onClick={async () => {
+													if (deleting !== null) return;
+													setDeleting(m.id);
 													try {
 														await deleteMacroFn({
 															data: { id: m.id },
@@ -185,10 +202,16 @@ export function MacrosPopover({
 														await load();
 													} catch (error) {
 														toast.error(await errorMessage(error));
+													} finally {
+														setDeleting(null);
 													}
 												}}
 											>
-												<Trash2 className="size-3" />
+												{deleting === m.id ? (
+													<Spinner className="size-3" />
+												) : (
+													<Trash2 className="size-3" />
+												)}
 											</button>
 										)}
 									</div>

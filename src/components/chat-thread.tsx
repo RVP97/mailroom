@@ -533,8 +533,12 @@ export function ChatThread({
 		});
 	};
 
+	const retryingLines = useRef<Set<string>>(new Set());
+
 	/** Sends again what WhatsApp or Telegram didn't deliver. */
 	const resend = async (line: ChatLine) => {
+		if (retryingLines.current.has(line.id)) return;
+		retryingLines.current.add(line.id);
 		const put = (l: ChatLine) => setLines((now) => now.map((x) => (x.id === l.id ? l : x)));
 		put({ ...line, delivery: { state: "sending", error: null, at: null } });
 		try {
@@ -543,6 +547,8 @@ export function ChatThread({
 		} catch (error) {
 			put(line);
 			toast.error(await errorMessage(error));
+		} finally {
+			retryingLines.current.delete(line.id);
 		}
 	};
 
@@ -787,21 +793,30 @@ function Avatar({ author }: { author: ChatLine["author"] }) {
 	);
 }
 
+const safeAssetUrl = (url: string | null | undefined): string | undefined => {
+	if (!url) return undefined;
+	const trimmed = url.trim();
+	if (/^https?:\/\//i.test(trimmed) || (trimmed.startsWith("/") && !trimmed.startsWith("//")))
+		return trimmed;
+	return undefined;
+};
+
 function Files({ files, mine }: { files: ChatLine["files"]; mine: boolean }) {
 	if (!files.length) return null;
 	return (
 		<div className={cn("flex flex-wrap gap-2", mine ? "justify-end" : "justify-start")}>
-			{files.map((f) =>
-				f.image && f.url ? (
+			{files.map((f) => {
+				const href = safeAssetUrl(f.url);
+				return f.image && href ? (
 					<a
 						key={f.id}
-						href={f.url}
+						href={href}
 						target="_blank"
-						rel="noreferrer"
+						rel="noopener noreferrer"
 						className="block overflow-hidden rounded-xl border border-border/70"
 					>
 						<img
-							src={f.url}
+							src={href}
 							alt={f.filename}
 							className="max-h-60 max-w-[min(260px,100%)] object-cover"
 							loading="lazy"
@@ -810,9 +825,9 @@ function Files({ files, mine }: { files: ChatLine["files"]; mine: boolean }) {
 				) : (
 					<a
 						key={f.id}
-						href={f.url ?? undefined}
+						href={href}
 						target="_blank"
-						rel="noreferrer"
+						rel="noopener noreferrer"
 						className="flex max-w-[min(260px,100%)] items-center gap-2 rounded-xl border border-border/70 bg-background px-3 py-2 text-sm hover:bg-muted/60"
 					>
 						<FileText className="size-4 shrink-0 text-muted-foreground" />
@@ -821,8 +836,8 @@ function Files({ files, mine }: { files: ChatLine["files"]; mine: boolean }) {
 							{Math.max(1, Math.round(f.size / 1024))} KB
 						</span>
 					</a>
-				),
-			)}
+				);
+			})}
 		</div>
 	);
 }

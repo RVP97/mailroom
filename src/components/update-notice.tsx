@@ -54,15 +54,18 @@ export function GitHubMark({ className }: { className?: string }) {
 	);
 }
 
+const safeExternalUrl = (url: string | null | undefined, fallback = REPO_URL): string =>
+	url && /^https?:\/\//i.test(url.trim()) ? url.trim() : fallback;
+
 /** The sidebar's quiet link to Mailroom on GitHub, with the running version. */
 export function RepoLink({ me }: { me: Me }) {
 	const status = useVersionStatus(me.isAdmin);
 	const update = status?.updateAvailable ? status.latest : null;
 	return (
 		<a
-			href={update ? update.url : REPO_URL}
+			href={safeExternalUrl(update ? update.url : REPO_URL)}
 			target="_blank"
-			rel="noreferrer"
+			rel="noopener noreferrer"
 			title={
 				update ? `Mailroom ${update.version} is out: see what's new` : "Mailroom on GitHub"
 			}
@@ -149,9 +152,9 @@ export function UpdateNotice({ me }: { me: Me }) {
 					size="sm"
 				>
 					<a
-						href={latest.url}
+						href={safeExternalUrl(latest.url)}
 						target="_blank"
-						rel="noreferrer"
+						rel="noopener noreferrer"
 					>
 						What's new
 					</a>
@@ -162,9 +165,9 @@ export function UpdateNotice({ me }: { me: Me }) {
 					variant="outline"
 				>
 					<a
-						href={status?.upgradeUrl}
+						href={safeExternalUrl(status?.upgradeUrl)}
 						target="_blank"
-						rel="noreferrer"
+						rel="noopener noreferrer"
 					>
 						How to update
 					</a>
@@ -191,18 +194,18 @@ export function SecurityUpdateBanner({ me }: { me: Me }) {
 				Mailroom {status.latest.version} fixes a security problem. This deployment runs{" "}
 				{status.current}: update it soon.{" "}
 				<a
-					href={status.latest.url}
+					href={safeExternalUrl(status.latest.url)}
 					target="_blank"
-					rel="noreferrer"
+					rel="noopener noreferrer"
 					className="font-medium underline underline-offset-4"
 				>
 					What's fixed
 				</a>{" "}
 				·{" "}
 				<a
-					href={status.upgradeUrl}
+					href={safeExternalUrl(status.upgradeUrl)}
 					target="_blank"
-					rel="noreferrer"
+					rel="noopener noreferrer"
 					className="font-medium underline underline-offset-4"
 				>
 					How to update

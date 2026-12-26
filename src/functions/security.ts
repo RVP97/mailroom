@@ -5,6 +5,7 @@ import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { auth } from "@/server/auth";
 import { db, schema } from "@/server/db";
+import { retrying } from "@/server/db/retry";
 import { sessionMiddleware } from "@/server/middleware";
 import { verifyPassword } from "@/server/password";
 
@@ -80,6 +81,6 @@ export const removePasswordFn = createServerFn({ method: "POST" })
 		if (!account?.password) throw refuse("You don't have a password.");
 		if (!(await verifyPassword({ hash: account.password, password: data.password })))
 			throw refuse("That password isn't right.");
-		await db.delete(schema.account).where(eq(schema.account.id, account.id));
+		await retrying(() => db.delete(schema.account).where(eq(schema.account.id, account.id)));
 		return { ok: true };
 	});

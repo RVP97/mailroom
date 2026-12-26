@@ -36,6 +36,7 @@ export function SavedViewsSection({
 }) {
 	const [views, setViews] = useState<SavedView[]>([]);
 	const [saving, setSaving] = useState(false);
+	const [deleting, setDeleting] = useState<string | null>(null);
 
 	const load = useCallback(async () => {
 		try {
@@ -83,18 +84,27 @@ export function SavedViewsSection({
 					<button
 						type="button"
 						aria-label={`Delete view ${v.name}`}
+						disabled={deleting !== null}
 						onClick={async () => {
+							if (deleting !== null) return;
+							setDeleting(v.id);
 							try {
 								await deleteInboxViewFn({ data: { id: v.id } });
 								toast.success("View removed");
 								await load();
 							} catch (error) {
 								toast.error(await errorMessage(error));
+							} finally {
+								setDeleting(null);
 							}
 						}}
-						className="mr-1 shrink-0 rounded p-1 text-muted-foreground opacity-70 hover:text-destructive focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100 pointer-coarse:opacity-70"
+						className="mr-1 shrink-0 rounded p-1 text-muted-foreground opacity-70 hover:text-destructive focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100 pointer-coarse:opacity-70 disabled:opacity-40"
 					>
-						<Trash2 className="size-3" />
+						{deleting === v.id ? (
+							<Spinner className="size-3" />
+						) : (
+							<Trash2 className="size-3" />
+						)}
 					</button>
 				</div>
 			))}

@@ -2,6 +2,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { RECIPES } from "@/lib/automation-recipes";
 import { STATS_DAYS } from "@/lib/automation-steps";
+import { maskDigits } from "@/lib/roles";
 import { AccessError } from "@/server/access";
 import { logActivity } from "@/server/activity";
 import { checkAutomation } from "@/server/automation-check";
@@ -322,7 +323,15 @@ export const automationRunFn = createServerFn({ method: "GET" })
 				await getAutomation(ids, data.id),
 				data.run,
 			);
-			return path;
+			if (!context.masked) return path;
+			return {
+				...path,
+				steps: path.steps.map((s) =>
+					s.email?.subject
+						? { ...s, email: { ...s.email, subject: maskDigits(s.email.subject) } }
+						: s,
+				),
+			};
 		}),
 	);
 

@@ -1,6 +1,6 @@
 import { useRouter } from "@tanstack/react-router";
 import { ListPlus, Newspaper, Plus, UserPlus, Workflow } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
@@ -39,7 +39,18 @@ export function PersonActions({
 	const router = useRouter();
 	const [options, setOptions] = useState<Options | null>(null);
 	const [busy, setBusy] = useState(false);
+	const reqSeq = useRef(0);
+	const prevConversation = useRef(conversationId);
+
+	useEffect(() => {
+		if (prevConversation.current === conversationId) return;
+		prevConversation.current = conversationId;
+		reqSeq.current += 1;
+		setOptions(null);
+	}, [conversationId]);
+
 	const run = async (action: Action, done: string) => {
+		if (busy) return;
 		setBusy(true);
 		try {
 			const r = await personActionFn({ data: { conversation_id: conversationId, action } });
@@ -57,10 +68,16 @@ export function PersonActions({
 	return (
 		<DropdownMenu
 			onOpenChange={(open) => {
-				if (open && !options)
+				if (open && !options) {
+					const seq = ++reqSeq.current;
 					personActionOptionsFn({ data: { conversation_id: conversationId } })
-						.then(setOptions)
-						.catch(async (e) => toast.error(await errorMessage(e)));
+						.then((res) => {
+							if (reqSeq.current === seq) setOptions(res);
+						})
+						.catch(async (e) => {
+							if (reqSeq.current === seq) toast.error(await errorMessage(e));
+						});
+				}
 			}}
 		>
 			<DropdownMenuTrigger asChild>

@@ -2,7 +2,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { EMAIL_FILTERS } from "@/lib/email-status";
-import { maskDigits } from "@/lib/roles";
+import { maskDigits, maskHeaders } from "@/lib/roles";
 import { viewScope } from "@/server/brands";
 import { db, schema } from "@/server/db";
 import { kickDispatcher, rateGate } from "@/server/dispatcher";
@@ -264,7 +264,12 @@ export const getEmailFn = createServerFn({ method: "GET" })
 					created_at: schema.receivedEmails.created_at,
 				})
 				.from(schema.receivedEmails)
-				.where(eq(schema.receivedEmails.answers_email_id, email.id))
+				.where(
+					and(
+						eq(schema.receivedEmails.answers_email_id, email.id),
+						inScope(schema.receivedEmails.organization_id, scope),
+					),
+				)
 				.limit(20),
 		]);
 		const { idempotency_key: _k, request_hash: _h, locked_until: _l, ...row } = email;
@@ -273,6 +278,7 @@ export const getEmailFn = createServerFn({ method: "GET" })
 		const dots = context.masked;
 		const html = stored?.content.html ?? null;
 		const text = stored?.content.text ?? null;
+		const headers = stored?.content.headers ?? null;
 		return {
 			email: dots ? { ...rest, subject: maskDigits(rest.subject) } : rest,
 			html:
@@ -280,7 +286,7 @@ export const getEmailFn = createServerFn({ method: "GET" })
 					? html.replace(/>([^<]+)</g, (_, t: string) => `>${maskDigits(t)}<`)
 					: html,
 			text: dots && text ? maskDigits(text) : text,
-			headers: stored?.content.headers ?? null,
+			headers: dots ? maskHeaders(headers) : headers,
 			attachments: stored?.attachments ?? [],
 			inline: await inlineImagesOf(email.organization_id, stored?.attachments ?? []),
 			/** The brand it's from, when the organization has several. */

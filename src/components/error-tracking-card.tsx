@@ -56,7 +56,7 @@ export function ErrorTrackingCard() {
 						<a
 							href={__SENTRY_ISSUES_URL__}
 							target="_blank"
-							rel="noreferrer"
+							rel="noopener noreferrer"
 						>
 							Open Sentry
 							<ArrowUpRight />

@@ -1,6 +1,6 @@
 import { Link, useRouter } from "@tanstack/react-router";
 import { AlarmClock, Check, MessagesSquare, StickyNote, Trash2, Undo2 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { DateTimePicker } from "@/components/date-picker";
 import { Button } from "@/components/ui/button";
@@ -76,8 +76,20 @@ export function ContactNotesCard({
 	const [due, setDue] = useState(tomorrowNine);
 	const [who, setWho] = useState(me);
 	const [busy, setBusy] = useState(false);
+	const prevKey = useRef(`${brand}:${contactId}`);
+
+	useEffect(() => {
+		const key = `${brand}:${contactId}`;
+		if (prevKey.current === key) return;
+		prevKey.current = key;
+		setText("");
+		setFollow(false);
+		setDue(tomorrowNine());
+		setWho(me);
+	}, [brand, contactId, me]);
 
 	const save = async (data: Parameters<typeof saveContactNoteFn>[0]["data"], done?: string) => {
+		if (busy) return false;
 		setBusy(true);
 		try {
 			await saveContactNoteFn({ data });
@@ -85,19 +97,28 @@ export function ContactNotesCard({
 			if (done) toast.success(done);
 			return true;
 		} catch (e) {
-			toast.error(errorMessage(e));
+			toast.error(await errorMessage(e));
 			return false;
 		} finally {
 			setBusy(false);
 		}
 	};
 	const add = async () => {
+		let dueIso: string | null = null;
+		if (follow) {
+			const parsed = new Date(due);
+			if (Number.isNaN(parsed.getTime())) {
+				toast.error("Pick a valid follow-up date and time");
+				return;
+			}
+			dueIso = parsed.toISOString();
+		}
 		const ok = await save(
 			{
 				brand,
 				contact_id: contactId,
 				text,
-				due_at: follow ? new Date(due).toISOString() : null,
+				due_at: dueIso,
 				assignee_id: follow ? who : null,
 			},
 			follow ? "Follow-up set" : "Note added",
@@ -109,12 +130,16 @@ export function ContactNotesCard({
 		}
 	};
 	const remove = async (id: string) => {
+		if (busy) return;
+		setBusy(true);
 		try {
 			await deleteContactNoteFn({ data: { brand, id } });
 			await router.invalidate();
 			toast.success("Note deleted");
 		} catch (e) {
-			toast.error(errorMessage(e));
+			toast.error(await errorMessage(e));
+		} finally {
+			setBusy(false);
 		}
 	};
 

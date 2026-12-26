@@ -379,7 +379,7 @@ export function StatusPageAndPortalCard({ canEdit }: { canEdit: boolean }) {
 								<a
 									href={`/status/${encodeURIComponent(slug)}`}
 									target="_blank"
-									rel="noreferrer"
+									rel="noopener noreferrer"
 								>
 									Public Status Page
 									<ArrowUpRight className="size-3.5" />
@@ -395,7 +395,7 @@ export function StatusPageAndPortalCard({ canEdit }: { canEdit: boolean }) {
 								<a
 									href={`/portal/${encodeURIComponent(slug)}`}
 									target="_blank"
-									rel="noreferrer"
+									rel="noopener noreferrer"
 								>
 									B2B Support Portal
 									<ArrowUpRight className="size-3.5" />

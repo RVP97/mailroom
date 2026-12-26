@@ -498,6 +498,7 @@ function StartDialog({
 					className="contents"
 					onSubmit={async (e) => {
 						e.preventDefault();
+						if (busy) return;
 						setBusy(true);
 						try {
 							onStarted(
@@ -507,6 +508,7 @@ function StartDialog({
 							);
 						} catch (error) {
 							toast.error(await errorMessage(error));
+						} finally {
 							setBusy(false);
 						}
 					}}

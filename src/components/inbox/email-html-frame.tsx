@@ -1,5 +1,5 @@
 import { Image as ImageIcon, ShieldAlert } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { markHtml, useFind } from "@/components/inbox/found";
 import { Button } from "@/components/ui/button";
 
@@ -29,6 +29,13 @@ export function EmailHtmlFrame({
 	// Marked once it's in the browser: the server has no DOM to do it with.
 	const { terms } = useFind();
 	const [shown, setShown] = useState(html);
+	const prevHtml = useRef(html);
+	useEffect(() => {
+		if (prevHtml.current === html) return;
+		prevHtml.current = html;
+		setShowImages(false);
+		setHeight(compact ? 220 : 320);
+	}, [html, compact]);
 	useEffect(() => setShown(terms.length ? markHtml(html, terms) : html), [html, terms]);
 	const srcDoc = useMemo(() => `${csp(showImages)}${BASE}${shown}`, [shown, showImages]);
 

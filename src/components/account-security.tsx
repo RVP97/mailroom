@@ -273,6 +273,7 @@ function SetPasswordDialog({
 				<form
 					onSubmit={async (e) => {
 						e.preventDefault();
+						if (busy) return;
 						if (password.length < MIN)
 							return setError(`Use at least ${MIN} characters.`);
 						if (password !== confirm) return setError("The two passwords don't match.");
@@ -280,17 +281,17 @@ function SetPasswordDialog({
 						setError(null);
 						try {
 							await setPasswordFn({ data: { password } });
+							reset();
+							try {
+								localStorage.setItem("mailroom:sign-in", "password");
+							} catch {}
+							toast.success("Password set. Next time, sign in with it.");
+							await onDone();
 						} catch (err) {
+							setError(await errorMessage(err));
+						} finally {
 							setBusy(false);
-							return setError(await errorMessage(err));
 						}
-						setBusy(false);
-						reset();
-						try {
-							localStorage.setItem("mailroom:sign-in", "password");
-						} catch {}
-						toast.success("Password set. Next time, sign in with it.");
-						await onDone();
 					}}
 				>
 					<DialogHeader>
@@ -510,21 +511,22 @@ function RemovePasswordDialog({
 				<form
 					onSubmit={async (e) => {
 						e.preventDefault();
+						if (busy) return;
 						setBusy(true);
 						setError(null);
 						try {
 							await removePasswordFn({ data: { password: current } });
+							setCurrent("");
+							try {
+								localStorage.setItem("mailroom:sign-in", "code");
+							} catch {}
+							toast.success("Password removed");
+							await onDone();
 						} catch (err) {
+							setError(await errorMessage(err));
+						} finally {
 							setBusy(false);
-							return setError(await errorMessage(err));
 						}
-						setBusy(false);
-						setCurrent("");
-						try {
-							localStorage.setItem("mailroom:sign-in", "code");
-						} catch {}
-						toast.success("Password removed");
-						await onDone();
 					}}
 				>
 					<DialogHeader>

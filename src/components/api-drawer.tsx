@@ -77,7 +77,7 @@ export function ApiDrawer({
 						<a
 							href="/developers/api"
 							target="_blank"
-							rel="noreferrer"
+							rel="noopener noreferrer"
 						>
 							API reference
 							<ArrowUpRight className="size-3.5" />

@@ -1,5 +1,5 @@
 import { createServerFn } from "@tanstack/react-start";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { maskDigits, maskHeaders } from "@/lib/roles";
 import { brandIn, viewScope } from "@/server/brands";
@@ -25,6 +25,7 @@ import {
 import { sender } from "@/server/inbox-api";
 import { personOf } from "@/server/inboxes";
 import { adminMiddleware, can, orgMiddleware } from "@/server/middleware";
+import { inScope } from "@/server/queries";
 import { brandForSend, createEmails, parseSend } from "@/server/send";
 import { testReport } from "@/server/test-report";
 import { call } from "./call";
@@ -48,7 +49,12 @@ export const getReceivedFn = createServerFn({ method: "GET" })
 				? db
 						.select({ id: schema.emails.id, subject: schema.emails.subject })
 						.from(schema.emails)
-						.where(eq(schema.emails.id, row.answers_email_id))
+						.where(
+							and(
+								eq(schema.emails.id, row.answers_email_id),
+								inScope(schema.emails.organization_id, scope),
+							),
+						)
 						.get()
 				: null,
 		]);
@@ -62,7 +68,9 @@ export const getReceivedFn = createServerFn({ method: "GET" })
 				text: dots && view.text ? maskDigits(view.text) : view.text,
 			},
 			attachments,
-			answers: answers ?? null,
+			answers: answers
+				? { ...answers, subject: dots ? maskDigits(answers.subject) : answers.subject }
+				: null,
 			brand: brands.find((b) => b.id === row.organization_id) ?? null,
 			conversationId: row.conversation_id,
 		};

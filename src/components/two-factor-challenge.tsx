@@ -33,23 +33,30 @@ export function TwoFactorChallenge({
 		if (busy || (mode === "totp" ? clean.length !== 6 : clean.length < 6)) return;
 		setBusy(true);
 		setError(null);
-		const r =
-			mode === "totp"
-				? await authClient.twoFactor.verifyTotp({ code: clean, trustDevice: trust })
-				: await authClient.twoFactor.verifyBackupCode({ code: clean, trustDevice: trust });
-		if (r.error) {
+		try {
+			const r =
+				mode === "totp"
+					? await authClient.twoFactor.verifyTotp({ code: clean, trustDevice: trust })
+					: await authClient.twoFactor.verifyBackupCode({
+							code: clean,
+							trustDevice: trust,
+						});
+			if (r.error) {
+				setCode("");
+				return setError(
+					/cookie|expired/i.test(r.error.message ?? "")
+						? "This sign-in took too long. Start again."
+						: r.error.status === 429 || /locked|too many/i.test(r.error.message ?? "")
+							? "Too many wrong codes. Wait a few minutes and start again."
+							: "That code didn't work. Try the newest one.",
+				);
+			}
+			await onDone();
+		} catch {
+			setError("Couldn't reach Mailroom. Try again.");
+		} finally {
 			setBusy(false);
-			setCode("");
-			return setError(
-				/cookie|expired/i.test(r.error.message ?? "")
-					? "This sign-in took too long. Start again."
-					: r.error.status === 429 || /locked|too many/i.test(r.error.message ?? "")
-						? "Too many wrong codes. Wait a few minutes and start again."
-						: "That code didn't work. Try the newest one.",
-			);
 		}
-		await onDone();
-		setBusy(false);
 	}
 
 	return (

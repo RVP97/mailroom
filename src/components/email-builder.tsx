@@ -108,6 +108,7 @@ import {
 	blockInner,
 	bodyStack,
 	type ColumnsBlock,
+	cleanRich,
 	cloneBlock,
 	type EmailDoc,
 	FONTS,
@@ -1705,7 +1706,7 @@ function Rich({
 		if (writing && !undoing.current) return;
 		undoing.current = false;
 		const was = el.textContent ?? "";
-		el.innerHTML = chipsHtml(html, variables);
+		el.innerHTML = chipsHtml(cleanRich(html), variables);
 		if (writing) cursorAtChange(el, was);
 	}, [html, variables]);
 	const emit = () => {
@@ -2115,9 +2116,12 @@ export function ImagePick({
 					aspect,
 				)}
 			>
-				{value ? (
+				{value &&
+				(/^https?:\/\//i.test(value.trim()) ||
+					(value.trim().startsWith("/") && !value.trim().startsWith("//")) ||
+					/^data:image\/(png|jpe?g|gif|webp);base64,/i.test(value.trim())) ? (
 					<img
-						src={value}
+						src={value.trim()}
 						alt=""
 						className="size-full object-contain"
 					/>
@@ -3153,7 +3157,7 @@ function SurveyPick({ value, onPick }: { value: string; onPick: (s: SurveyChoice
 				<a
 					href="/surveys"
 					target="_blank"
-					rel="noreferrer"
+					rel="noopener noreferrer"
 					className="underline"
 				>
 					Surveys

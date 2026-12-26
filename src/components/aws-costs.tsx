@@ -77,7 +77,7 @@ export function AwsCostsSection({ costs }: { costs: AwsCosts | null }) {
 						<a
 							href={BILLING_URL}
 							target="_blank"
-							rel="noreferrer"
+							rel="noopener noreferrer"
 						>
 							<ExternalLink />
 							Billing console

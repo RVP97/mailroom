@@ -1358,6 +1358,7 @@ function EmailTimelineCard({
 	const [preferHtml, setPreferHtml] = useState(
 		t.type === "inbound" && Boolean(t.html) && !(t.new_text || t.text)?.trim(),
 	);
+	const [rowBusy, setRowBusy] = useState(false);
 
 	if (t.type === "origin") {
 		return (
@@ -1394,7 +1395,10 @@ function EmailTimelineCard({
 						<button
 							type="button"
 							aria-label="Delete note"
+							disabled={rowBusy}
 							onClick={async () => {
+								if (rowBusy) return;
+								setRowBusy(true);
 								try {
 									await deleteNoteFn({
 										data: { conversation: conversationId, id: t.id },
@@ -1403,9 +1407,11 @@ function EmailTimelineCard({
 									await onReload();
 								} catch (error) {
 									toast.error(await errorMessage(error));
+								} finally {
+									setRowBusy(false);
 								}
 							}}
-							className="rounded p-0.5 hover:bg-amber-500/15"
+							className="rounded p-0.5 hover:bg-amber-500/15 disabled:opacity-40"
 						>
 							<Trash2 className="size-3.5" />
 						</button>
@@ -1487,13 +1493,18 @@ function EmailTimelineCard({
 							variant="ghost"
 							title="Mark this message unread"
 							aria-label="Mark unread"
+							disabled={rowBusy}
 							onClick={async () => {
+								if (rowBusy) return;
+								setRowBusy(true);
 								try {
 									await markMessageFn({ data: { id: t.id, read: false } });
 									toast.success("Marked unread");
 									onUnread();
 								} catch (error) {
 									toast.error(await errorMessage(error));
+								} finally {
+									setRowBusy(false);
 								}
 							}}
 						>
@@ -1552,21 +1563,28 @@ function EmailTimelineCard({
 					{atts.length > 0 && (
 						<div className="flex flex-wrap gap-2">
 							{atts.map((a) => {
+								const rawUrl = a.download_url?.trim();
+								const safeUrl =
+									rawUrl &&
+									(/^https?:\/\//i.test(rawUrl) ||
+										(rawUrl.startsWith("/") && !rawUrl.startsWith("//")))
+										? rawUrl
+										: null;
 								const isImg =
-									a.download_url &&
+									safeUrl &&
 									(a.content_type?.startsWith("image/") ||
 										/\.(png|jpe?g|gif|webp)$/i.test(a.filename ?? ""));
 								if (isImg) {
 									return (
 										<a
 											key={a.id}
-											href={a.download_url}
+											href={safeUrl}
 											target="_blank"
-											rel="noreferrer"
+											rel="noopener noreferrer"
 											className="group relative block overflow-hidden rounded-lg border border-border"
 										>
 											<img
-												src={a.download_url}
+												src={safeUrl}
 												alt={a.filename ?? "Attachment"}
 												className="max-h-40 max-w-52 object-cover"
 												loading="lazy"
@@ -1577,12 +1595,12 @@ function EmailTimelineCard({
 										</a>
 									);
 								}
-								return a.download_url ? (
+								return safeUrl ? (
 									<a
 										key={a.id}
-										href={a.download_url}
+										href={safeUrl}
 										target="_blank"
-										rel="noreferrer"
+										rel="noopener noreferrer"
 										className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-muted/40 px-2.5 text-xs font-medium transition-colors hover:bg-muted"
 									>
 										<FileText className="size-3.5 text-muted-foreground" />
