@@ -915,6 +915,24 @@ export async function variantStats(id: string) {
 	}));
 }
 
+const NO_RESULT =
+	"The A/B test has no result: none of its emails went out. The rest weren't sent: see why, then send a copy";
+
+/** When a test's last email went out (ms): `now` while any still waits, 0 when none did. */
+async function lastOut(id: string, now: number) {
+	const e = schema.emails;
+	const row = await db
+		.select({
+			at: sql<
+				string | null
+			>`MAX(CASE WHEN ${e.sent_at} IS NULL AND ${e.status} IN ('queued', 'scheduled', 'sending') THEN ${iso(now)} ELSE ${e.sent_at} END)`,
+		})
+		.from(e)
+		.where(and(eq(e.broadcast_id, id), sql`${e.variant} IS NOT NULL`))
+		.get();
+	return row?.at ? Date.parse(row.at) : 0;
+}
+
 /** Tests that ran their time: the winner is picked (ties go to A) and the rest get it. */
 async function decideTests(now: number) {
 	const due = await db
@@ -925,30 +943,30 @@ async function decideTests(now: number) {
 	for (const x of due) {
 		const ab = x.ab_test;
 		if (!ab) continue;
+		// The wait counts from the test's last email out: a paused or warming-up domain holds them.
+		const ends = (await lastOut(x.id, now)) + ab.wait_minutes * 60_000;
 		const stats = await variantStats(x.id);
 		// Only the emails each version sent count, and the test's own (not the rest's). By what
 		// people did: a version whose half landed on more scanners or Apple Mail would win otherwise.
-		let winner = 0;
-		let best = -1;
-		for (let v = 0; v <= ab.subjects.length; v++) {
-			const s = stats.find((r) => r.variant === v);
-			const rate = s?.sent
-				? (ab.metric === "clicks" ? s.human_clicked : s.human_opened) / s.sent
-				: 0;
-			if (rate > best) {
-				best = rate;
-				winner = v;
-			}
-		}
+		const rate = (s: (typeof stats)[number]) =>
+			(ab.metric === "clicks" ? s.human_clicked : s.human_opened) / s.sent;
+		const [best] = stats
+			.filter((s) => s.sent)
+			.sort((p, q) => rate(q) - rate(p) || p.variant - q.variant);
+		// None went out (or their rows are past retention): there's no result and none will come, so
+		// it stops instead of sending an arbitrary version. (Nobody in the test: the rest get A.)
+		const next =
+			!best && x.queued
+				? { status: "canceled" as const, completed_at: iso(now), error: NO_RESULT }
+				: {
+						ab_test: { ...ab, winner: best?.variant ?? 0 },
+						status: "sending" as const,
+						cursor: null,
+					};
 		await retrying(() =>
 			db
 				.update(b)
-				.set({
-					ab_test: { ...ab, winner },
-					status: "sending",
-					cursor: null,
-					updated_at: iso(now),
-				})
+				.set(ends > now ? { test_ends_at: iso(ends) } : { ...next, updated_at: iso(now) })
 				.where(and(eq(b.id, x.id), eq(b.status, "testing"))),
 		);
 	}
