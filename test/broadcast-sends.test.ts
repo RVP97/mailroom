@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 import { localSpan, zonedInstant } from "@/lib/zoned";
 import { broadcastReport } from "@/server/broadcast-report";
@@ -42,6 +42,36 @@ const emailsOf = (id: string) =>
 
 const broadcast = (id: string) =>
 	db.select().from(schema.broadcasts).where(eq(schema.broadcasts.id, id)).get();
+
+describe("a live segment", () => {
+	it("that can't be worked out again waits for the next run, rather than go to who was in it", async () => {
+		const { org, b } = await setUp(2);
+		const t0 = Date.parse("2026-11-10T12:00:00Z");
+		// Everyone was in it; by its rules only one is.
+		await db
+			.update(schema.segments)
+			.set({
+				rules: {
+					match: "all",
+					conditions: [{ type: "email", op: "contains", value: "c001" }],
+				},
+			})
+			.where(eq(schema.segments.id, b.segment_id as string));
+		await sendBroadcast(org.id, b.id, null, t0);
+		await db.run(
+			sql`CREATE TRIGGER refuse BEFORE UPDATE OF refreshed_at ON segments BEGIN SELECT RAISE(ABORT, 'refused'); END`,
+		);
+		try {
+			expect(await runBroadcasts(t0, b.id)).toBe(0);
+		} finally {
+			await db.run(sql`DROP TRIGGER refuse`);
+		}
+		expect(await emailsOf(b.id)).toHaveLength(0);
+		expect((await broadcast(b.id))?.error).toMatch(/Queueing stopped/);
+		expect(await runBroadcasts(t0 + 60_000)).toBe(1);
+		expect((await emailsOf(b.id)).map((e) => e.to[0])).toEqual(["c001@guest.test"]);
+	});
+});
 
 describe("A/B tests", () => {
 	it("tests the subjects on part of the segment, then sends the winner to the rest", async () => {
