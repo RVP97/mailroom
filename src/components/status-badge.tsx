@@ -31,6 +31,7 @@ const TONE: Record<string, Tone> = {
 	unsubscribed: "faint",
 	firewall: "faint",
 	canceled: "faint",
+	skipped: "faint",
 	// A conversation's state (src/components/inbox-triage.tsx).
 	held: "amber",
 	due_soon: "amber",

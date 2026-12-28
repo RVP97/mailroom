@@ -4764,6 +4764,7 @@
 				"events": { "type": "array", "items": { "type": "string" } },
 				"failures": { "type": "number" },
 				"down_since": { "type": ["string", "null"] },
+				"skip_stale_retries": { "type": "boolean" },
 				"endpoint": { "type": "string" },
 				"status": { "type": "string", "enum": ["disabled", "enabled"] }
 			},
@@ -4778,6 +4779,7 @@
 				"events",
 				"failures",
 				"down_since",
+				"skip_stale_retries",
 				"endpoint",
 				"status"
 			]
@@ -4796,6 +4798,7 @@
 				"events": { "type": "array", "items": { "type": "string" } },
 				"failures": { "type": "number" },
 				"down_since": { "type": ["string", "null"] },
+				"skip_stale_retries": { "type": "boolean" },
 				"endpoint": { "type": "string" },
 				"status": { "type": "string", "enum": ["disabled", "enabled"] }
 			},
@@ -4811,6 +4814,7 @@
 				"events",
 				"failures",
 				"down_since",
+				"skip_stale_retries",
 				"endpoint",
 				"status"
 			]
@@ -10270,6 +10274,7 @@
 								]
 							}
 						},
+						"skip_stale_retries": { "type": "boolean" },
 						"endpoint": { "type": "string" },
 						"status": { "type": "string", "enum": ["disabled", "enabled"] }
 					},
@@ -10284,6 +10289,7 @@
 						"enabled",
 						"url",
 						"events",
+						"skip_stale_retries",
 						"endpoint",
 						"status"
 					]

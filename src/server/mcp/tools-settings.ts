@@ -461,7 +461,7 @@ export const SETTINGS_TOOLS: Tool[] = [
 		name: "list_webhook_deliveries",
 		title: "Webhook deliveries",
 		description:
-			"The last 100 deliveries to a webhook endpoint: event, status, attempts, the endpoint's answer, and when it'll try again.",
+			"The last 100 deliveries to a webhook endpoint: event, status (pending, delivered, failed or skipped), attempts, the endpoint's answer, and when it'll try again. A skipped one is a retry that no longer mattered (update_webhook's skip_stale_retries); skip_reason says why: replied, resolved or newer_message.",
 		input: { organization, webhook: z.string() },
 		readOnly: true,
 		run: async (a, ctx) => {
@@ -482,7 +482,8 @@ export const SETTINGS_TOOLS: Tool[] = [
 	{
 		name: "replay_webhook_delivery",
 		title: "Replay one webhook delivery",
-		description: "Sends one delivery again (list_webhook_deliveries gives its id).",
+		description:
+			"Sends one delivery again, a skipped one too (list_webhook_deliveries gives its id).",
 		input: { organization, delivery: z.string() },
 		openWorld: true,
 		run: async (a, ctx) => {

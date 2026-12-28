@@ -11,6 +11,7 @@ import { iso } from "./time";
  * Webhooks: each organization's endpoints get its emails' events, in Resend's shape and signed
  * the Standard Webhooks way (svix-* headers too, so Resend's and Svix's verifiers work). A
  * delivery is tried at once; failures are retried by the cron on Svix's schedule, then given up.
+ * An endpoint can have retries about a conversation that was dealt with skipped (webhook-stale.ts).
  */
 
 export const WEBHOOK_EVENTS = [
@@ -431,7 +432,8 @@ async function recordHealth(webhookId: string, ok: boolean, now: number) {
 
 /**
  * Sends again every delivery of an endpoint that was given up in the last `days` (up to 1,000):
- * after fixing it, nothing is lost. The cron sends them, oldest first.
+ * after fixing it, nothing is lost. The cron sends them, oldest first. Skipped ones aren't failed:
+ * they stay skipped.
  */
 export async function replayFailed(
 	organizationId: string,
@@ -473,6 +475,48 @@ export async function replayFailed(
 	return ids.length;
 }
 
+type Due = typeof schema.webhookDeliveries.$inferSelect;
+
+/**
+ * Marks the retries that no longer matter as skipped and answers their ids: they aren't sent, and
+ * the endpoint's health doesn't change. If that can't be told or saved, none is: they're sent.
+ */
+async function skipStale(claimed: Due[], claim: string, now: number): Promise<Set<string>> {
+	const w = schema.webhookDeliveries;
+	try {
+		const { STALE_EVENT, staleRetries } = await import("./webhook-stale");
+		// Never a first try, even one the cron makes (the endpoint was Down, or a Worker died).
+		const retries = claimed.filter((d) => d.attempts > 0 && d.event_type === STALE_EVENT);
+		if (!retries.length) return new Set();
+		const stale = await staleRetries(retries, now);
+		if (!stale.size) return new Set();
+		const reasons = JSON.stringify(Object.fromEntries(stale));
+		await retrying(() =>
+			db
+				.update(w)
+				.set({
+					status: "skipped",
+					skip_reason: sql`(SELECT value FROM json_each(${reasons}) WHERE key = webhook_deliveries.id)`,
+					next_attempt_at: null,
+				})
+				.where(
+					and(
+						sql`${w.id} IN (SELECT key FROM json_each(${reasons}))`,
+						// Still this run's: someone may have pressed "Send again" meanwhile.
+						eq(w.status, "pending"),
+						eq(w.next_attempt_at, claim),
+					),
+				),
+		);
+		return new Set(stale.keys());
+	} catch (error) {
+		console.error("webhooks: stale retries not checked, sending them", error);
+		const { reportError } = await import("./sentry");
+		await reportError(error).catch(() => {});
+		return new Set();
+	}
+}
+
 /** Cron: deliveries due for another try. */
 export async function retryDueDeliveries(now = Date.now(), fetcher: typeof fetch = fetch) {
 	const w = schema.webhookDeliveries;
@@ -484,6 +528,7 @@ export async function retryDueDeliveries(now = Date.now(), fetcher: typeof fetch
 			url: schema.webhooks.url,
 			secret: schema.webhooks.secret,
 			enabled: schema.webhooks.enabled,
+			skipStale: schema.webhooks.skip_stale_retries,
 		})
 		.from(w)
 		.innerJoin(schema.webhooks, eq(schema.webhooks.id, w.webhook_id))
@@ -491,13 +536,14 @@ export async function retryDueDeliveries(now = Date.now(), fetcher: typeof fetch
 		.orderBy(asc(w.next_attempt_at))
 		.limit(PER_RUN);
 	// Claimed first (moved past this run), so two crons overlapping never try one twice.
+	const claim = iso(now + IN_FLIGHT_MS);
 	const claimed = new Set<string>();
 	const ids = due.map((x) => x.d.id);
 	// 90 at a time: D1 takes 100 parameters a statement.
 	for (let i = 0; i < ids.length; i += 90)
 		for (const r of await db
 			.update(w)
-			.set({ next_attempt_at: iso(now + IN_FLIGHT_MS) })
+			.set({ next_attempt_at: claim })
 			.where(
 				and(
 					inArray(w.id, ids.slice(i, i + 90)),
@@ -507,7 +553,10 @@ export async function retryDueDeliveries(now = Date.now(), fetcher: typeof fetch
 			)
 			.returning({ id: w.id }))
 			claimed.add(r.id);
-	const work = due.filter((x) => claimed.has(x.d.id));
+	const mine = due.filter((x) => claimed.has(x.d.id));
+	const checked = mine.filter((x) => x.enabled && x.skipStale).map((x) => x.d);
+	const skipped = checked.length ? await skipStale(checked, claim, now) : new Set<string>();
+	const work = mine.filter((x) => !skipped.has(x.d.id));
 	let cursor = 0;
 	let tried = 0;
 	let delivered = 0;
@@ -538,10 +587,10 @@ export async function retryDueDeliveries(now = Date.now(), fetcher: typeof fetch
 	await Promise.all(
 		Array.from({ length: Math.min(RETRY_CONCURRENCY, work.length) }, () => worker()),
 	);
-	return { tried, delivered };
+	return { tried, delivered, skipped: skipped.size };
 }
 
-/** Sends again a delivery (any state), as a new try. */
+/** Sends again a delivery (any state, skipped too), as a new try. */
 export async function replayDelivery(organizationId: string, deliveryId: string) {
 	const w = schema.webhookDeliveries;
 	const row = await db
@@ -560,7 +609,7 @@ export async function replayDelivery(organizationId: string, deliveryId: string)
 	await retrying(() =>
 		db
 			.update(w)
-			.set({ status: "pending", next_attempt_at: iso(now + IN_FLIGHT_MS) })
+			.set({ status: "pending", skip_reason: null, next_attempt_at: iso(now + IN_FLIGHT_MS) })
 			.where(eq(w.id, deliveryId)),
 	);
 	return deliverOne({ ...row.d, attempts: Math.max(0, row.d.attempts - 1) }, row, fetch, now);

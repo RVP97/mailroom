@@ -273,6 +273,12 @@ function orgFor(ctx: McpContext, ref: unknown, need: "member" | "manage" | "supp
 }
 
 const events = z.array(z.enum(WEBHOOK_EVENTS)).optional();
+const skipStaleRetries = z
+	.boolean()
+	.optional()
+	.describe(
+		"Skip the retries of inbox.message.received that no longer matter: the team replied after the message, the conversation is resolved, or a newer message of it was delivered to this endpoint or is about to be. The first try is always made. Off by default.",
+	);
 
 /** Starting an email's design from one of Mailroom's ready-made designs. */
 /** The dashboard's warning before writing over a colleague's work, for an assistant. */
@@ -1207,6 +1213,7 @@ export const TOOLS: Tool[] = [
 					url: w.url,
 					events: w.events,
 					enabled: w.enabled,
+					skip_stale_retries: w.skip_stale_retries,
 					created_at: w.created_at,
 				})
 				.from(w)
@@ -1223,6 +1230,7 @@ export const TOOLS: Tool[] = [
 			url: z.string(),
 			events,
 			inbox_id: z.string().optional().describe("An agent inbox's id (list_inboxes)."),
+			skip_stale_retries: skipStaleRetries,
 		},
 		run: async (a, ctx) => {
 			const org = orgFor(ctx, a.organization, "manage");
@@ -1233,6 +1241,7 @@ export const TOOLS: Tool[] = [
 					(a.events as string[] | undefined) ??
 					(a.inbox_id ? [...INBOX_EVENTS] : [...WEBHOOK_EVENTS]),
 				inbox_id: a.inbox_id ?? null,
+				skip_stale_retries: a.skip_stale_retries,
 			});
 			return hook;
 		},
@@ -1241,13 +1250,14 @@ export const TOOLS: Tool[] = [
 		name: "update_webhook",
 		title: "Update a webhook",
 		description:
-			"Changes a webhook endpoint's events, URL or on/off switch. Its signing secret stays the same (and isn't returned).",
+			"Changes a webhook endpoint's events, URL, on/off switch or whether it skips stale retries. Its signing secret stays the same (and isn't returned).",
 		input: {
 			organization,
 			id: z.string(),
 			url: z.string().optional(),
 			events,
 			enabled: z.boolean().optional(),
+			skip_stale_retries: skipStaleRetries,
 		},
 		run: async (a, ctx) => {
 			const org = orgFor(ctx, a.organization, "manage");
@@ -1258,6 +1268,9 @@ export const TOOLS: Tool[] = [
 				...(a.url !== undefined ? { url: a.url } : {}),
 				...(a.events !== undefined ? { events: a.events } : {}),
 				...(a.enabled !== undefined ? { enabled: a.enabled } : {}),
+				...(a.skip_stale_retries !== undefined
+					? { skip_stale_retries: a.skip_stale_retries }
+					: {}),
 			});
 		},
 	},
@@ -1473,7 +1486,7 @@ export const TOOLS: Tool[] = [
 		name: "replay_failed_webhooks",
 		title: "Replay failed webhook deliveries",
 		description:
-			"Sends again every delivery an endpoint gave up on in the last 7 days (after it was fixed).",
+			"Sends again every delivery an endpoint gave up on in the last 7 days (after it was fixed). Not the skipped ones: replay_webhook_delivery sends one of those.",
 		input: { organization, id: z.string() },
 		run: async (a, ctx) => {
 			const org = orgFor(ctx, a.organization, "manage");

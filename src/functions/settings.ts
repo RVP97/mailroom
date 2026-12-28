@@ -503,7 +503,13 @@ export const webhookDeliveriesFn = createServerFn({ method: "GET" })
 
 export const createWebhookFn = createServerFn({ method: "POST" })
 	.middleware([can("developers:webhooks")])
-	.validator(z.object({ url: z.string(), events: z.array(z.string()) }))
+	.validator(
+		z.object({
+			url: z.string(),
+			events: z.array(z.string()),
+			skip_stale_retries: z.boolean().optional(),
+		}),
+	)
 	.handler(({ data, context }) => apiCall(() => createWebhook(context.organizationId, data)));
 
 export const updateWebhookFn = createServerFn({ method: "POST" })
@@ -514,6 +520,7 @@ export const updateWebhookFn = createServerFn({ method: "POST" })
 			url: z.string().optional(),
 			events: z.array(z.string()).optional(),
 			enabled: z.boolean().optional(),
+			skip_stale_retries: z.boolean().optional(),
 		}),
 	)
 	.handler(({ data: { id, ...rest }, context }) =>

@@ -14,6 +14,7 @@ import type { Block, EmailDoc } from "../../lib/email-doc";
 import type { Actor, ActorReason } from "../../lib/human";
 import type { FileStorage } from "../chat-storage";
 import type { SegmentRules } from "../live-segments";
+import type { SkipReason } from "../webhook-stale";
 import { organization, user } from "./auth-schema";
 
 export * from "./auth-schema";
@@ -1166,6 +1167,10 @@ export const webhooks = sqliteTable(
 		down_since: text("down_since"),
 		/** Only this agent inbox's events (inbox.*); null: the whole organization's. */
 		inbox_id: text("inbox_id").references(() => inboxes.id, { onDelete: "cascade" }),
+		/** Retries of inbox.message.received that no longer matter are skipped (webhook-stale.ts). */
+		skip_stale_retries: integer("skip_stale_retries", { mode: "boolean" })
+			.notNull()
+			.default(false),
 	},
 	(t) => [index("webhooks_org_idx").on(t.organization_id)],
 );
@@ -1181,7 +1186,7 @@ export const webhookDeliveries = sqliteTable(
 		email_id: text("email_id"),
 		event_type: text("event_type").notNull(),
 		payload: text("payload").notNull(),
-		/** "pending" | "delivered" | "failed" (gave up). */
+		/** "pending" | "delivered" | "failed" (gave up) | "skipped" (a retry that no longer mattered). */
 		status: text("status").notNull().default("pending"),
 		attempts: integer("attempts").notNull().default(0),
 		next_attempt_at: text("next_attempt_at"),
@@ -1189,6 +1194,8 @@ export const webhookDeliveries = sqliteTable(
 		response_body: text("response_body"),
 		created_at: text("created_at").notNull(),
 		delivered_at: text("delivered_at"),
+		/** Why it was skipped: "replied" | "resolved" | "newer_message" (webhook-stale.ts). */
+		skip_reason: text("skip_reason").$type<SkipReason>(),
 	},
 	(t) => [
 		index("webhook_deliveries_hook_idx").on(t.webhook_id, t.created_at),

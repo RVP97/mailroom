@@ -635,6 +635,13 @@ event = webhook.verify(raw_body, request.headers)`,
 					what failed in the last 7 days.
 				</li>
 				<li>
+					If a late <C>inbox.message.received</C> is no use to you, turn on{" "}
+					<C>skip_stale_retries</C>. Its retries then stop once the team has replied, the
+					conversation is resolved, or a newer message of the conversation was delivered
+					or is about to be. The first try is always made, and an unanswered message still
+					arrives.
+				</li>
+				<li>
 					The same event can arrive twice, or out of order. <C>webhook-id</C> stays the
 					same on every try, so remember the ones you've handled.
 				</li>
