@@ -6,6 +6,7 @@ import { createKey } from "@/server/api-keys";
 import { archiveLink, readNdjson, serveArchiveLink, setArchiveEnabled } from "@/server/archive";
 import { purge } from "@/server/cron";
 import { db, schema } from "@/server/db";
+import { gzipJson } from "@/server/gzip";
 import { createEmails, parseSend } from "@/server/send";
 import { fakeOutside, seedOrg, uid } from "./helpers";
 
@@ -51,6 +52,15 @@ describe("long-term archive", () => {
 			recipient: "c0@cliente.test",
 		});
 
+		// One whose files were never let go: the archive keeps what they were, not the files.
+		const files = [{ filename: "invoice.txt", content: btoa("Total: 120.00") }];
+		await db
+			.update(schema.emailBodies)
+			.set({
+				content: Buffer.from(await gzipJson({ html: "<p>Hola</p>", attachments: files })),
+			})
+			.where(eq(schema.emailBodies.email_id, ids[2] as string));
+
 		await purge(Date.now());
 
 		expect(
@@ -76,6 +86,7 @@ describe("long-term archive", () => {
 			await ((await bucket().get(keys[0] as string)) as R2ObjectBody).arrayBuffer(),
 		);
 		expect(bodies.find((b) => b.id === ids[1])?.html).toContain("Hola 1");
+		expect(bodies.find((b) => b.id === ids[2])).toMatchObject({ attachments: null });
 
 		// The API lists and downloads a brand's files, and only its own.
 		const { token } = await createKey({
