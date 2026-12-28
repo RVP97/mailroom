@@ -752,6 +752,17 @@ async function nextRecipients(x: Broadcast, limit: number) {
 		.limit(limit);
 }
 
+/** A chunk that didn't go in: the cursor didn't move, so the next run queues this same one. */
+async function notQueued(x: Broadcast, error: unknown) {
+	console.error("broadcasts: queueing failed", x.id, error);
+	const why = `Queueing stopped: ${error instanceof Error ? error.message : error}`;
+	await db
+		.update(b)
+		.set({ error: why.slice(0, 500) })
+		.where(and(eq(b.id, x.id), inArray(b.status, ["scheduled", "sending"])))
+		.catch((e) => console.error("broadcasts: queueing error not recorded", x.id, e));
+}
+
 /**
  * Queues the next chunk of a broadcast's emails: how many, and the broadcast as it's left (null:
  * nothing more to queue now). The emails go in and the cursor moves in one transaction, and only
@@ -762,12 +773,16 @@ async function advance(
 	x: Broadcast,
 	now: number,
 ): Promise<{ queued: number; next: Broadcast | null }> {
-	// A live segment's members are worked out again as the broadcast starts going out.
+	// A live segment's members are worked out again as the broadcast starts going out. If that
+	// fails it waits for the next run: the members stored may no longer fit.
 	if (x.cursor === null && x.segment_id) {
 		const { freshSegment } = await import("./live-segments");
-		await freshSegment(x.organization_id, x.segment_id, 60_000, now).catch((e) =>
-			console.error("broadcasts: live segment not refreshed", e),
-		);
+		try {
+			await freshSegment(x.organization_id, x.segment_id, 60_000, now);
+		} catch (error) {
+			await notQueued(x, error);
+			return { queued: 0, next: null };
+		}
 	}
 	const page = await nextRecipients(x, CHUNK);
 	const ab = x.ab_test;
@@ -853,18 +868,7 @@ async function advance(
 		const results = await retrying(() => batch(statements));
 		if (!results.at(-1)?.results.length) return { queued: 0, next: null };
 	} catch (error) {
-		// None of it went in and the cursor didn't move: the next run queues this same chunk.
-		console.error("broadcasts: queueing failed", x.id, error);
-		await db
-			.update(b)
-			.set({
-				error: `Queueing stopped: ${error instanceof Error ? error.message : error}`.slice(
-					0,
-					500,
-				),
-			})
-			.where(and(eq(b.id, x.id), inArray(b.status, ["scheduled", "sending"])))
-			.catch((e) => console.error("broadcasts: queueing error not recorded", x.id, e));
+		await notQueued(x, error);
 		return { queued: 0, next: null };
 	}
 	return { queued: rows.length, next: done ? null : { ...x, ...moved } };
