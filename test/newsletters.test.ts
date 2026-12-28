@@ -1,7 +1,7 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { eq, inArray } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
-import { renderEmail } from "@/lib/email-doc";
+import { DEFAULT_THEME, renderEmail } from "@/lib/email-doc";
 import { lookOf } from "@/lib/newsletter-look";
 import { parseFeed } from "@/lib/rss";
 import { createBroadcast, runBroadcasts, sendBroadcast } from "@/server/broadcasts";
@@ -187,6 +187,57 @@ describe("newsletters", () => {
 		// Off the web: nothing public.
 		await updateNewsletter(org.id, n.id, { public: false });
 		expect((await handleNewsletterPage(new Request(issueUrl))).status).toBe(404);
+	});
+
+	it("keeps blocks meant for some contacts off the public pages, columns and pictures too", async () => {
+		fakeOutside();
+		const { org, segment, n } = await setUp();
+		const paying = { field: "plan", op: "eq", value: "pro" } as const;
+		const text = (id: string, html: string) =>
+			({ id, type: "text", html, align: "left" }) as const;
+		const image = (id: string, src: string) =>
+			({ id, type: "image", src, alt: "", href: "", width: 300, align: "left" }) as const;
+		await sendIssue(org, {
+			segment_id: segment.id,
+			newsletter_id: n.id,
+			subject: "Autumn offers",
+			design: {
+				version: 1,
+				theme: DEFAULT_THEME,
+				blocks: [
+					{ ...image("b1", "https://img.test/vip.png"), show_if: paying },
+					{ ...text("b2", "<p>PRO CODE</p>"), show_if: paying },
+					{
+						id: "b3",
+						type: "columns",
+						ratio: "1-1",
+						columns: [
+							[{ ...text("c1", "<p>PRO COLUMN</p>"), show_if: paying }],
+							[text("c2", "<p>Open column</p>")],
+						],
+					},
+					{
+						...text("b4", "<p>FREE UPSELL</p>"),
+						show_if: { field: "plan", op: "neq", value: "pro" },
+					},
+					image("b5", "https://img.test/open.png"),
+					text("b6", "<p>For everyone</p>"),
+				],
+			},
+		});
+		const read = async (path: string) =>
+			(
+				await handleNewsletterPage(new Request(`https://mailroom.test/n/${n.slug}${path}`))
+			).text();
+		const issue = await read("/autumn-offers");
+		expect(issue).toContain("For everyone");
+		expect(issue).toContain("Open column");
+		// Meant for whoever isn't on that plan: a visitor isn't.
+		expect(issue).toContain("FREE UPSELL");
+		expect(issue).toContain('property="og:image" content="https://img.test/open.png"');
+		for (const page of [issue, await read("")])
+			for (const hidden of ["PRO CODE", "PRO COLUMN", "vip.png"])
+				expect(page).not.toContain(hidden);
 	});
 
 	it("turns new RSS posts into a draft issue, never the ones there before", async () => {

@@ -4,6 +4,7 @@ import {
 	type Block,
 	DEFAULT_THEME,
 	type EmailDoc,
+	filterDocForContact,
 	type LeafBlock,
 	newId,
 	parseDoc,
@@ -641,7 +642,9 @@ ${o.css ?? ""}</style></head><body class="mrw">${o.body}</body></html>`;
 
 /** An issue's first picture (not its logo), for the archive's cards and link previews. */
 export function firstImage(x: Pick<Broadcast, "design" | "html">) {
-	const doc = parseDoc(x.design);
+	const design = parseDoc(x.design);
+	// As a visitor (no contact) sees it: a picture for some contacts isn't everyone's.
+	const doc = design && filterDocForContact(design, {});
 	const walk = (blocks: Block[]): string | null => {
 		for (const bl of blocks) {
 			if (bl.type === "image" && bl.src) return bl.src;
