@@ -218,8 +218,9 @@ export async function archiveBodies(bucket: R2Bucket, before: string, until: num
 				id: r.id,
 				brand: r.brand,
 				email_created_at: r.email_created_at,
-				attachments: r.attachments,
 				...content,
+				// What they were, never the files themselves (a body can still hold them).
+				attachments: r.attachments,
 			});
 		}
 		await store(
