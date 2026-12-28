@@ -888,6 +888,42 @@ export const CREDENTIALS_RETRY_MS = 10 * 60_000;
 /** How long an email waits after SES said its account is over its rate, turn after turn. */
 const THROTTLED_RETRY_MS = 60_000;
 
+/** Whether an email refused with this error is tried again later. */
+const goesAgain = (error: unknown) =>
+	error instanceof SesError
+		? error.transient || error.credentials
+		: !(error instanceof TransportError) || error.kind !== "refused";
+
+/**
+ * An immediate send is recorded without its attachments, and its retry goes from that record: they
+ * are added before it's queued. Too large to keep, it can't be retried whole, so the error comes
+ * back as final: better failed than sent without them.
+ */
+async function keepForRetry(p: Prepared, error: unknown): Promise<unknown> {
+	if (!p.files.length || !goesAgain(error)) return error;
+	const bytes = await gzipJson({ ...p.content, attachments: p.files });
+	if (bytes.byteLength > MAX_QUEUED_BYTES) {
+		const message = error instanceof Error ? error.message : String(error);
+		// This email fails, but the account's keys are what's wrong: the admins hear of it.
+		if (error instanceof SesError && error.credentials)
+			await credentialsRefused(p.row.organization_id, message).catch((x) =>
+				console.error("send: credentials error not kept", x),
+			);
+		return new SesError(
+			400,
+			"AttachmentsTooLarge",
+			`${message} (its attachments are too large to keep for a retry; send it again)`,
+		);
+	}
+	await retrying(() =>
+		db
+			.update(schema.emailBodies)
+			.set({ content: Buffer.from(bytes) })
+			.where(eq(schema.emailBodies.email_id, p.row.id as string)),
+	);
+	return error;
+}
+
 /** After SES refused an email: retry later (transient) or failed for good. */
 export async function markRefused(
 	row: Pick<typeof schema.emails.$inferSelect, "id" | "organization_id" | "attempts"> & {
@@ -1165,7 +1201,8 @@ export async function createEmails(
 				console.error("send: sent but not recorded", row.id, messageId, error),
 			);
 			results.push({ id: row.id, status: "sent" });
-		} catch (error) {
+		} catch (refused) {
+			const error = await keepForRetry(p, refused);
 			const outcome = await markRefused(
 				{ id: row.id, organization_id: organizationId, attempts: 0 },
 				error,
