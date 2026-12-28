@@ -1304,11 +1304,12 @@ export async function storedContents(emailIds: string[]) {
 			.select()
 			.from(schema.emailBodies)
 			.where(inArray(schema.emailBodies.email_id, part));
-		for (const row of rows)
-			out.set(row.email_id, {
-				content: await gunzipJson<StoredContent>(row.content as unknown as ArrayBuffer),
-				attachments: row.attachments ?? [],
-			});
+		for (const row of rows) {
+			const bytes = row.content as unknown as ArrayBuffer;
+			// One that can't be read is left out: it's as good as gone, and the others aren't.
+			const content = await gunzipJson<StoredContent>(bytes).catch(() => null);
+			if (content) out.set(row.email_id, { content, attachments: row.attachments ?? [] });
+		}
 	}
 	return out;
 }
