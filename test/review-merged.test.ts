@@ -21,7 +21,7 @@ import { orgLogos } from "@/server/org-logos";
 import { bimiLogo, setBimiLogo } from "@/server/provision";
 import { inPublicScope } from "@/server/public-host";
 import { getReputationHealth } from "@/server/reputation-health";
-import { parseSend } from "@/server/send";
+import { createEmails, parseSend } from "@/server/send";
 import { confirmToken, createForm, handleSubscribe } from "@/server/signup-forms";
 import { iso } from "@/server/time";
 import { countDomainSentToday } from "@/server/warmup";
@@ -90,7 +90,7 @@ describe("sending and webhooks", () => {
 		expect(new Set(posted.map((p) => p.id)).size).toBe(total);
 	});
 
-	it("keeps a batch that can't be read claimed, so it doesn't come first again at once", async () => {
+	it("puts off an email that can't be read, and sends the others of its batch", async () => {
 		await emptyQueue();
 		vi.spyOn(console, "error").mockImplementation(() => {});
 		vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -112,6 +112,18 @@ describe("sending and webhooks", () => {
 			content: Buffer.from("not gzip"),
 			created_at: iso(NOW),
 		} as typeof schema.emailBodies.$inferInsert);
+		const [good] = await createEmails(
+			org.id,
+			[
+				parseSend({
+					from: `hola@${org.domain}`,
+					to: "leo@cliente.test",
+					subject: "s",
+					text: "t",
+				}),
+			],
+			{ queue: true },
+		);
 		const ns = (env as unknown as { DISPATCHER: DurableObjectNamespace<Dispatcher> })
 			.DISPATCHER;
 		await runInDurableObject(
@@ -122,8 +134,14 @@ describe("sending and webhooks", () => {
 			},
 		);
 		const row = await db.select().from(schema.emails).where(eq(schema.emails.id, id)).get();
-		expect(row?.status).toBe("sending");
-		expect(row?.locked_until).toBeTruthy();
+		expect(row).toMatchObject({ status: "queued", attempts: 1 });
+		expect(Date.parse(row?.send_at as string)).toBeGreaterThan(Date.now() + 10_000);
+		const other = await db
+			.select()
+			.from(schema.emails)
+			.where(eq(schema.emails.id, good?.id as string))
+			.get();
+		expect(other?.status).toBe("sent");
 		await db.delete(schema.emails).where(eq(schema.emails.id, id));
 		await emptyQueue();
 	});
