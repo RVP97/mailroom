@@ -18,6 +18,7 @@ import {
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
+import { Switch } from "@/components/ui/switch";
 import { createWebhookFn, type listWebhooksFn, updateWebhookFn } from "@/functions/settings";
 import { errorMessage } from "@/lib/errors";
 import { cn } from "@/lib/utils";
@@ -137,9 +138,11 @@ export function WebhookForm({
 	const initial = () => ({
 		url: hook?.url ?? "",
 		chosen: hook ? [...hook.events] : DEFAULT_EVENTS,
+		skipStale: hook?.skip_stale_retries ?? false,
 	});
 	const [url, setUrl] = useState(initial().url);
 	const [chosen, setChosen] = useState<string[]>(initial().chosen);
+	const [skipStale, setSkipStale] = useState(initial().skipStale);
 	const [busy, setBusy] = useState(false);
 	const allChosen = chosen.length === events.length;
 	const setOpen = (v: boolean) => {
@@ -148,6 +151,7 @@ export function WebhookForm({
 		if (v) {
 			setUrl(initial().url);
 			setChosen(initial().chosen);
+			setSkipStale(initial().skipStale);
 		}
 	};
 	// biome-ignore lint/correctness/useExhaustiveDependencies: reset each time it opens from outside
@@ -155,6 +159,7 @@ export function WebhookForm({
 		if (shown) {
 			setUrl(initial().url);
 			setChosen(initial().chosen);
+			setSkipStale(initial().skipStale);
 		}
 	}, [shown]);
 	return (
@@ -178,14 +183,23 @@ export function WebhookForm({
 						try {
 							if (hook) {
 								await updateWebhookFn({
-									data: { id: hook.id, url: url.trim(), events: chosen },
+									data: {
+										id: hook.id,
+										url: url.trim(),
+										events: chosen,
+										skip_stale_retries: skipStale,
+									},
 								});
 								toast.success("Endpoint saved");
 								setOpen(false);
 								await router.invalidate();
 							} else {
 								const { id } = await createWebhookFn({
-									data: { url: url.trim(), events: chosen },
+									data: {
+										url: url.trim(),
+										events: chosen,
+										skip_stale_retries: skipStale,
+									},
 								});
 								toast.success("Endpoint added");
 								setOpen(false);
@@ -237,6 +251,33 @@ export function WebhookForm({
 								onChange={setChosen}
 							/>
 						</Field>
+						{chosen.includes("inbox.message.received") && (
+							<div className="flex items-start justify-between gap-4">
+								<div className="min-w-0">
+									<label
+										htmlFor="hook-skip-stale"
+										className="text-sm font-medium"
+									>
+										Skip retries that no longer matter
+									</label>
+									<p
+										id="hook-skip-stale-about"
+										className="mt-0.5 text-xs text-muted-foreground"
+									>
+										A failed{" "}
+										<span className="font-mono">inbox.message.received</span>{" "}
+										isn't retried once your team has replied, the conversation
+										is resolved, or a newer message in it covers it.
+									</p>
+								</div>
+								<Switch
+									id="hook-skip-stale"
+									aria-describedby="hook-skip-stale-about"
+									checked={skipStale}
+									onCheckedChange={setSkipStale}
+								/>
+							</div>
+						)}
 					</DialogBody>
 					<DialogFooter>
 						<Button

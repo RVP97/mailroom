@@ -116,6 +116,7 @@ function WebhookSketch() {
 					enabled: true,
 					down_since: null,
 					failures: 0,
+					skip_stale_retries: false,
 					created_at: ago(60 * 24 * 20),
 					...row,
 				},
@@ -143,8 +144,21 @@ type PageData = (typeof Route)["types"]["loaderData"];
 type Delivery = Awaited<ReturnType<typeof webhookDeliveriesFn>>[number];
 
 const deliveryStatus = (d: Delivery) =>
-	d.status === "delivered" ? "delivered" : d.status === "failed" ? "failed" : "pending";
-const DELIVERY_LABEL = { delivered: "Delivered", failed: "Failed", pending: "Retrying" };
+	d.status === "delivered" || d.status === "failed" || d.status === "skipped"
+		? d.status
+		: "pending";
+const DELIVERY_LABEL = {
+	delivered: "Delivered",
+	failed: "Failed",
+	pending: "Retrying",
+	skipped: "Skipped",
+};
+/** Why a retry was skipped (src/server/webhook-stale.ts). */
+const SKIP_REASON = {
+	replied: "Your team replied after this message",
+	resolved: "The conversation was resolved",
+	newer_message: "A newer message in the conversation covers it",
+};
 
 function WebhookPage() {
 	const data = usePage(Route).data;
@@ -273,7 +287,7 @@ function WebhookPage() {
 									</DropdownMenuItem>
 									<DropdownMenuItem onSelect={() => setEditing(true)}>
 										<Pencil />
-										Edit URL and events
+										Edit endpoint
 									</DropdownMenuItem>
 									<DropdownMenuItem onSelect={replayFailed}>
 										<RotateCw />
@@ -596,6 +610,11 @@ function DeliveryDetail({ d }: { d: Delivery }) {
 					</span>
 				</Fact>
 			</Facts>
+			{d.skip_reason && (
+				<p className="text-sm text-muted-foreground">
+					Not retried: {SKIP_REASON[d.skip_reason]}. "Send again" still sends it.
+				</p>
+			)}
 			{d.response_body && (
 				<div className="flex flex-col gap-2">
 					<h4 className="text-sm font-medium">Response body</h4>

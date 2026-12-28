@@ -30,6 +30,12 @@ export const webhookInput = z.object({
 		.string()
 		.nullish()
 		.describe("Only this agent inbox's conversation events (`inbox.*`)."),
+	skip_stale_retries: z
+		.boolean()
+		.optional()
+		.describe(
+			"Don't retry an `inbox.message.received` once the team has replied after it, the conversation is resolved, or a newer message of the conversation was delivered here or is about to be. The first try is always made. Off by default.",
+		),
 });
 export const webhookUpdateInput = webhookInput.omit({ inbox_id: true }).partial();
 
@@ -77,6 +83,7 @@ export async function createWebhook(organizationId: string, raw: unknown) {
 		secret: newSecret(),
 		enabled: v.enabled ?? true,
 		inbox_id: v.inbox_id ?? null,
+		skip_stale_retries: v.skip_stale_retries ?? false,
 		created_at: iso(),
 	};
 	await db.insert(schema.webhooks).values(row);

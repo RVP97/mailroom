@@ -3376,6 +3376,8 @@ export type UpdateWebhookRequest = {
 	enabled?: boolean;
 	/** Resend's name for `enabled`. */
 	status?: "enabled" | "disabled";
+	/** Don't retry an `inbox.message.received` once the team has replied after it, the conversation is resolved, or a newer message of the conversation was delivered here or is about to be. The first try is always made. Off by default. */
+	skip_stale_retries?: boolean;
 };
 
 export type VisitorSessionContext = {
@@ -3408,6 +3410,7 @@ export type Webhook = {
 	events: Array<string>;
 	failures: number;
 	down_since: string | null;
+	skip_stale_retries: boolean;
 	endpoint: string;
 	status: "disabled" | "enabled";
 };
@@ -3483,6 +3486,8 @@ export type WebhookRequest = {
 	status?: "enabled" | "disabled";
 	/** Only this agent inbox's conversation events (`inbox.*`). */
 	inbox_id?: string | null;
+	/** Don't retry an `inbox.message.received` once the team has replied after it, the conversation is resolved, or a newer message of the conversation was delivered here or is about to be. The first try is always made. Off by default. */
+	skip_stale_retries?: boolean;
 };
 
 export type WebhookWithSecret = {
@@ -3497,6 +3502,7 @@ export type WebhookWithSecret = {
 	events: Array<string>;
 	failures: number;
 	down_since: string | null;
+	skip_stale_retries: boolean;
 	endpoint: string;
 	status: "disabled" | "enabled";
 };
@@ -5370,6 +5376,7 @@ export interface Operations {
 				| "inbox.sla.breached"
 				| "inbox.sla.warning"
 			>;
+			skip_stale_retries: boolean;
 			endpoint: string;
 			status: "disabled" | "enabled";
 		};

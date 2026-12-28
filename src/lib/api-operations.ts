@@ -520,7 +520,7 @@ export const API_GROUPS: ApiGroup[] = [
 			"POST /webhooks/{id}/replay_failed",
 			"replayFailedWebhooks",
 			"Replay failed deliveries",
-			"Sends again what it gave up on in the last 7 days.",
+			"Sends again what it gave up on in the last 7 days. Skipped retries (`skip_stale_retries`) aren't among them.",
 		],
 	]),
 	group(

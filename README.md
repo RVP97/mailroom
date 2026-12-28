@@ -731,7 +731,7 @@ curl https://<your url>/api/emails \
 | GET / POST / PATCH / DELETE | `/api/brands[/:id]` | The organization's brands (`name`, optional `external_id`); `PATCH` renames or pauses (`paused`), `DELETE` takes `?move_domains_to=`. |
 | GET | `/api/recipients/:email` | Can the address get email and why not, its unsubscribes and last 50 emails. Logged. |
 | GET / PATCH | `/api/firewall` | A brand's email firewall (`?brand=` / body `brand`, or the request's; the organization's own without): `block_disposable`, `block_free`, `block_plus`, `never`, `always`. |
-| POST | `/api/webhooks/:id/replay_failed` | Send again every delivery given up in the last 7 days. |
+| POST | `/api/webhooks/:id/replay_failed` | Send again every delivery given up in the last 7 days (not the skipped ones). |
 | GET | `/api/status` | Can each brand send now, and why not; paused domains, webhooks that are down. |
 
 ### Organizations and brands
@@ -1085,6 +1085,14 @@ Events: `email.sent`, `email.delivered`, `email.delivery_delayed`, `email.opened
 (`inbox.*`). Each POST carries `webhook-id`, `webhook-timestamp`, `webhook-signature` (and the
 same as `svix-*`); verify with the `standardwebhooks` or `svix` package and the endpoint's
 `whsec_…` secret. Failed deliveries are retried after 5 s, 5 min, 30 min, 2 h, 5 h, 10 h and 10 h.
+
+An endpoint with `skip_stale_retries` on (off by default; in its dialog on Webhooks, the API and MCP
+`update_webhook`) doesn't get an `inbox.message.received` again once it no longer matters: the team
+replied after that message, the conversation is resolved, or a newer message of the conversation was
+delivered to the endpoint or is pending. Notes, drafts, replies that haven't gone out or failed, and
+automatic answers don't count as a reply. The first try is always made. The delivery shows as
+`skipped` with its `skip_reason` (`replied`, `resolved` or `newer_message`), doesn't change the
+endpoint's health, and is only sent if you replay that one.
 
 ### Sign-up forms
 
