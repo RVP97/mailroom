@@ -5,7 +5,9 @@
 	"name": "mailroom",
 	"main": "src/server.ts",
 	"compatibility_date": "2026-08-20",
-	"compatibility_flags": ["nodejs_compat"],
+	// global_fetch_strictly_public: a webhook to an app on this deployment's own zone reaches that
+	// app's Worker. Without it Cloudflare skips the Worker and goes to the zone's origin (522).
+	"compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
 	"observability": { "enabled": true },
 	"assets": { "binding": "ASSETS" },
 	// On your own domain (without it: mailroom.<your subdomain>.workers.dev):
