@@ -13,7 +13,7 @@ All notable changes to Mailroom are documented here.
 - **Automations no longer start** on an automatic open or click.
 - **The Inbox's search index** fills in the background after the update, so old messages show up in results little by little. `wrangler d1 export` can't export a database with full-text tables, which this adds: use D1's Time Travel to go back in time.
 - Seven migrations (0075 to 0081) are applied by the deploy, as always.
-- **Mailroom's AWS key** needs one more permission, `ses:PutEmailIdentityDkimSigningAttributes`, to restart the verification of a domain SES gave up on. Without it everything else works as before.
+- **Mailroom's AWS key** needs one more permission, `ses:VerifyDomainDkim`, to restart the verification of a domain SES gave up on. Without it everything else works as before.
 
 ### Added
 - **Webhooks can skip retries that no longer matter** (`skip_stale_retries`, off by default): after an outage, a customer's message isn't sent late to your endpoint if the team already replied, the conversation is resolved or a newer message covers it. Skipped deliveries show why.

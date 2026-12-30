@@ -49,7 +49,7 @@
 										"ses:GetEmailIdentity",
 										"ses:DeleteEmailIdentity",
 										"ses:PutEmailIdentityMailFromAttributes",
-										"ses:PutEmailIdentityDkimSigningAttributes",
+										"ses:VerifyDomainDkim",
 										"ses:CreateConfigurationSet",
 										"ses:CreateConfigurationSetEventDestination",
 										"ses:UpdateConfigurationSetEventDestination",

@@ -169,23 +169,32 @@ describe("a domain SES gave up on", () => {
 				if (init?.method === "PUT") {
 					const what = url.pathname.split(`${name}/`)[1] ?? url.pathname;
 					asked.push(what);
-					if (what === "mail-from") {
-						state.mailFrom = "PENDING";
-						return Response.json({});
-					}
-					if (o.denied)
+					// As SES does: this call changes the key's length, it doesn't look again.
+					if (what !== "mail-from")
 						return Response.json(
-							{ message: "not authorized" },
-							{
-								status: 403,
-								headers: { "x-amzn-ErrorType": "AccessDeniedException" },
-							},
+							{ message: "Signing key length parameter is null or empty" },
+							{ status: 400, headers: { "x-amzn-ErrorType": "BadRequestException" } },
 						);
-					expect(JSON.parse(String(init.body))).toEqual({
-						SigningAttributesOrigin: "AWS_SES",
+					state.mailFrom = "PENDING";
+					return Response.json({});
+				}
+				if (init?.method === "POST" && url.pathname === "/") {
+					const params = Object.fromEntries(new URLSearchParams(String(init.body)));
+					asked.push(params.Action ?? "");
+					if (o.denied)
+						return new Response(
+							"<ErrorResponse><Error><Type>Sender</Type><Code>AccessDenied</Code><Message>not authorized</Message></Error></ErrorResponse>",
+							{ status: 403 },
+						);
+					expect(params).toEqual({
+						Action: "VerifyDomainDkim",
+						Version: "2010-12-01",
+						Domain: name,
 					});
 					state.dkim = "PENDING";
-					return Response.json({ DkimStatus: "PENDING", DkimTokens: TOKENS });
+					return new Response(
+						`<VerifyDomainDkimResponse><VerifyDomainDkimResult><DkimTokens>${TOKENS.map((t) => `<member>${t}</member>`).join("")}</DkimTokens></VerifyDomainDkimResult></VerifyDomainDkimResponse>`,
+					);
 				}
 				return Response.json({
 					VerifiedForSendingStatus: state.dkim === "SUCCESS",
@@ -242,7 +251,7 @@ describe("a domain SES gave up on", () => {
 			mail_from_status: "PENDING",
 			dkim_tokens: TOKENS,
 		});
-		expect(asked).toEqual(["mail-from", "dkim/signing"]);
+		expect(asked).toEqual(["mail-from", "VerifyDomainDkim"]);
 	});
 
 	it("restarts only the part whose records are there", async () => {
@@ -275,9 +284,7 @@ describe("a domain SES gave up on", () => {
 	it("says which permission the AWS key is missing, and keeps what it learned", async () => {
 		const { org, name, id } = await domain();
 		gaveUp(name, { dns: "both", denied: true });
-		await expect(verifyDomain(org.id, id)).rejects.toThrow(
-			/ses:PutEmailIdentityDkimSigningAttributes/,
-		);
+		await expect(verifyDomain(org.id, id)).rejects.toThrow(/ses:VerifyDomainDkim/);
 		expect(await domainRow(id)).toMatchObject({
 			status: "failed",
 			mail_from_status: "PENDING",
@@ -290,7 +297,7 @@ describe("a domain SES gave up on", () => {
 		await checkPendingDomains(NOW);
 		expect(asked).toEqual([]);
 		await checkPendingDomains(NOW + HOUR);
-		expect(asked).toEqual(["mail-from", "dkim/signing"]);
+		expect(asked).toEqual(["mail-from", "VerifyDomainDkim"]);
 		expect(await domainRow(id)).toMatchObject({ status: "pending" });
 		// Added ten days ago, but SES looks for its records again: no waiting for the daily check.
 		state.dkim = "SUCCESS";

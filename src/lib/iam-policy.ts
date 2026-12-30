@@ -15,7 +15,7 @@ export const IAM_POLICY = JSON.stringify(
 					"ses:DeleteEmailIdentity",
 					"ses:PutEmailIdentityMailFromAttributes",
 					// SES gives up on a domain's records after 72 hours: asks it to look again.
-					"ses:PutEmailIdentityDkimSigningAttributes",
+					"ses:VerifyDomainDkim",
 					"ses:CreateConfigurationSet",
 					"ses:CreateConfigurationSetEventDestination",
 					"ses:UpdateConfigurationSetEventDestination",

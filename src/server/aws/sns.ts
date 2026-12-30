@@ -212,6 +212,20 @@ export class AwsQueryError extends Error {
 	}
 }
 
+/**
+ * SES looks for a domain's Easy DKIM records anew after it gave up on them (72 hours); returns
+ * the domain's tokens, which stay the same. Only SES's first API can: the second one's
+ * PutEmailIdentityDkimSigningAttributes changes the key's length, and refuses the one it has.
+ */
+export async function restartDkim(aws: AwsConfig, domain: string) {
+	const xml = await queryCall(aws, "ses", {
+		Action: "VerifyDomainDkim",
+		Version: "2010-12-01",
+		Domain: domain,
+	});
+	return [...xml.matchAll(/<member>([^<]+)<\/member>/g)].map((m) => m[1] as string);
+}
+
 /** XML text with its entities decoded. */
 export const unescapeXml = (s: string) =>
 	s

@@ -15,11 +15,10 @@ import {
 	getTenant,
 	getTenantReputation,
 	putMailFrom,
-	restartDkim,
 	SesError,
 	updateSnsDestination,
 } from "./aws/ses";
-import { callerAccount, createTopic, subscribeHttps } from "./aws/sns";
+import { AwsQueryError, callerAccount, createTopic, restartDkim, subscribeHttps } from "./aws/sns";
 import { chunk, db, schema } from "./db";
 import { retrying } from "./db/retry";
 import { withReportsAddress } from "./dmarc-address";
@@ -1036,9 +1035,9 @@ async function lookAgain(a: AwsConfig, d: DomainRow, identity: Identity) {
 	const dkim = identity.DkimAttributes;
 	if (dkim?.Status !== "FAILED" || !(await recordsInPlace(d, "DKIM"))) return null;
 	try {
-		const again = await restartDkim(a, d.name);
-		dkim.Status = again.DkimStatus ?? "PENDING";
-		if (again.DkimTokens?.length) dkim.Tokens = again.DkimTokens;
+		const tokens = await restartDkim(a, d.name);
+		dkim.Status = "PENDING";
+		if (tokens.length) dkim.Tokens = tokens;
 		return null;
 	} catch (error) {
 		return error;
@@ -1101,8 +1100,8 @@ export async function verifyDomain(organizationId: string, id: string): Promise<
 		throw new ApiError(
 			502,
 			"aws_error",
-			refused instanceof SesError && /AccessDenied/.test(refused.type)
-				? `The records are in place, but Mailroom's AWS key can't ask SES to look for them again. Allow it ses:PutEmailIdentityDkimSigningAttributes, then check again.`
+			refused instanceof AwsQueryError && /AccessDenied/.test(refused.code)
+				? `The records are in place, but Mailroom's AWS key can't ask SES to look for them again. Allow it ses:VerifyDomainDkim, then check again.`
 				: `The records are in place, but SES wouldn't look for them again: ${refused instanceof Error ? refused.message : String(refused)}`,
 		);
 	return { ...d, ...update };
